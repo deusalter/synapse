@@ -1,0 +1,105 @@
+[package]
+name = "synapse"
+version = "0.1.0"
+description = "SYNAPSE — Cognitive Maximalism Windows Desktop Music Player"
+authors = ["SYNAPSE"]
+edition = "2021"
+
+[lib]
+name = "synapse_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-opener = "2.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "stream", "gzip"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+bytemuck = { version = "1", features = ["derive"] }
+rtrb = "0.3"
+realfft = "3.4"
+symphonia = { version = "0.5", features = ["all"] }
+cpal = "0.15"
+lofty = "0.22"
+walkdir = "2"
+sha2 = "0.10"
+md-5 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+aes = "0.8"
+cbc = "0.1"
+ecb = "0.1"
+num-bigint = "0.4"
+urlencoding = "2"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+keyring = { version = "3", features = ["windows-native"] }
+rand = "0.8"
+dirs = "5"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wasapi = "0.16"
+pinyin = "0.10"
+wana_kana = "4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Media",
+    "Media_Playback",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_WinRT",
+    "Win32_System_Threading",
+] }
+
+# Optional native librespot integration (enabled by default; cleanly isolated behind feature flag for fast iteration)
+[features]
+default = ["spotify-native"]
+spotify-native = [
+    "dep:librespot-core",
+    "dep:librespot-playback",
+    "dep:librespot-oauth",
+    "dep:librespot-metadata",
+    "dep:librespot-protocol",
+    "dep:protobuf",
+]
+
+[dependencies.librespot-core]
+version = "0.8"
+optional = true
+
+[dependencies.librespot-playback]
+version = "0.8"
+default-features = false
+optional = true
+
+[dependencies.librespot-oauth]
+version = "0.8"
+optional = true
+
+[dependencies.librespot-metadata]
+version = "0.8"
+optional = true
+
+[dependencies.librespot-protocol]
+version = "0.8"
+optional = true
+
+[dependencies.protobuf]
+version = "3"
+optional = true
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"

@@ -1,0 +1,282 @@
+export type ProviderKind = 'local' | 'deezer' | 'spotify' | 'netease' | 'musicbrainz';
+
+export type ReleaseType = 'album' | 'ep' | 'single' | 'compilation' | 'live' | 'other';
+
+export interface Track {
+  id: string;
+  provider: ProviderKind;
+  providerId: string;
+  title: string;
+  artistName: string;
+  artistId?: string | null;
+  albumTitle: string;
+  albumId?: string | null;
+  albumArtist?: string | null;
+  trackNumber?: number | null;
+  discNumber?: number | null;
+  durationMs: number;
+  artworkUrl?: string | null;
+  publicArtworkUrl?: string | null;
+  previewUrl?: string | null;
+  streamUri?: string | null;
+  isrc?: string | null;
+  releaseYear?: number | null;
+  explicit?: boolean;
+  bitrateKbps?: number | null;
+  format?: string | null;
+  isFavorite?: boolean;
+  isPreviewOnly?: boolean;
+}
+
+export interface AlbumSummary {
+  id: string;
+  provider: ProviderKind;
+  providerId: string;
+  title: string;
+  artistName: string;
+  artistId?: string | null;
+  artworkUrl?: string | null;
+  releaseDate?: string | null;
+  releaseYear?: number | null;
+  releaseType: ReleaseType;
+  trackCount?: number | null;
+  genre?: string | null;
+  label?: string | null;
+  catalogNumber?: string | null;
+  isSaved?: boolean;
+}
+
+export interface AlbumDetail extends AlbumSummary {
+  durationMs: number;
+  tracks: Track[];
+  copyright?: string | null;
+  upc?: string | null;
+  musicbrainzId?: string | null;
+  description?: string | null;
+  moreByArtist: AlbumSummary[];
+}
+
+export interface ArtistSummary {
+  id: string;
+  provider: ProviderKind;
+  providerId: string;
+  name: string;
+  imageUrl?: string | null;
+  followers?: number | null;
+  albumCount?: number | null;
+  genres: string[];
+}
+
+export interface ArtistDetail extends ArtistSummary {
+  bio?: string | null;
+  albums: AlbumSummary[];
+  epsAndSingles: AlbumSummary[];
+  compilations: AlbumSummary[];
+  topTracks: Track[];
+  relatedArtists: ArtistSummary[];
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description?: string | null;
+  artworkUrl?: string | null;
+  provider: ProviderKind;
+  trackCount: number;
+  createdAt: number;
+  updatedAt: number;
+  tracks?: Track[];
+}
+
+export interface SearchResults {
+  query: string;
+  albums: AlbumSummary[];
+  artists: ArtistSummary[];
+  tracks: Track[];
+  playlists: Playlist[];
+}
+
+export interface EditorialShelf {
+  id: string;
+  code: string;
+  title: string;
+  subtitle: string;
+  albums: AlbumSummary[];
+}
+
+export interface DiscoverPayload {
+  featuredAlbums: AlbumSummary[];
+  chartAlbums: AlbumSummary[];
+  chartTracks: Track[];
+  editorialShelves: EditorialShelf[];
+  recentLocalAlbums: AlbumSummary[];
+}
+
+export interface LyricSyllable {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface LyricLine {
+  startMs: number;
+  endMs: number;
+  text: string;
+  translation?: string | null;
+  romanization?: string | null;
+  syllables?: LyricSyllable[] | null;
+  isBackground?: boolean;
+}
+
+export interface LyricsDocument {
+  trackId: string;
+  source: 'local' | 'netease' | 'lrclib' | 'none' | string;
+  hasWordSync: boolean;
+  hasLineSync: boolean;
+  isInstrumental: boolean;
+  language?: string | null;
+  lines: LyricLine[];
+  plainText?: string | null;
+}
+
+export type RepeatMode = 'off' | 'all' | 'one';
+export type AudioCaptureMode = 'auto' | 'direct_pcm' | 'wasapi_process' | 'wasapi_system';
+
+export interface PlaybackSnapshot {
+  isPlaying: boolean;
+  isBuffering: boolean;
+  currentTrack: Track | null;
+  positionMs: number;
+  durationMs: number;
+  volume: number;
+  muted: boolean;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  queue: Track[];
+  queueIndex: number;
+  audioCaptureActive: string;
+  error?: string | null;
+}
+
+export interface ProviderStatus {
+  spotifyConnected: boolean;
+  spotifyUser?: string | null;
+  spotifyHasWebApiKey: boolean;
+  neteaseConnected: boolean;
+  neteaseUser?: string | null;
+  lastfmConnected: boolean;
+  lastfmUser?: string | null;
+  lastfmPendingScrobbles: number;
+  discordConnected: boolean;
+  smtcActive: boolean;
+  localTrackCount: number;
+  localAlbumCount: number;
+  localFolders: string[];
+}
+
+export type ThemeId =
+  | 'nous_os'
+  | 'art_flood'
+  | 'tdr_y2k'
+  | 'te_deck'
+  | 'acid_riso'
+  | 'prismatic';
+export type SensoryLevel = 'hyperfocus' | 'standard' | 'overdrive';
+export type ArtworkMode = 'raw' | 'bayer' | 'xerox' | 'riso_2p';
+export type VisualizerFamily =
+  | 'morphogenesis'
+  | 'topography'
+  | 'synaptic_fluid'
+  | 'hyperbolic_lattice'
+  | 'cellular_strata';
+export type VisualizerPalette =
+  | 'album_auto'
+  | 'nous_parchment'
+  | 'acid_riso'
+  | 'phosphor_crt'
+  | 'cobalt_xerox'
+  | 'infrared_signal'
+  | 'monochrome_woodcut';
+export type DitherMode = 'bayer8' | 'bluenoise' | 'atkinson' | 'none';
+
+export interface AppSettings {
+  theme: ThemeId;
+  sensoryLevel: SensoryLevel;
+  artworkMode: ArtworkMode;
+  visualizerFamily: VisualizerFamily;
+  visualizerPalette: VisualizerPalette;
+  pixelScale: number;
+  ditherMode: DitherMode;
+  motionIntensity: number;
+  visualDensity: number;
+  chromaticOffset: number;
+  audioCaptureMode: AudioCaptureMode;
+  discordRpcEnabled: boolean;
+  lastfmEnabled: boolean;
+  showTranslations: boolean;
+  showRomanization: boolean;
+  autoOpenVisualizer?: boolean;
+  spotifyWebApiClientId?: string | null;
+  lastfmApiKey?: string | null;
+  lastfmApiSecret?: string | null;
+  discordClientId?: string | null;
+  volume: number;
+}
+
+export interface HistoryEntry {
+  id: number;
+  playedAt: number;
+  track: Track;
+}
+
+export interface ScanReport {
+  foldersScanned: number;
+  tracksIndexed: number;
+  albumsIndexed: number;
+  durationMs: number;
+}
+
+export interface LocalImportReport {
+  importedTracks: Track[];
+  foldersAdded: string[];
+  tracksAdded: number;
+  albumsFound: number;
+}
+
+export interface DetectedMusicFolder {
+  path: string;
+  label: string;
+  alreadyAdded: boolean;
+}
+
+export interface NeteaseQrInit {
+  key: string;
+  qrUrl: string;
+  qrSvg: string;
+}
+
+export interface NeteaseQrPoll {
+  code: number;
+  status: string;
+  user?: string | null;
+}
+
+export interface LastfmAuthInit {
+  token: string;
+  authUrl: string;
+}
+
+export interface SpotifySyncReport {
+  albumsSynced: number;
+  tracksSynced: number;
+  playlistsSynced: number;
+}
+
+export type NavRoute =
+  | { view: 'discover' }
+  | { view: 'search'; initialQuery?: string }
+  | { view: 'album'; albumId: string; title?: string }
+  | { view: 'artist'; artistId: string; name?: string }
+  | { view: 'library'; tab?: 'albums' | 'tracks' | 'playlists' | 'local' | 'history' }
+  | { view: 'playlist'; playlistId: string; name?: string }
+  | { view: 'settings' };

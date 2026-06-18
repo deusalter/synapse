@@ -1,0 +1,464 @@
+use bytemuck::{Pod, Zeroable};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    Local,
+    Deezer,
+    Spotify,
+    Netease,
+    Musicbrainz,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseType {
+    Album,
+    Ep,
+    Single,
+    Compilation,
+    Live,
+    Other,
+}
+
+impl Default for ReleaseType {
+    fn default() -> Self {
+        Self::Album
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: String,
+    pub provider: ProviderKind,
+    pub provider_id: String,
+    pub title: String,
+    pub artist_name: String,
+    pub artist_id: Option<String>,
+    pub album_title: String,
+    pub album_id: Option<String>,
+    pub album_artist: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub duration_ms: u64,
+    pub artwork_url: Option<String>,
+    pub public_artwork_url: Option<String>,
+    pub preview_url: Option<String>,
+    pub stream_uri: Option<String>,
+    pub isrc: Option<String>,
+    pub release_year: Option<i32>,
+    #[serde(default)]
+    pub explicit: bool,
+    pub bitrate_kbps: Option<u32>,
+    pub format: Option<String>,
+    #[serde(default)]
+    pub is_favorite: bool,
+    #[serde(default)]
+    pub is_preview_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSummary {
+    pub id: String,
+    pub provider: ProviderKind,
+    pub provider_id: String,
+    pub title: String,
+    pub artist_name: String,
+    pub artist_id: Option<String>,
+    pub artwork_url: Option<String>,
+    pub release_date: Option<String>,
+    pub release_year: Option<i32>,
+    #[serde(default)]
+    pub release_type: ReleaseType,
+    pub track_count: Option<u32>,
+    pub genre: Option<String>,
+    pub label: Option<String>,
+    pub catalog_number: Option<String>,
+    #[serde(default)]
+    pub is_saved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumDetail {
+    #[serde(flatten)]
+    pub summary: AlbumSummary,
+    pub duration_ms: u64,
+    pub tracks: Vec<Track>,
+    pub copyright: Option<String>,
+    pub upc: Option<String>,
+    pub musicbrainz_id: Option<String>,
+    pub description: Option<String>,
+    pub more_by_artist: Vec<AlbumSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistSummary {
+    pub id: String,
+    pub provider: ProviderKind,
+    pub provider_id: String,
+    pub name: String,
+    pub image_url: Option<String>,
+    pub followers: Option<u64>,
+    pub album_count: Option<u32>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistDetail {
+    #[serde(flatten)]
+    pub summary: ArtistSummary,
+    pub bio: Option<String>,
+    pub albums: Vec<AlbumSummary>,
+    pub eps_and_singles: Vec<AlbumSummary>,
+    pub compilations: Vec<AlbumSummary>,
+    pub top_tracks: Vec<Track>,
+    pub related_artists: Vec<ArtistSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub artwork_url: Option<String>,
+    pub provider: ProviderKind,
+    pub track_count: usize,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub tracks: Option<Vec<Track>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub query: String,
+    pub albums: Vec<AlbumSummary>,
+    pub artists: Vec<ArtistSummary>,
+    pub tracks: Vec<Track>,
+    pub playlists: Vec<Playlist>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorialShelf {
+    pub id: String,
+    pub code: String,
+    pub title: String,
+    pub subtitle: String,
+    pub albums: Vec<AlbumSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverPayload {
+    pub featured_albums: Vec<AlbumSummary>,
+    pub chart_albums: Vec<AlbumSummary>,
+    pub chart_tracks: Vec<Track>,
+    pub editorial_shelves: Vec<EditorialShelf>,
+    pub recent_local_albums: Vec<AlbumSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricSyllable {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricLine {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub translation: Option<String>,
+    pub romanization: Option<String>,
+    pub syllables: Option<Vec<LyricSyllable>>,
+    #[serde(default)]
+    pub is_background: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsDocument {
+    pub track_id: String,
+    pub source: String, // "local" | "netease" | "lrclib" | "none"
+    pub has_word_sync: bool,
+    pub has_line_sync: bool,
+    pub is_instrumental: bool,
+    pub language: Option<String>,
+    pub lines: Vec<LyricLine>,
+    pub plain_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioCaptureMode {
+    Auto,
+    DirectPcm,
+    WasapiProcess,
+    WasapiSystem,
+}
+
+impl Default for AudioCaptureMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackSnapshot {
+    pub is_playing: bool,
+    pub is_buffering: bool,
+    pub current_track: Option<Track>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub volume: f32,
+    pub muted: bool,
+    pub shuffle: bool,
+    pub repeat_mode: RepeatMode,
+    pub queue: Vec<Track>,
+    pub queue_index: usize,
+    pub audio_capture_active: String,
+    pub error: Option<String>,
+}
+
+impl Default for PlaybackSnapshot {
+    fn default() -> Self {
+        Self {
+            is_playing: false,
+            is_buffering: false,
+            current_track: None,
+            position_ms: 0,
+            duration_ms: 0,
+            volume: 0.8,
+            muted: false,
+            shuffle: false,
+            repeat_mode: RepeatMode::Off,
+            queue: Vec::new(),
+            queue_index: 0,
+            audio_capture_active: "Idle".to_string(),
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderStatus {
+    pub spotify_connected: bool,
+    pub spotify_user: Option<String>,
+    pub spotify_has_web_api_key: bool,
+    pub netease_connected: bool,
+    pub netease_user: Option<String>,
+    pub lastfm_connected: bool,
+    pub lastfm_user: Option<String>,
+    pub lastfm_pending_scrobbles: usize,
+    pub discord_connected: bool,
+    pub smtc_active: bool,
+    pub local_track_count: usize,
+    pub local_album_count: usize,
+    pub local_folders: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub theme: String,
+    pub sensory_level: String,
+    pub artwork_mode: String,
+    pub visualizer_family: String,
+    pub visualizer_palette: String,
+    pub pixel_scale: f32,
+    pub dither_mode: String,
+    pub motion_intensity: f32,
+    pub visual_density: f32,
+    pub chromatic_offset: f32,
+    pub audio_capture_mode: AudioCaptureMode,
+    pub discord_rpc_enabled: bool,
+    pub lastfm_enabled: bool,
+    pub show_translations: bool,
+    pub show_romanization: bool,
+    #[serde(default = "default_true")]
+    pub auto_open_visualizer: bool,
+    pub spotify_web_api_client_id: Option<String>,
+    pub lastfm_api_key: Option<String>,
+    pub lastfm_api_secret: Option<String>,
+    #[serde(default)]
+    pub discord_client_id: Option<String>,
+    pub volume: f32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "nous_os".to_string(),
+            sensory_level: "standard".to_string(),
+            artwork_mode: "raw".to_string(),
+            visualizer_family: "synaptic_fluid".to_string(),
+            visualizer_palette: "infrared_signal".to_string(),
+            pixel_scale: 2.0,
+            dither_mode: "bayer8".to_string(),
+            motion_intensity: 1.0,
+            visual_density: 1.0,
+            chromatic_offset: 0.65,
+            audio_capture_mode: AudioCaptureMode::Auto,
+            discord_rpc_enabled: true,
+            lastfm_enabled: true,
+            show_translations: false,
+            show_romanization: false,
+            auto_open_visualizer: true,
+            spotify_web_api_client_id: None,
+            lastfm_api_key: None,
+            lastfm_api_secret: None,
+            discord_client_id: None,
+            volume: 0.8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: i64,
+    pub played_at: i64,
+    pub track: Track,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanReport {
+    pub folders_scanned: usize,
+    pub tracks_indexed: usize,
+    pub albums_indexed: usize,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalImportReport {
+    pub imported_tracks: Vec<Track>,
+    pub folders_added: Vec<String>,
+    pub tracks_added: usize,
+    pub albums_found: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedMusicFolder {
+    pub path: String,
+    pub label: String,
+    pub already_added: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifySyncReport {
+    pub albums_synced: usize,
+    pub tracks_synced: usize,
+    pub playlists_synced: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeteaseQrInit {
+    pub key: String,
+    pub qr_url: String,
+    pub qr_svg: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeteaseQrPoll {
+    pub code: i32,
+    pub status: String,
+    pub user: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastfmAuthInit {
+    pub token: String,
+    pub auth_url: String,
+}
+
+/// Fixed 256-byte (64 x f32) binary frame streamed at 60Hz over Tauri v2 Channel
+/// Byte-for-byte identical to WebGL2 `std140` uniform block `AudioUniforms`
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct AudioAnalysisFrame {
+    // vec4 0: Timing & Global State
+    pub time_sec: f32,
+    pub dt_sec: f32,
+    pub track_progress: f32,
+    pub track_seed: f32,
+
+    // vec4 1: Envelopes & Dynamics
+    pub env_fast: f32,
+    pub env_med: f32,
+    pub section_energy: f32,
+    pub crest_factor: f32,
+
+    // vec4 2: Perceptual Bands 0..3
+    pub band_sub: f32,
+    pub band_bass: f32,
+    pub band_low_mid: f32,
+    pub band_mid: f32,
+
+    // vec4 3: Perceptual Bands 4..5 + HPSS Separation
+    pub band_upper_mid: f32,
+    pub band_brilliance: f32,
+    pub harmonic_sustain: f32,
+    pub percussive_energy: f32,
+
+    // vec4 4: SuperFlux Onsets
+    pub onset_global: f32,
+    pub onset_low: f32,
+    pub onset_mid: f32,
+    pub onset_high: f32,
+
+    // vec4 5: Timbre & Spatial
+    pub spectral_centroid: f32,
+    pub spectral_rolloff: f32,
+    pub spectral_flatness: f32,
+    pub stereo_width: f32,
+
+    // vec4 6: Rhythm & Tempo
+    pub bpm: f32,
+    pub beat_phase: f32,
+    pub bar_phase: f32,
+    pub beat_confidence: f32,
+
+    // vec4 7: Macro Evolution Coordinates
+    pub macro_a: f32,
+    pub macro_b: f32,
+    pub macro_c: f32,
+    pub energy_odometer: f32,
+
+    // vec4 8..15: 32-Band Bark/Mel Harmonic Texture
+    pub bark32: [f32; 32],
+}
+
+const _: () = assert!(std::mem::size_of::<AudioAnalysisFrame>() == 256);

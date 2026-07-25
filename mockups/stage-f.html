@@ -1,0 +1,2354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1440, initial-scale=1.0" />
+  <title>SYNAPSE — Prismatic Stage</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./shared-fonts.css" />
+  <script src="./shared-kit.js"></script>
+  <style>
+    :root {
+      --void: #0a0616;
+      --velvet-top: rgba(10, 6, 22, 0.78);
+      --velvet-deck: rgba(10, 6, 22, 0.90);
+      --velvet-panel: rgba(10, 6, 22, 0.88);
+      --ink: #faf7ff;
+      --ink-muted: rgba(238, 230, 255, 0.72);
+      --ink-dim: rgba(218, 206, 255, 0.46);
+
+      --ultraviolet: #5a18c9;
+      --magenta: #ff2684;
+      --cyan: #00f0ff;
+      --gold: #ffd60a;
+      --coral: #ff6b2b;
+
+      --rgb-offset: 1.5px;
+      --rgb-split: calc(var(--rgb-offset) * -1) 0 0 rgba(0, 240, 255, 0.88),
+                   var(--rgb-offset) 0 0 rgba(255, 38, 132, 0.90);
+      --rgb-split-sm: -1px 0 0 rgba(0, 240, 255, 0.76),
+                       1px 0 0 rgba(255, 38, 132, 0.78);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      border-radius: 0;
+    }
+
+    html, body {
+      width: 1440px;
+      height: 900px;
+      overflow: hidden;
+      background: var(--void);
+      color: var(--ink);
+      font-family: 'Space Grotesk', sans-serif;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ==================== FULL-BLEED GENERATIVE CANVAS ==================== */
+    #stage-canvas {
+      position: fixed;
+      inset: 0;
+      width: 1440px;
+      height: 900px;
+      display: block;
+      z-index: 0;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    /* Mode-adaptive velvet legibility glaze (never hides the Bayer lattice) */
+    .stage-glaze {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      transition: opacity 260ms ease, background 260ms ease;
+    }
+
+    body[data-mode="lyrics"] .stage-glaze {
+      background:
+        radial-gradient(920px 460px at 50% 48%, rgba(10, 6, 22, 0.68) 0%, rgba(10, 6, 22, 0.36) 56%, rgba(10, 6, 22, 0.08) 100%),
+        linear-gradient(180deg, rgba(10, 6, 22, 0.32) 0%, rgba(10, 6, 22, 0.04) 22%, rgba(10, 6, 22, 0.04) 76%, rgba(10, 6, 22, 0.44) 100%);
+    }
+
+    body[data-mode="instrumental"] .stage-glaze {
+      background:
+        radial-gradient(760px 260px at 18% 90%, rgba(10, 6, 22, 0.82) 0%, rgba(10, 6, 22, 0.44) 52%, rgba(10, 6, 22, 0.0) 84%),
+        linear-gradient(180deg, rgba(10, 6, 22, 0.22) 0%, rgba(10, 6, 22, 0.0) 14%, rgba(10, 6, 22, 0.0) 84%, rgba(10, 6, 22, 0.34) 100%);
+    }
+
+    /* ==================== TOP CHROMATIC STRIP (40px) ==================== */
+    .top-strip {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 1440px;
+      height: 40px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px 0 12px;
+      background: var(--velvet-top);
+      backdrop-filter: blur(12px);
+      border-bottom: 1.5px solid transparent;
+      border-image: linear-gradient(90deg, var(--cyan) 0%, var(--ultraviolet) 34%, var(--magenta) 72%, var(--gold) 100%) 1;
+      transition: transform 220ms ease, opacity 220ms ease;
+    }
+
+    body.hud-hidden .top-strip {
+      transform: translateY(-42px);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .top-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 100%;
+    }
+
+    .exit-btn {
+      height: 26px;
+      padding: 0 11px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      color: #ffffff;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.09em;
+      cursor: pointer;
+      transition: border-color 120ms, background 120ms, color 120ms, box-shadow 120ms;
+    }
+
+    .exit-btn:hover {
+      border-color: var(--magenta);
+      background: rgba(255, 38, 132, 0.18);
+      color: #ffffff;
+      box-shadow: 0 0 12px rgba(255, 38, 132, 0.32);
+    }
+
+    .top-sep {
+      width: 1px;
+      height: 18px;
+      background: linear-gradient(180deg, var(--cyan), var(--magenta));
+      opacity: 0.65;
+    }
+
+    .viz-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .viz-tab {
+      height: 26px;
+      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      color: var(--ink-muted);
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 600;
+      font-size: 12px;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      transition: border-color 120ms, background 120ms, color 120ms, box-shadow 120ms;
+    }
+
+    .viz-tab:hover {
+      color: #ffffff;
+      border-color: rgba(0, 240, 255, 0.45);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .viz-tab.active {
+      color: #ffffff;
+      background: rgba(0, 240, 255, 0.14);
+      border: 2px solid var(--cyan);
+      padding: 0 11px;
+      box-shadow: 0 0 12px rgba(0, 240, 255, 0.36), inset 0 0 8px rgba(0, 240, 255, 0.14);
+      text-shadow: 0 0 8px rgba(0, 240, 255, 0.55);
+    }
+
+    .top-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 100%;
+    }
+
+    .hud-action-btn {
+      height: 26px;
+      padding: 0 11px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: var(--ink-muted);
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 600;
+      font-size: 12px;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      transition: all 120ms;
+    }
+
+    .hud-action-btn:hover {
+      color: #ffffff;
+      border-color: var(--cyan);
+      background: rgba(0, 240, 255, 0.12);
+    }
+
+    .hud-action-btn.active-cyan {
+      color: #ffffff;
+      border: 2px solid var(--cyan);
+      padding: 0 10px;
+      background: rgba(0, 240, 255, 0.14);
+      box-shadow: 0 0 10px rgba(0, 240, 255, 0.32);
+    }
+
+    .hud-action-btn.active-magenta {
+      color: #ffffff;
+      border: 2px solid var(--magenta);
+      padding: 0 10px;
+      background: rgba(255, 38, 132, 0.18);
+      box-shadow: 0 0 10px rgba(255, 38, 132, 0.36);
+    }
+
+    .hud-dot {
+      width: 5px;
+      height: 5px;
+      display: inline-block;
+      background: currentColor;
+    }
+
+    .win-controls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      margin-left: 4px;
+    }
+
+    .win-btn {
+      width: 28px;
+      height: 26px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--ink-muted);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 120ms, color 120ms, border-color 120ms;
+    }
+
+    .win-btn:hover {
+      background: rgba(255, 255, 255, 0.10);
+      color: #ffffff;
+    }
+
+    .win-btn.close:hover {
+      background: var(--magenta);
+      color: #ffffff;
+    }
+
+    /* Floating Restore HUD chip when HUD is hidden */
+    .hud-restore-chip {
+      position: fixed;
+      top: 12px;
+      right: 14px;
+      z-index: 45;
+      height: 28px;
+      padding: 0 12px;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      background: rgba(10, 6, 22, 0.86);
+      border: 2px solid var(--cyan);
+      color: #ffffff;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+      box-shadow: 0 0 16px rgba(0, 240, 255, 0.35);
+    }
+
+    body.hud-hidden .hud-restore-chip {
+      display: inline-flex;
+    }
+
+    /* ==================== CENTER STAGE VIEWPORT ==================== */
+    .stage-viewport {
+      position: fixed;
+      top: 40px;
+      left: 0;
+      width: 1440px;
+      height: 778px;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    /* ==================== MODE 1: MONUMENTAL KINETIC LYRICS ==================== */
+    .lyrics-layer {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 0 120px 18px;
+      pointer-events: auto;
+      opacity: 1;
+      transition: opacity 220ms ease;
+    }
+
+    body[data-mode="instrumental"] .lyrics-layer {
+      opacity: 0;
+      pointer-events: none;
+      visibility: hidden;
+    }
+
+    .lyrics-stack {
+      width: 100%;
+      max-width: 1140px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 26px;
+    }
+
+    .lyric-line {
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      cursor: pointer;
+      transition: opacity 200ms ease, transform 200ms ease;
+    }
+
+    .lyric-line.past-2 {
+      font-size: 22px;
+      line-height: 1.25;
+      color: rgba(245, 238, 255, 0.36);
+      text-shadow: 0 2px 18px rgba(10, 6, 22, 0.90);
+    }
+
+    .lyric-line.past-1 {
+      font-size: 29px;
+      line-height: 1.24;
+      color: rgba(248, 244, 255, 0.62);
+      text-shadow: 0 3px 22px rgba(10, 6, 22, 0.94);
+    }
+
+    .lyric-line.future-1 {
+      font-size: 29px;
+      line-height: 1.24;
+      color: rgba(248, 244, 255, 0.62);
+      text-shadow: 0 3px 22px rgba(10, 6, 22, 0.94);
+    }
+
+    .lyric-line.future-2 {
+      font-size: 22px;
+      line-height: 1.25;
+      color: rgba(245, 238, 255, 0.34);
+      text-shadow: 0 2px 18px rgba(10, 6, 22, 0.90);
+    }
+
+    .lyric-line:not(.active):hover {
+      color: rgba(255, 255, 255, 0.88);
+    }
+
+    .lyric-active-group {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 18px;
+      padding: 10px 0;
+    }
+
+    .lyric-line.active {
+      font-family: 'Bricolage Grotesque', 'Syne', sans-serif;
+      font-weight: 700;
+      font-size: 62px;
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+      max-width: 980px;
+      color: #ffffff;
+      text-shadow:
+        calc(var(--rgb-offset) * -1) 0 0 rgba(0, 240, 255, 0.92),
+        var(--rgb-offset) 0 0 rgba(255, 38, 132, 0.94),
+        0 6px 34px rgba(10, 6, 22, 0.96);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0 0.26em;
+    }
+
+    .l-word {
+      position: relative;
+      display: inline-block;
+      transition: color 140ms ease, transform 140ms ease, text-shadow 140ms ease;
+    }
+
+    .l-word.sung {
+      color: #ffffff;
+    }
+
+    .l-word.upcoming {
+      color: rgba(244, 238, 255, 0.54);
+      text-shadow:
+        -1px 0 0 rgba(0, 240, 255, 0.36),
+         1px 0 0 rgba(255, 38, 132, 0.38),
+         0 4px 24px rgba(10, 6, 22, 0.86);
+    }
+
+    .l-word.current {
+      color: var(--cyan);
+      transform: translateY(-2px) scale(1.03);
+      text-shadow:
+        calc(var(--rgb-offset) * -1.1) 0 0 rgba(255, 214, 10, 0.95),
+        calc(var(--rgb-offset) * 1.1) 0 0 rgba(255, 38, 132, 0.92),
+        0 0 24px rgba(0, 240, 255, 0.80),
+        0 0 42px rgba(255, 214, 10, 0.42),
+        0 6px 28px rgba(10, 6, 22, 0.95);
+    }
+
+    .l-word.current::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -5px;
+      height: 3px;
+      background: linear-gradient(90deg, var(--cyan) 0%, var(--gold) 55%, var(--magenta) 100%);
+      box-shadow: 0 0 12px rgba(0, 240, 255, 0.78), 0 0 16px rgba(255, 214, 10, 0.65);
+    }
+
+    .lyric-translation {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 5px 16px;
+      background: rgba(10, 6, 22, 0.62);
+      border-left: 2px solid var(--cyan);
+      border-right: 2px solid var(--magenta);
+      font-family: 'Space Grotesk', 'Microsoft YaHei', sans-serif;
+      font-weight: 500;
+      font-size: 19px;
+      letter-spacing: 0.08em;
+      color: rgba(240, 250, 255, 0.92);
+      text-shadow: 0 2px 14px rgba(10, 6, 22, 0.92);
+    }
+
+    .lyric-trans-tag {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      letter-spacing: 0.14em;
+      color: var(--gold);
+      text-transform: uppercase;
+    }
+
+    /* ==================== MODE 2: INSTRUMENTAL TRACK LOCKUP ==================== */
+    .instrumental-title-lockup {
+      position: absolute;
+      left: 34px;
+      bottom: 28px;
+      display: flex;
+      align-items: stretch;
+      gap: 16px;
+      pointer-events: auto;
+      opacity: 0;
+      transform: translateY(10px);
+      visibility: hidden;
+      transition: opacity 220ms ease, transform 220ms ease;
+    }
+
+    body[data-mode="instrumental"] .instrumental-title-lockup {
+      opacity: 1;
+      transform: translateY(0);
+      visibility: visible;
+    }
+
+    .inst-accent-bar {
+      width: 5px;
+      background: linear-gradient(180deg, var(--cyan) 0%, var(--magenta) 55%, var(--gold) 100%);
+      box-shadow: 0 0 14px rgba(0, 240, 255, 0.55), 0 0 18px rgba(255, 38, 132, 0.45);
+    }
+
+    .inst-text-col {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .inst-meta-line {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 3px 9px;
+      width: fit-content;
+      background: rgba(10, 6, 22, 0.72);
+      border-left: 2px solid var(--cyan);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      text-shadow: 0 2px 12px rgba(10, 6, 22, 0.95);
+    }
+
+    .inst-meta-sep {
+      width: 4px;
+      height: 4px;
+      background: var(--magenta);
+    }
+
+    .inst-main-title {
+      font-family: 'Syne', sans-serif;
+      font-weight: 800;
+      font-size: 54px;
+      line-height: 1.0;
+      letter-spacing: -0.025em;
+      color: #ffffff;
+      text-shadow:
+        calc(var(--rgb-offset) * -1.2) 0 0 rgba(0, 240, 255, 0.90),
+        calc(var(--rgb-offset) * 1.2) 0 0 rgba(255, 38, 132, 0.92),
+        0 8px 32px rgba(10, 6, 22, 0.94);
+    }
+
+    .inst-main-title .inst-dash {
+      color: var(--gold);
+      margin: 0 6px;
+      font-weight: 700;
+    }
+
+    .inst-main-title .inst-artist {
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 700;
+      font-size: 42px;
+      color: #f3ecff;
+    }
+
+    /* ==================== CHROMATIC STUDIO DRAWER (RIGHT) ==================== */
+    .studio-drawer {
+      position: fixed;
+      top: 58px;
+      right: 20px;
+      width: 334px;
+      z-index: 25;
+      background: var(--velvet-panel);
+      backdrop-filter: blur(16px);
+      border-top: 2px solid var(--cyan);
+      border-left: 2px solid var(--cyan);
+      border-right: 2px solid var(--magenta);
+      border-bottom: 2px solid var(--magenta);
+      box-shadow:
+        0 20px 54px rgba(4, 2, 14, 0.84),
+        -2px 0 18px rgba(0, 240, 255, 0.22),
+         2px 0 18px rgba(255, 38, 132, 0.24);
+      display: flex;
+      flex-direction: column;
+      opacity: 0;
+      transform: translateX(24px);
+      pointer-events: none;
+      visibility: hidden;
+      transition: opacity 200ms ease, transform 200ms ease, visibility 200ms ease;
+    }
+
+    .studio-drawer.open {
+      opacity: 1;
+      transform: translateX(0);
+      pointer-events: auto;
+      visibility: visible;
+    }
+
+    body.hud-hidden .studio-drawer {
+      opacity: 0;
+      pointer-events: none;
+      visibility: hidden;
+    }
+
+    .studio-header {
+      height: 44px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(18, 10, 38, 0.72);
+      border-bottom: 1.5px solid transparent;
+      border-image: linear-gradient(90deg, var(--cyan) 0%, var(--magenta) 100%) 1;
+    }
+
+    .studio-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .studio-prism-pip {
+      width: 10px;
+      height: 10px;
+      background: linear-gradient(135deg, var(--cyan), var(--magenta) 55%, var(--gold));
+      box-shadow: 0 0 8px rgba(0, 240, 255, 0.65);
+    }
+
+    .studio-title {
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.11em;
+      white-space: nowrap;
+      color: #ffffff;
+      text-shadow: var(--rgb-split-sm);
+    }
+
+    .studio-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .studio-mini-btn {
+      height: 22px;
+      padding: 0 7px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: var(--ink-muted);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+      transition: all 120ms;
+    }
+
+    .studio-mini-btn:hover {
+      border-color: var(--cyan);
+      color: #ffffff;
+      background: rgba(0, 240, 255, 0.16);
+    }
+
+    .studio-body {
+      padding: 14px 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .studio-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .studio-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .studio-label {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      font-weight: 500;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+    }
+
+    .studio-val {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--cyan);
+    }
+
+    /* Palette Strips */
+    .palette-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .palette-strip-btn {
+      width: 100%;
+      padding: 5px 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 120ms, background 120ms, box-shadow 120ms;
+    }
+
+    .palette-strip-btn:hover {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.36);
+    }
+
+    .palette-strip-btn.active {
+      border: 2px solid var(--cyan);
+      padding: 4px 5px;
+      background: rgba(0, 240, 255, 0.10);
+      box-shadow: 0 0 12px rgba(0, 240, 255, 0.28);
+    }
+
+    .palette-strip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: #ffffff;
+    }
+
+    .palette-strip-tag {
+      font-size: 9px;
+      color: var(--gold);
+    }
+
+    .palette-swatches {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      height: 11px;
+      gap: 2px;
+    }
+
+    .palette-swatches span {
+      display: block;
+      height: 100%;
+    }
+
+    /* Pixel size stepped buttons */
+    .dither-grid-btns {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 5px;
+    }
+
+    .dither-step-btn {
+      height: 26px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: var(--ink-muted);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 120ms;
+    }
+
+    .dither-step-btn:hover {
+      color: #ffffff;
+      border-color: var(--magenta);
+    }
+
+    .dither-step-btn.active {
+      color: #ffffff;
+      border: 2px solid var(--cyan);
+      background: rgba(0, 240, 255, 0.15);
+      box-shadow: 0 0 10px rgba(0, 240, 255, 0.30);
+    }
+
+    /* Custom razor-sharp prismatic sliders */
+    .chroma-slider-wrap {
+      position: relative;
+      height: 18px;
+      display: flex;
+      align-items: center;
+    }
+
+    .chroma-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      outline: none;
+      cursor: pointer;
+    }
+
+    .chroma-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 12px;
+      height: 16px;
+      background: #ffffff;
+      border: 2px solid var(--cyan);
+      box-shadow: 0 0 10px rgba(0, 240, 255, 0.72);
+      cursor: pointer;
+    }
+
+    .chroma-slider.magenta-thumb::-webkit-slider-thumb {
+      border-color: var(--magenta);
+      box-shadow: 0 0 10px rgba(255, 38, 132, 0.78);
+    }
+
+    .chroma-slider.gold-thumb::-webkit-slider-thumb {
+      border-color: var(--gold);
+      box-shadow: 0 0 10px rgba(255, 214, 10, 0.75);
+    }
+
+    .studio-divider {
+      height: 1px;
+      background: linear-gradient(90deg, rgba(0, 240, 255, 0.45), rgba(255, 38, 132, 0.45), rgba(255, 255, 255, 0.06));
+    }
+
+    /* Pixelated live audio reactivity spectrum bar inside studio */
+    .spectrum-bar-box {
+      padding: 8px 10px;
+      background: rgba(6, 3, 14, 0.75);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .spectrum-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9.5px;
+      letter-spacing: 0.10em;
+      color: var(--ink-dim);
+    }
+
+    #studio-spectrum {
+      width: 100%;
+      height: 28px;
+      display: block;
+      image-rendering: pixelated;
+    }
+
+    /* ==================== QUEUE POPOVER (OPTIONAL, CLOSED BY DEFAULT) ==================== */
+    .queue-popover {
+      position: fixed;
+      right: 16px;
+      bottom: 92px;
+      width: 332px;
+      max-height: 410px;
+      z-index: 35;
+      background: rgba(10, 6, 22, 0.94);
+      backdrop-filter: blur(16px);
+      border-top: 2px solid var(--magenta);
+      border-left: 2px solid var(--cyan);
+      border-right: 2px solid var(--magenta);
+      border-bottom: 2px solid var(--cyan);
+      box-shadow: 0 20px 52px rgba(4, 2, 14, 0.85);
+      display: none;
+      flex-direction: column;
+    }
+
+    .queue-popover.open {
+      display: flex;
+    }
+
+    .queue-pop-head {
+      height: 36px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      font-family: 'Syne', sans-serif;
+      font-weight: 800;
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+
+    .queue-pop-list {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 6px;
+      gap: 3px;
+    }
+
+    .q-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 8px;
+      background: rgba(255, 255, 255, 0.03);
+      border-left: 2px solid transparent;
+      cursor: pointer;
+      transition: background 110ms, border-color 110ms;
+    }
+
+    .q-row:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-left-color: var(--cyan);
+    }
+
+    .q-row.playing {
+      background: rgba(255, 38, 132, 0.16);
+      border-left-color: var(--magenta);
+    }
+
+    .q-row img {
+      width: 28px;
+      height: 28px;
+      object-fit: cover;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      flex: 0 0 28px;
+    }
+
+    .q-meta {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .q-title {
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 700;
+      font-size: 12px;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .q-artist {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .q-dur {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--ink-dim);
+      flex-shrink: 0;
+    }
+
+    /* ==================== BOTTOM SCULPTURAL DECK (82px) ==================== */
+    .bottom-deck {
+      position: fixed;
+      left: 0;
+      bottom: 0;
+      width: 1440px;
+      height: 82px;
+      z-index: 30;
+      background: var(--velvet-deck);
+      backdrop-filter: blur(16px);
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 -14px 44px rgba(4, 2, 14, 0.72);
+      transition: transform 220ms ease, opacity 220ms ease;
+    }
+
+    body.hud-hidden .bottom-deck {
+      transform: translateY(84px);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Full-width pixelated Bayer rainbow progress bar along top edge */
+    .progress-rail {
+      position: relative;
+      width: 1440px;
+      height: 8px;
+      flex: 0 0 8px;
+      background: #0a0616;
+      cursor: pointer;
+      overflow: hidden;
+    }
+
+    #progress-bayer {
+      position: absolute;
+      inset: 0;
+      width: 1440px;
+      height: 8px;
+      display: block;
+      image-rendering: pixelated;
+    }
+
+    .progress-unplayed {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 56%;
+      background: rgba(10, 6, 22, 0.78);
+      pointer-events: none;
+    }
+
+    .progress-cursor {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 44%;
+      width: 4px;
+      background: #ffffff;
+      box-shadow: 0 0 12px var(--cyan), 0 0 6px #ffffff;
+      pointer-events: none;
+    }
+
+    .deck-inner {
+      flex: 1;
+      height: 74px;
+      display: grid;
+      grid-template-columns: 450px 1fr 450px;
+      align-items: center;
+      padding: 0 16px 0 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    /* Deck Left: 66x66 cover with 2px magenta border + kinetic title/artist */
+    .deck-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .deck-cover-frame {
+      width: 66px;
+      height: 66px;
+      flex: 0 0 66px;
+      border: 2px solid var(--magenta);
+      box-shadow: 0 0 14px rgba(255, 38, 132, 0.42), 2px 2px 0 rgba(0, 240, 255, 0.55);
+      background: #0a0616;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .deck-cover-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .deck-track-col {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .deck-title-line {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .deck-track-title {
+      font-family: 'Syne', sans-serif;
+      font-weight: 800;
+      font-size: 18px;
+      line-height: 1.1;
+      letter-spacing: -0.015em;
+      color: #ffffff;
+      text-shadow: var(--rgb-split-sm);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .deck-fmt-badge {
+      padding: 1px 6px;
+      background: rgba(0, 240, 255, 0.12);
+      border: 1px solid var(--cyan);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9.5px;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+      flex-shrink: 0;
+    }
+
+    .deck-track-artist {
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Deck Center: Time + Shf / Prev / Glowing Gradient-Bordered Pause / Next / Rpt */
+    .deck-center {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .time-readout {
+      width: 44px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px;
+      letter-spacing: 0.04em;
+    }
+
+    .time-readout.elapsed {
+      text-align: right;
+      color: var(--cyan);
+    }
+
+    .time-readout.total {
+      text-align: left;
+      color: var(--ink-dim);
+    }
+
+    .transport-key {
+      width: 34px;
+      height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: #ffffff;
+      cursor: pointer;
+      transition: border-color 110ms, background 110ms, color 110ms, box-shadow 110ms;
+    }
+
+    .transport-key:hover {
+      border-color: var(--cyan);
+      color: var(--cyan);
+      background: rgba(0, 240, 255, 0.12);
+    }
+
+    .transport-key.toggle-on {
+      border-color: var(--gold);
+      color: var(--gold);
+      background: rgba(255, 214, 10, 0.12);
+      box-shadow: 0 0 10px rgba(255, 214, 10, 0.25);
+    }
+
+    .transport-key.subtle {
+      width: 30px;
+      height: 30px;
+      color: var(--ink-muted);
+    }
+
+    /* Crisp glowing gradient-bordered Pause key */
+    .pause-key-frame {
+      padding: 2px;
+      background: linear-gradient(135deg, var(--cyan) 0%, var(--magenta) 52%, var(--gold) 100%);
+      box-shadow: 0 0 18px rgba(0, 240, 255, 0.48), 0 0 22px rgba(255, 38, 132, 0.42);
+      transition: transform 110ms, box-shadow 110ms;
+    }
+
+    .pause-key-frame:hover {
+      transform: scale(1.05);
+      box-shadow: 0 0 22px rgba(0, 240, 255, 0.72), 0 0 26px rgba(255, 38, 132, 0.65);
+    }
+
+    .pause-key {
+      width: 42px;
+      height: 42px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0d071d;
+      border: none;
+      color: #ffffff;
+      cursor: pointer;
+    }
+
+    /* Deck Right: Cyan-to-Magenta Volume Bar + Queue [10] */
+    .deck-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 16px;
+    }
+
+    .volume-cluster {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .vol-svg {
+      color: var(--cyan);
+      display: block;
+    }
+
+    .vol-track {
+      width: 102px;
+      height: 8px;
+      background: rgba(255, 255, 255, 0.11);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      position: relative;
+      cursor: pointer;
+    }
+
+    .vol-fill {
+      height: 100%;
+      width: 78%;
+      background: linear-gradient(90deg, var(--cyan) 0%, var(--ultraviolet) 48%, var(--magenta) 100%);
+      box-shadow: 0 0 10px rgba(0, 240, 255, 0.35);
+    }
+
+    .vol-pct {
+      width: 32px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--ink-muted);
+      text-align: right;
+    }
+
+    .queue-btn {
+      height: 36px;
+      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(10, 6, 22, 0.85);
+      border: 2px solid var(--cyan);
+      color: #ffffff;
+      font-family: 'Bricolage Grotesque', sans-serif;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      box-shadow: 0 0 12px rgba(0, 240, 255, 0.24);
+      transition: background 120ms, border-color 120ms, box-shadow 120ms;
+    }
+
+    .queue-btn:hover,
+    .queue-btn.open {
+      background: rgba(0, 240, 255, 0.16);
+      border-color: var(--magenta);
+      box-shadow: 0 0 14px rgba(255, 38, 132, 0.36);
+    }
+
+    .queue-bracket {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--gold);
+    }
+  </style>
+</head>
+<body data-mode="lyrics">
+  <!-- FULL-BLEED 1440x900 PRISMATIC BAYER CANVAS -->
+  <canvas id="stage-canvas"></canvas>
+  <div class="stage-glaze"></div>
+
+  <!-- TOP STRIP (40px) -->
+  <header class="top-strip" id="top-strip">
+    <div class="top-left">
+      <button class="exit-btn" id="btn-exit" title="Exit Stage">← EXIT</button>
+      <div class="top-sep"></div>
+      <nav class="viz-tabs" id="viz-tabs" aria-label="Visualizer Modes">
+        <button class="viz-tab" data-viz="morphogenesis">Morphogenesis</button>
+        <button class="viz-tab" data-viz="topography">Topography</button>
+        <button class="viz-tab" data-viz="fluid">Fluid</button>
+        <button class="viz-tab active" data-viz="lattice">Lattice</button>
+        <button class="viz-tab" data-viz="strata">Strata</button>
+      </nav>
+    </div>
+
+    <div class="top-right">
+      <button class="hud-action-btn active-cyan" id="btn-lyrics"><span class="hud-dot"></span>Lyrics</button>
+      <button class="hud-action-btn" id="btn-studio"><span class="hud-dot"></span>Studio</button>
+      <button class="hud-action-btn" id="btn-hide-hud">Hide HUD</button>
+      <div class="top-sep"></div>
+      <div class="win-controls">
+        <button class="win-btn" title="Minimize">−</button>
+        <button class="win-btn" title="Restore">□</button>
+        <button class="win-btn close" title="Close">×</button>
+      </div>
+    </div>
+  </header>
+
+  <button class="hud-restore-chip" id="btn-restore-hud">SHOW HUD [H]</button>
+
+  <!-- CENTER STAGE OVERLAYS -->
+  <main class="stage-viewport">
+    <!-- MODE 1: MONUMENTAL KINETIC LYRICS -->
+    <section class="lyrics-layer" id="lyrics-layer" aria-label="Synced Lyrics">
+      <div class="lyrics-stack" id="lyrics-stack"></div>
+    </section>
+
+    <!-- MODE 2: INSTRUMENTAL BOTTOM-LEFT TITLE LOCKUP -->
+    <section class="instrumental-title-lockup" id="instrumental-lockup" aria-label="Now Playing">
+      <div class="inst-accent-bar"></div>
+      <div class="inst-text-col">
+        <div class="inst-meta-line">
+          <span id="inst-album-meta">VELOCITY : DESIGN : COMFORT</span>
+          <span class="inst-meta-sep"></span>
+          <span>2003</span>
+          <span class="inst-meta-sep"></span>
+          <span>FLAC · 24BIT</span>
+        </div>
+        <h1 class="inst-main-title">
+          <span id="inst-title-text">Velocity</span><span class="inst-dash">—</span><span class="inst-artist" id="inst-artist-text">Sweet Trip</span>
+        </h1>
+      </div>
+    </section>
+  </main>
+
+  <!-- CHROMATIC STUDIO DRAWER (OPEN BY DEFAULT IN INSTRUMENTAL MODE) -->
+  <aside class="studio-drawer" id="studio-drawer" aria-label="Chromatic Studio">
+    <div class="studio-header">
+      <div class="studio-title-wrap">
+        <span class="studio-prism-pip"></span>
+        <span class="studio-title">CHROMATIC STUDIO</span>
+      </div>
+      <div class="studio-head-actions">
+        <button class="studio-mini-btn" id="btn-studio-reset">RESET</button>
+        <button class="studio-mini-btn" id="btn-studio-close">×</button>
+      </div>
+    </div>
+
+    <div class="studio-body">
+      <!-- Palette Strips -->
+      <div class="studio-section">
+        <div class="studio-label-row">
+          <span class="studio-label">Palette</span>
+          <span class="studio-val" id="val-palette">PRISMATIC</span>
+        </div>
+        <div class="palette-list" id="palette-list"></div>
+      </div>
+
+      <div class="studio-divider"></div>
+
+      <!-- Pixel Dither -->
+      <div class="studio-section">
+        <div class="studio-label-row">
+          <span class="studio-label">Pixel Dither</span>
+          <span class="studio-val" id="val-dither">4PX · BAYER 8×8</span>
+        </div>
+        <div class="dither-grid-btns" id="dither-size-btns">
+          <button class="dither-step-btn" data-px="2">2PX</button>
+          <button class="dither-step-btn active" data-px="4">4PX</button>
+          <button class="dither-step-btn" data-px="6">6PX</button>
+          <button class="dither-step-btn" data-px="8">8PX</button>
+        </div>
+        <div class="chroma-slider-wrap">
+          <input type="range" class="chroma-slider" id="slider-dither" min="0" max="100" value="92" />
+        </div>
+      </div>
+
+      <!-- Chromatic Aberration -->
+      <div class="studio-section">
+        <div class="studio-label-row">
+          <span class="studio-label">Chromatic Aberration</span>
+          <span class="studio-val" id="val-aberration">1.5PX</span>
+        </div>
+        <div class="chroma-slider-wrap">
+          <input type="range" class="chroma-slider magenta-thumb" id="slider-aberration" min="0" max="100" value="60" />
+        </div>
+      </div>
+
+      <!-- Motion -->
+      <div class="studio-section">
+        <div class="studio-label-row">
+          <span class="studio-label">Motion</span>
+          <span class="studio-val" id="val-motion">64%</span>
+        </div>
+        <div class="chroma-slider-wrap">
+          <input type="range" class="chroma-slider" id="slider-motion" min="0" max="100" value="64" />
+        </div>
+      </div>
+
+      <!-- Reactivity -->
+      <div class="studio-section">
+        <div class="studio-label-row">
+          <span class="studio-label">Reactivity</span>
+          <span class="studio-val" id="val-reactivity">82%</span>
+        </div>
+        <div class="chroma-slider-wrap">
+          <input type="range" class="chroma-slider gold-thumb" id="slider-reactivity" min="0" max="100" value="82" />
+        </div>
+      </div>
+
+      <!-- Live Pixel Spectrum -->
+      <div class="spectrum-bar-box">
+        <div class="spectrum-head">
+          <span>SIGNAL HARMONICS</span>
+          <span style="color: var(--cyan);">96 KHZ · 24B</span>
+        </div>
+        <canvas id="studio-spectrum" width="268" height="28"></canvas>
+      </div>
+    </div>
+  </aside>
+
+  <!-- QUEUE POPOVER -->
+  <aside class="queue-popover" id="queue-popover" aria-label="Playback Queue">
+    <div class="queue-pop-head">
+      <span>UP NEXT</span>
+      <span style="font-family: 'JetBrains Mono', monospace; font-size: 10.5px; color: var(--cyan);">10 TRACKS</span>
+    </div>
+    <div class="queue-pop-list" id="queue-pop-list"></div>
+  </aside>
+
+  <!-- BOTTOM SCULPTURAL DECK (82px) -->
+  <footer class="bottom-deck" id="bottom-deck">
+    <!-- Full-width pixelated Bayer rainbow progress bar -->
+    <div class="progress-rail" id="progress-rail" title="Seek">
+      <canvas id="progress-bayer"></canvas>
+      <div class="progress-unplayed" id="progress-unplayed"></div>
+      <div class="progress-cursor" id="progress-cursor"></div>
+    </div>
+
+    <div class="deck-inner">
+      <!-- Left: 66x66 cover with 2px magenta border + title/artist -->
+      <div class="deck-left">
+        <div class="deck-cover-frame">
+          <img id="deck-cover" alt="Album Cover" />
+        </div>
+        <div class="deck-track-col">
+          <div class="deck-title-line">
+            <span class="deck-track-title" id="deck-title">Feather</span>
+            <span class="deck-fmt-badge" id="deck-fmt">FLAC · 24BIT</span>
+          </div>
+          <div class="deck-track-artist" id="deck-artist">Nujabes · Modal Soul</div>
+        </div>
+      </div>
+
+      <!-- Center: Transport Controls -->
+      <div class="deck-center">
+        <span class="time-readout elapsed" id="time-elapsed">1:18</span>
+
+        <button class="transport-key subtle" id="btn-shuffle" title="Shuffle">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M2 4h3l5 8h4M2 12h3l2-3.2M10 4h4M12 2l2 2-2 2M12 10l2 2-2 2"/>
+          </svg>
+        </button>
+
+        <button class="transport-key" id="btn-prev" title="Previous">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+            <rect x="2" y="3" width="2.2" height="10"/>
+            <polygon points="13.5,3 5.5,8 13.5,13"/>
+          </svg>
+        </button>
+
+        <div class="pause-key-frame">
+          <button class="pause-key" id="btn-play-pause" title="Pause">
+            <svg id="icon-pause" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+              <rect x="3" y="2.2" width="3.6" height="11.6"/>
+              <rect x="9.4" y="2.2" width="3.6" height="11.6"/>
+            </svg>
+            <svg id="icon-play" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" style="display:none;">
+              <polygon points="4,2 14,8 4,14"/>
+            </svg>
+          </button>
+        </div>
+
+        <button class="transport-key" id="btn-next" title="Next">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+            <polygon points="2.5,3 10.5,8 2.5,13"/>
+            <rect x="11.8" y="3" width="2.2" height="10"/>
+          </svg>
+        </button>
+
+        <button class="transport-key subtle toggle-on" id="btn-repeat" title="Repeat">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M12.5 3.5H4.5a2 2 0 0 0-2 2V8M3.5 12.5h8a2 2 0 0 0 2-2V8"/>
+            <polyline points="10.5,1.5 13,3.5 10.5,5.5"/>
+            <polyline points="5.5,10.5 3,12.5 5.5,14.5"/>
+          </svg>
+        </button>
+
+        <span class="time-readout total" id="time-total">2:55</span>
+      </div>
+
+      <!-- Right: Volume + Queue [10] -->
+      <div class="deck-right">
+        <div class="volume-cluster">
+          <svg class="vol-svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <polygon points="2,6 5.5,6 9.5,2.8 9.5,13.2 5.5,10 2,10" fill="currentColor"/>
+            <path d="M12 5.2a3.8 3.8 0 0 1 0 5.6"/>
+            <path d="M13.8 3.4a6.4 6.4 0 0 1 0 9.2"/>
+          </svg>
+          <div class="vol-track" id="vol-track" title="Volume">
+            <div class="vol-fill" id="vol-fill"></div>
+          </div>
+          <span class="vol-pct" id="vol-pct">78%</span>
+        </div>
+
+        <button class="queue-btn" id="btn-queue" title="Queue">
+          <span>Queue</span>
+          <span class="queue-bracket">[10]</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const { coverDataUrl } = window.SYNAPSE_ART;
+
+      /* ==================== 8x8 BAYER DITHER MATRIX ==================== */
+      const BAYER8 = new Float32Array([
+         0, 32,  8, 40,  2, 34, 10, 42,
+        48, 16, 56, 24, 50, 18, 58, 26,
+        12, 44,  4, 36, 14, 46,  6, 38,
+        60, 28, 52, 20, 62, 30, 54, 22,
+         3, 35, 11, 43,  1, 33,  9, 41,
+        51, 19, 59, 27, 49, 17, 57, 25,
+        15, 47,  7, 39, 13, 45,  5, 37,
+        63, 31, 55, 23, 61, 29, 53, 21,
+      ].map((v) => (v + 0.5) / 64.0));
+
+      function hexToRgb(hex) {
+        const n = parseInt(hex.replace('#', ''), 16);
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+      }
+
+      /* ==================== PALETTES ==================== */
+      const PALETTES = [
+        {
+          id: 'prismatic',
+          name: 'PRISMATIC',
+          tag: 'CORE',
+          hexes: ['#0a0616', '#5a18c9', '#ff2684', '#ff6b2b', '#ffd60a', '#00f0ff'],
+        },
+        {
+          id: 'ultraviolet',
+          name: 'ULTRAVIOLET',
+          tag: 'NEON',
+          hexes: ['#080514', '#3812a8', '#8338ec', '#ff2684', '#00d4ff', '#d8fcff'],
+        },
+        {
+          id: 'solar',
+          name: 'SOLAR FLARE',
+          tag: 'HEAT',
+          hexes: ['#0d0514', '#6c1284', '#e01e6a', '#ff5e1a', '#ffd60a', '#00f0ff'],
+        },
+        {
+          id: 'cyber',
+          name: 'CYAN PRISM',
+          tag: 'COLD',
+          hexes: ['#060916', '#162f8c', '#00a8e8', '#00f0ff', '#ff2684', '#ffd60a'],
+        },
+      ];
+
+      /* ==================== TRACK & LYRICS CATALOG ==================== */
+      const LYRIC_SETS = {
+        feather: [
+          {
+            words: ['Light', 'as', 'a', 'feather', 'when', 'I’m', 'floating', 'through'],
+            trans: '轻如羽翼，穿越漂浮的微光',
+          },
+          {
+            words: ['Reading', 'through', 'the', 'static', 'of', 'a', 'midnight', 'sky'],
+            trans: '在午夜天空的噪点间读懂宁静',
+          },
+          {
+            words: ['Drifting', 'like', 'a', 'feather', 'through', 'prismatic', 'haze'],
+            trans: '如羽漂浮 · 穿越折射的棱镜微光',
+            heroWord: 3,
+          },
+          {
+            words: ['Every', 'chime', 'dissolves', 'into', 'the', 'velvet', 'horizon'],
+            trans: '每一声清响都融化在天鹅绒地平线',
+          },
+          {
+            words: ['Holding', 'on', 'to', 'echoes', 'before', 'they', 'fade', 'away'],
+            trans: '在余音消散之前轻握住每一段回响',
+          },
+        ],
+        fuzao: [
+          {
+            words: ['九月天高人浮躁', '·', '微风吹过街角'],
+            trans: 'September skies run high and restless across the corner',
+          },
+          {
+            words: ['一切都好', '只缺烦恼'],
+            trans: 'Everything is fine, only missing a touch of trouble',
+          },
+          {
+            words: ['浮躁', '·', '在霓虹与棱镜之间失重漂流'],
+            trans: 'Restless — weightless between neon and prism',
+            heroWord: 0,
+          },
+          {
+            words: ['不再问为什么', '任光影慢慢重叠'],
+            trans: 'No longer asking why, letting light and shadow fold',
+          },
+          {
+            words: ['所有喧嚣都在这一刻静止'],
+            trans: 'All the clamor falls completely still in this moment',
+          },
+        ],
+      };
+
+      const QUEUE_TRACKS = [
+        { id: 'feather', albumId: 'modal', title: 'Feather', artist: 'Nujabes', album: 'Modal Soul', year: '2005', dur: '2:55', elapsed: '1:18', progress: 0.44, fmt: 'FLAC · 24BIT', lyricKey: 'feather' },
+        { id: 'velocity', albumId: 'vdc', title: 'Velocity', artist: 'Sweet Trip', album: 'Velocity : Design : Comfort', year: '2003', dur: '8:34', elapsed: '3:46', progress: 0.44, fmt: 'FLAC · 24BIT', lyricKey: 'feather' },
+        { id: 'fuzao', albumId: 'fuzao', title: '浮躁 (Fuzao)', artist: '王菲 (Faye Wong)', album: '浮躁 (Fuzao)', year: '1996', dur: '3:29', elapsed: '1:24', progress: 0.40, fmt: 'FLAC · 24BIT', lyricKey: 'fuzao' },
+        { id: 'dsco', albumId: 'vdc', title: 'Dsco', artist: 'Sweet Trip', album: 'Velocity : Design : Comfort', year: '2003', dur: '3:11', elapsed: '0:00', progress: 0.0, fmt: 'FLAC · 24BIT', lyricKey: 'feather' },
+        { id: 'music_math', albumId: 'geogaddi', title: 'Music Is Math', artist: 'Boards of Canada', album: 'Geogaddi', year: '2002', dur: '5:21', elapsed: '0:00', progress: 0.0, fmt: 'FLAC · 16BIT', lyricKey: 'feather' },
+        { id: 'rae', albumId: 'lp5', title: 'Rae', artist: 'Autechre', album: 'LP5', year: '1998', dur: '7:13', elapsed: '0:00', progress: 0.0, fmt: 'FLAC · 24BIT', lyricKey: 'feather' },
+        { id: 'andata', albumId: 'async', title: 'andata', artist: '坂本龍一 (Ryuichi Sakamoto)', album: 'async · 異次元', year: '2017', dur: '4:16', elapsed: '0:00', progress: 0.0, fmt: 'FLAC · 24BIT', lyricKey: 'fuzao' },
+        { id: 'joga', albumId: 'homogenic', title: 'Jóga', artist: 'Björk', album: 'Homogenic', year: '1997', dur: '5:05', elapsed: '0:00', progress: 0.0, fmt: 'FLAC · 24BIT', lyricKey: 'feather' },
+        { id: 'archangel', albumId: 'untrue', title: 'Archangel', artist: 'Burial', album: 'Untrue', year: '2007', dur: '3:58', elapsed: '0:00', progress: 0.0, fmt: 'FLAC · 16BIT', lyricKey: 'feather' },
+        { id: 'xtal', albumId: 'saw85', title: 'Xtal', artist: 'Aphex Twin', album: 'Selected Ambient Works 85-92', year: '1992', dur: '4:54', elapsed: '0:00', progress: 0.0, fmt: 'FLAC · 24BIT', lyricKey: 'feather' },
+      ];
+
+      /* ==================== STATE ==================== */
+      const state = {
+        mode: 'lyrics',          // 'lyrics' | 'instrumental'
+        viz: 'lattice',          // 'morphogenesis' | 'topography' | 'fluid' | 'lattice' | 'strata'
+        paletteIdx: 0,
+        pixelSize: 4,
+        ditherStrength: 0.92,
+        aberration: 0.60,        // 0..1 -> 0..2.5px
+        motion: 0.64,
+        reactivity: 0.82,
+        playing: true,
+        studioOpen: false,
+        queueOpen: false,
+        hudHidden: false,
+        trackIdx: 0,             // 0 = Feather (lyrics default), 1 = Velocity (instrumental default)
+        activeLineIdx: 2,
+        activeWordIdx: 3,
+        progress: 0.44,
+        volume: 0.78,
+        time: 2.35,              // Iconic starting phase for immediate breathtaking frame
+      };
+
+      /* ==================== DOM REFS ==================== */
+      const stageCanvas = document.getElementById('stage-canvas');
+      const stageCtx = stageCanvas.getContext('2d', { alpha: false });
+      const progressCanvas = document.getElementById('progress-bayer');
+      const progressUnplayed = document.getElementById('progress-unplayed');
+      const progressCursor = document.getElementById('progress-cursor');
+      const spectrumCanvas = document.getElementById('studio-spectrum');
+      const spectrumCtx = spectrumCanvas.getContext('2d');
+
+      const lyricsStack = document.getElementById('lyrics-stack');
+      const studioDrawer = document.getElementById('studio-drawer');
+      const queuePopover = document.getElementById('queue-popover');
+      const queueListEl = document.getElementById('queue-pop-list');
+
+      const btnLyrics = document.getElementById('btn-lyrics');
+      const btnStudio = document.getElementById('btn-studio');
+      const btnHideHud = document.getElementById('btn-hide-hud');
+      const btnRestoreHud = document.getElementById('btn-restore-hud');
+      const btnQueue = document.getElementById('btn-queue');
+
+      const deckCover = document.getElementById('deck-cover');
+      const deckTitle = document.getElementById('deck-title');
+      const deckArtist = document.getElementById('deck-artist');
+      const deckFmt = document.getElementById('deck-fmt');
+      const timeElapsed = document.getElementById('time-elapsed');
+      const timeTotal = document.getElementById('time-total');
+
+      const instAlbumMeta = document.getElementById('inst-album-meta');
+      const instTitleText = document.getElementById('inst-title-text');
+      const instArtistText = document.getElementById('inst-artist-text');
+
+      /* ==================== GENERATIVE BAYER PRISMATIC ENGINE ==================== */
+      let bufW = 0;
+      let bufH = 0;
+      let imgData = null;
+      let rawIdxBuf = null;
+      let palRgb = PALETTES[0].hexes.map(hexToRgb);
+
+      function resizeBuffer() {
+        const px = state.pixelSize;
+        const nw = Math.ceil(1440 / px);
+        const nh = Math.ceil(900 / px);
+        if (nw !== bufW || nh !== bufH) {
+          bufW = nw;
+          bufH = nh;
+          stageCanvas.width = bufW;
+          stageCanvas.height = bufH;
+          imgData = stageCtx.createImageData(bufW, bufH);
+          rawIdxBuf = new Uint8Array(bufW * bufH);
+        }
+      }
+
+      function renderGenerativeFrame(t) {
+        resizeBuffer();
+        const w = bufW;
+        const h = bufH;
+        const data = imgData.data;
+        const pal = palRgb;
+        const nPal = pal.length;
+        const ditherAmt = state.ditherStrength;
+        const react = state.reactivity;
+        const viz = state.viz;
+
+        // Simulated organic bass/harmonic audio pulse
+        const beat = (0.5 + 0.5 * Math.sin(t * 2.15) * Math.cos(t * 0.72)) * react;
+        const shimmer = (0.5 + 0.5 * Math.sin(t * 3.8 + 1.1)) * react;
+
+        const aspect = 1440 / 900;
+        const invW = 2.0 / w;
+        const invH = 2.0 / h;
+        const cosR = Math.cos(t * 0.14);
+        const sinR = Math.sin(t * 0.14);
+        const sector = Math.PI / 4; // 8-fold hyperbolic dihedral symmetry
+        const halfSector = sector * 0.5;
+        const centerShiftX = state.studioOpen ? -0.24 : 0.0;
+
+        // Pass 1: Compute quantized palette index per pixel via 8x8 Bayer matrix
+        for (let y = 0; y < h; y++) {
+          const ny0 = y * invH - 1.0;
+          const bRow = (y & 7) << 3;
+          const rowOff = y * w;
+
+          for (let x = 0; x < w; x++) {
+            const nx0 = (x * invW - 1.0) * aspect - centerShiftX;
+
+            let val = 0;
+            let crest = 0;
+
+            if (viz === 'lattice') {
+              // Hyperbolic Fractal Lattice / Prismatic Interference Field
+              // Slight focal balance left of studio drawer in instrumental mode
+              const cx = nx0;
+              const cy = ny0;
+              const r = Math.sqrt(cx * cx + cy * cy) + 1e-5;
+              const ang = Math.atan2(cy, cx) + t * 0.08;
+
+              // Hyperbolic Poincare radial compression + logarithmic tiling
+              const logR = Math.log(r + 0.16);
+              const poincare = r / (1.0 + 0.28 * r * r);
+
+              // Dihedral 8-fold angular fold
+              let foldA = ang % sector;
+              if (foldA < 0) foldA += sector;
+              foldA = Math.abs(foldA - halfSector);
+
+              // Iterative hyperbolic circle-inversion fold (2 passes for fractal depth)
+              let fx = Math.cos(foldA) * (poincare * 1.95);
+              let fy = Math.sin(foldA) * (poincare * 1.95);
+              for (let k = 0; k < 2; k++) {
+                const rr = fx * fx + fy * fy + 0.26;
+                const inv = 1.04 / rr;
+                fx = Math.abs(fx * inv - 0.62) - 0.34;
+                fy = Math.abs(fy * inv - 0.48) - 0.28;
+                const tx = fx * cosR - fy * sinR;
+                fy = fx * sinR + fy * cosR;
+                fx = tx;
+              }
+
+              // Sharp geometric crystalline geodesics
+              const latticeGrid = Math.abs(Math.sin(fx * 5.2 + t * 0.38) * Math.cos(fy * 5.2 - t * 0.31));
+              const geoRidge = Math.pow(1.0 - Math.min(1.0, latticeGrid * 1.25), 2.4);
+              const hyperRings = 0.5 + 0.5 * Math.cos(logR * 7.6 - t * 0.85 + Math.cos(foldA * 8.0) * 0.7);
+              const crystal = geoRidge * 0.72 + Math.pow(hyperRings, 2.2) * 0.38;
+
+              // Melting prismatic wave interference field radiating outward
+              const w1 = Math.sin(cx * 3.8 + Math.sin(cy * 2.9 + t * 0.55) * 1.45 - t * 0.42);
+              const w2 = Math.cos(cy * 4.4 - Math.cos(cx * 3.1 - t * 0.48) * 1.35 + t * 0.36);
+              const w3 = Math.sin((r * 6.4 - t * 0.92) + Math.sin(ang * 4.0 + t * 0.25) * 0.9);
+              const waveField = (w1 * 0.38 + w2 * 0.34 + w3 * 0.28) * 0.5 + 0.5;
+
+              // Seamless melt: hyperbolic crystalline symmetry in core + wings melting into prismatic waves
+              const melt = Math.min(1.0, Math.max(0.0, (r - 0.32) * 0.82));
+              val = crystal * (1.0 - melt * 0.54) + waveField * (0.42 + melt * 0.50);
+              val = val * (0.86 + beat * 0.24) - 0.12;
+
+              // Crisp neon cyan/gold interference crests along hyperbolic facets
+              crest = geoRidge * hyperRings * (0.68 + shimmer * 0.36);
+              val = val * 0.76 + crest * 0.42;
+
+            } else if (viz === 'morphogenesis') {
+              // Turing / reaction-diffusion chromatic labyrinth
+              const rx = nx0 * 2.5;
+              const ry = ny0 * 2.5;
+              const warpX = Math.sin(ry * 2.1 + t * 0.45) * 0.7 + Math.cos((rx - ry) * 1.6 - t * 0.3) * 0.45;
+              const warpY = Math.cos(rx * 2.2 - t * 0.42) * 0.7 + Math.sin((rx + ry) * 1.5 + t * 0.35) * 0.45;
+              const d = Math.hypot(rx + warpX, ry + warpY);
+              const cell = Math.sin((rx + warpX) * 4.8) * Math.cos((ry + warpY) * 4.8);
+              const rings = Math.sin(d * 5.6 - t * 1.1);
+              val = 0.5 + 0.34 * cell + 0.26 * rings + beat * 0.14 - 0.08;
+
+            } else if (viz === 'topography') {
+              // Terraced prismatic contour elevation lines
+              const tx = nx0 * 1.9;
+              const ty = ny0 * 1.9;
+              const h1 = Math.sin(tx * 1.8 + t * 0.25) * Math.cos(ty * 1.6 - t * 0.2);
+              const h2 = Math.sin((tx * 0.9 - ty * 1.3) * 2.4 + Math.cos(tx * 1.5) * 0.9);
+              const h3 = Math.cos(Math.hypot(tx * 0.8, ty * 1.1) * 3.4 - t * 0.45);
+              const elev = (h1 * 0.4 + h2 * 0.35 + h3 * 0.25) * 0.5 + 0.5;
+              const band = (elev * 9.0) % 1.0;
+              const contour = Math.pow(1.0 - Math.abs(band - 0.5) * 2.0, 4.0);
+              val = elev * 0.72 + contour * (0.48 + beat * 0.22) - 0.08;
+
+            } else if (viz === 'fluid') {
+              // Domain-warped swirling prismatic currents
+              let fx = nx0 * 1.65;
+              let fy = ny0 * 1.65;
+              for (let k = 0; k < 3; k++) {
+                const nfx = fx + Math.sin(fy * 2.2 + t * (0.4 + k * 0.18)) * 0.58;
+                const nfy = fy + Math.cos(fx * 2.1 - t * (0.35 + k * 0.16)) * 0.58;
+                fx = nfx;
+                fy = nfy;
+              }
+              const swirl = Math.sin(fx * 2.4 + fy * 1.9) * 0.5 + 0.5;
+              const ribbon = Math.abs(Math.cos(fx * 3.1 - fy * 2.6 + t * 0.5));
+              val = swirl * 0.62 + Math.pow(ribbon, 1.8) * 0.44 + beat * 0.12 - 0.10;
+
+            } else {
+              // Strata: sheared harmonic oscilloscope ribbons
+              const sy = ny0 * 3.8;
+              const sx = nx0 * 2.2;
+              const shear = Math.sin(sx * 2.4 + t * 0.75) * 0.65 + Math.sin(sx * 5.8 - t * 1.2) * 0.24 * (0.6 + react * 0.6);
+              const band = Math.sin((sy + shear) * 4.2) * 0.5 + 0.5;
+              const scan = Math.cos(sx * 3.6 + Math.sin(sy * 2.0) * 1.1 - t * 0.6) * 0.5 + 0.5;
+              val = Math.pow(band, 1.45) * 0.74 + scan * 0.30 + beat * 0.12 - 0.08;
+            }
+
+            // Clamp and sculpt dynamic contrast so deep velvet void anchors the palette
+            val = Math.max(0.0, Math.min(0.999, val));
+
+            // 8x8 Bayer ordered dithering quantization
+            const b = BAYER8[bRow | (x & 7)];
+            const threshold = 0.5 + (b - 0.5) * ditherAmt;
+            const scaled = val * (nPal - 1);
+            const lo = scaled | 0;
+            const hi = lo + 1 < nPal ? lo + 1 : nPal - 1;
+            const frac = scaled - lo;
+            rawIdxBuf[rowOff + x] = frac > threshold ? hi : lo;
+          }
+        }
+
+        // Pass 2: Write RGB with authentic chromatic pixel-channel split on high-energy edges
+        const shiftPx = Math.round(state.aberration * 2.4);
+        for (let y = 0; y < h; y++) {
+          const rowOff = y * w;
+          for (let x = 0; x < w; x++) {
+            const cIdx = rawIdxBuf[rowOff + x];
+            const col = pal[cIdx];
+            const out = (rowOff + x) << 2;
+
+            if (shiftPx > 0 && cIdx >= 2) {
+              const lx = x - shiftPx >= 0 ? x - shiftPx : 0;
+              const rx = x + shiftPx < w ? x + shiftPx : w - 1;
+              const colL = pal[rawIdxBuf[rowOff + lx]];
+              const colR = pal[rawIdxBuf[rowOff + rx]];
+              // Subtle chromatic edge fringing while preserving crisp Bayer palette fidelity
+              data[out]     = (col[0] * 3 + colR[0]) >> 2;
+              data[out + 1] = col[1];
+              data[out + 2] = (col[2] * 3 + colL[2]) >> 2;
+              data[out + 3] = 255;
+            } else {
+              data[out]     = col[0];
+              data[out + 1] = col[1];
+              data[out + 2] = col[2];
+              data[out + 3] = 255;
+            }
+          }
+        }
+
+        stageCtx.putImageData(imgData, 0, 0);
+      }
+
+      /* ==================== FULL-WIDTH PIXELATED BAYER RAINBOW PROGRESS BAR ==================== */
+      function renderProgressBayer() {
+        const px = 2;
+        const w = Math.ceil(1440 / px);
+        const h = Math.ceil(8 / px);
+        progressCanvas.width = w;
+        progressCanvas.height = h;
+        const ctx = progressCanvas.getContext('2d');
+        const img = ctx.createImageData(w, h);
+        const pal = [
+          hexToRgb('#00f0ff'),
+          hexToRgb('#5a18c9'),
+          hexToRgb('#ff2684'),
+          hexToRgb('#ff6b2b'),
+          hexToRgb('#ffd60a'),
+          hexToRgb('#00f0ff'),
+        ];
+        const n = pal.length;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const u = x / w;
+            const scaled = u * (n - 1);
+            const lo = Math.floor(scaled);
+            const hi = Math.min(n - 1, lo + 1);
+            const frac = scaled - lo;
+            const b = BAYER8[((y & 7) << 3) | (x & 7)];
+            const c = frac > b ? pal[hi] : pal[lo];
+            const i = (y * w + x) * 4;
+            img.data[i] = c[0];
+            img.data[i + 1] = c[1];
+            img.data[i + 2] = c[2];
+            img.data[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+
+      /* ==================== LIVE PIXEL SPECTRUM IN STUDIO DRAWER ==================== */
+      function renderStudioSpectrum(t) {
+        if (!state.studioOpen) return;
+        const cw = spectrumCanvas.width;
+        const ch = spectrumCanvas.height;
+        spectrumCtx.fillStyle = '#070412';
+        spectrumCtx.fillRect(0, 0, cw, ch);
+
+        const bars = 24;
+        const barW = 8;
+        const gap = 3;
+        const pal = PALETTES[state.paletteIdx].hexes;
+        const amp = 0.25 + state.reactivity * 0.75;
+
+        for (let i = 0; i < bars; i++) {
+          const f = i / bars;
+          const wave =
+            Math.abs(Math.sin(t * 3.2 + i * 0.55)) * 0.55 +
+            Math.abs(Math.cos(t * 1.9 - i * 0.35)) * 0.45;
+          const envelope = 1.0 - Math.abs(f - 0.36) * 0.85;
+          const level = Math.max(0.14, Math.min(1.0, wave * envelope * amp));
+          const segs = Math.max(1, Math.round(level * 7));
+          const x = 4 + i * (barW + gap);
+
+          for (let s = 0; s < segs; s++) {
+            const y = ch - 3 - s * 4;
+            spectrumCtx.fillStyle = s >= 5 ? pal[5] : s >= 3 ? pal[4] : s >= 1 ? pal[2] : pal[1];
+            spectrumCtx.fillRect(x, y - 2, barW, 2);
+          }
+        }
+      }
+
+      /* ==================== LYRICS RENDERING ==================== */
+      function renderLyrics() {
+        const track = QUEUE_TRACKS[state.trackIdx];
+        const lines = LYRIC_SETS[track.lyricKey] || LYRIC_SETS.feather;
+        const curIdx = Math.max(0, Math.min(lines.length - 1, state.activeLineIdx));
+
+        lyricsStack.innerHTML = '';
+
+        lines.forEach((line, idx) => {
+          const delta = idx - curIdx;
+          if (Math.abs(delta) > 2) return;
+
+          if (delta === 0) {
+            const group = document.createElement('div');
+            group.className = 'lyric-active-group';
+
+            const lineEl = document.createElement('div');
+            lineEl.className = 'lyric-line active';
+
+            const wIdx = Math.max(0, Math.min(line.words.length - 1, state.activeWordIdx));
+            line.words.forEach((word, wi) => {
+              const span = document.createElement('span');
+              span.className = 'l-word ' + (wi < wIdx ? 'sung' : wi === wIdx ? 'current' : 'upcoming');
+              span.textContent = word;
+              span.addEventListener('click', (e) => {
+                e.stopPropagation();
+                state.activeWordIdx = wi;
+                renderLyrics();
+              });
+              lineEl.appendChild(span);
+            });
+
+            const transEl = document.createElement('div');
+            transEl.className = 'lyric-translation';
+            transEl.innerHTML = `<span>${line.trans}</span>`;
+
+            group.appendChild(lineEl);
+            group.appendChild(transEl);
+            lyricsStack.appendChild(group);
+          } else {
+            const el = document.createElement('div');
+            let cls = 'lyric-line ';
+            if (delta === -2) cls += 'past-2';
+            else if (delta === -1) cls += 'past-1';
+            else if (delta === 1) cls += 'future-1';
+            else cls += 'future-2';
+            el.className = cls;
+            el.textContent = line.words.join(' ');
+            el.addEventListener('click', () => {
+              state.activeLineIdx = idx;
+              state.activeWordIdx = Math.min(line.heroWord ?? 1, line.words.length - 1);
+              renderLyrics();
+            });
+            lyricsStack.appendChild(el);
+          }
+        });
+      }
+
+      /* ==================== TRACK & DECK SYNC ==================== */
+      function formatSeconds(sec) {
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        return `${m}:${String(s).padStart(2, '0')}`;
+      }
+
+      function parseDur(durStr) {
+        const [m, s] = durStr.split(':').map(Number);
+        return m * 60 + s;
+      }
+
+      function updateProgressUI() {
+        const pct = Math.max(0, Math.min(1, state.progress));
+        progressUnplayed.style.width = `${(1 - pct) * 100}%`;
+        progressCursor.style.left = `${pct * 100}%`;
+        const track = QUEUE_TRACKS[state.trackIdx];
+        const totalSec = parseDur(track.dur);
+        timeElapsed.textContent = formatSeconds(totalSec * pct);
+        timeTotal.textContent = track.dur;
+      }
+
+      function syncTrackUI() {
+        const track = QUEUE_TRACKS[state.trackIdx];
+        deckCover.src = coverDataUrl(track.albumId, 160);
+        deckTitle.textContent = track.title;
+        deckArtist.textContent = `${track.artist} · ${track.album}`;
+        deckFmt.textContent = track.fmt;
+        state.progress = track.progress || 0.44;
+        updateProgressUI();
+
+        instAlbumMeta.textContent = track.album.toUpperCase();
+        instTitleText.textContent = track.title;
+        instArtistText.textContent = track.artist;
+
+        const lines = LYRIC_SETS[track.lyricKey] || LYRIC_SETS.feather;
+        state.activeLineIdx = Math.min(2, lines.length - 1);
+        state.activeWordIdx = lines[state.activeLineIdx].heroWord ?? 2;
+        renderLyrics();
+        renderQueuePopover();
+      }
+
+      function renderQueuePopover() {
+        queueListEl.innerHTML = '';
+        QUEUE_TRACKS.forEach((tr, idx) => {
+          const row = document.createElement('div');
+          row.className = 'q-row' + (idx === state.trackIdx ? ' playing' : '');
+          row.innerHTML = `
+            <img src="${coverDataUrl(tr.albumId, 80)}" alt="${tr.title}" />
+            <div class="q-meta">
+              <div class="q-title">${tr.title}</div>
+              <div class="q-artist">${tr.artist}</div>
+            </div>
+            <span class="q-dur">${tr.dur}</span>
+          `;
+          row.addEventListener('click', () => {
+            state.trackIdx = idx;
+            syncTrackUI();
+            toggleQueue(false);
+          });
+          queueListEl.appendChild(row);
+        });
+      }
+
+      /* ==================== STUDIO PALETTE STRIPS & CONTROLS ==================== */
+      const paletteListEl = document.getElementById('palette-list');
+      const valPalette = document.getElementById('val-palette');
+      const valDither = document.getElementById('val-dither');
+      const valAberration = document.getElementById('val-aberration');
+      const valMotion = document.getElementById('val-motion');
+      const valReactivity = document.getElementById('val-reactivity');
+
+      function renderPaletteStrips() {
+        paletteListEl.innerHTML = '';
+        PALETTES.forEach((p, idx) => {
+          const btn = document.createElement('button');
+          btn.className = 'palette-strip-btn' + (idx === state.paletteIdx ? ' active' : '');
+          btn.innerHTML = `
+            <div class="palette-strip-head">
+              <span>${p.name}</span>
+              <span class="palette-strip-tag">${p.tag}</span>
+            </div>
+            <div class="palette-swatches">
+              ${p.hexes.map((h) => `<span style="background:${h};"></span>`).join('')}
+            </div>
+          `;
+          btn.addEventListener('click', () => {
+            state.paletteIdx = idx;
+            palRgb = p.hexes.map(hexToRgb);
+            valPalette.textContent = p.name;
+            renderPaletteStrips();
+            renderGenerativeFrame(state.time);
+          });
+          paletteListEl.appendChild(btn);
+        });
+      }
+
+      function applySliderTrack(el, accentEnd) {
+        const pct = Number(el.value);
+        el.style.background = `linear-gradient(90deg, #00f0ff 0%, ${accentEnd} ${pct}%, rgba(255,255,255,0.12) ${pct}%)`;
+      }
+
+      function syncAllSliders() {
+        applySliderTrack(document.getElementById('slider-dither'), '#5a18c9');
+        applySliderTrack(document.getElementById('slider-aberration'), '#ff2684');
+        applySliderTrack(document.getElementById('slider-motion'), '#00f0ff');
+        applySliderTrack(document.getElementById('slider-reactivity'), '#ffd60a');
+      }
+
+      function applyAberrationCss() {
+        const px = (state.aberration * 2.5).toFixed(1);
+        document.documentElement.style.setProperty('--rgb-offset', `${px}px`);
+        valAberration.textContent = `${px}PX`;
+      }
+
+      function setStudioOpen(open) {
+        state.studioOpen = open;
+        studioDrawer.classList.toggle('open', open);
+        btnStudio.classList.toggle('active-magenta', open);
+        if (open) renderStudioSpectrum(state.time);
+      }
+
+      function toggleQueue(force) {
+        state.queueOpen = typeof force === 'boolean' ? force : !state.queueOpen;
+        queuePopover.classList.toggle('open', state.queueOpen);
+        btnQueue.classList.toggle('open', state.queueOpen);
+      }
+
+      /* ==================== MODE SWITCHING API ==================== */
+      function showMode(mode) {
+        const normalized = mode === 'instrumental' ? 'instrumental' : 'lyrics';
+        state.mode = normalized;
+        document.body.setAttribute('data-mode', normalized);
+
+        if (normalized === 'lyrics') {
+          btnLyrics.classList.add('active-cyan');
+          setStudioOpen(false);
+          // Default Lyrics showcase track: Feather (Nujabes) with bilingual translation subline
+          if (state.trackIdx === 1) {
+            state.trackIdx = 0;
+            syncTrackUI();
+          }
+        } else {
+          btnLyrics.classList.remove('active-cyan');
+          setStudioOpen(true);
+          // Default Instrumental showcase track: Velocity — Sweet Trip
+          state.trackIdx = 1;
+          syncTrackUI();
+        }
+
+        toggleQueue(false);
+        renderGenerativeFrame(state.time);
+      }
+
+      window.showMode = showMode;
+
+      /* ==================== WIRE INTERACTIONS ==================== */
+      // Visualizer tabs
+      document.querySelectorAll('.viz-tab').forEach((tab) => {
+        tab.addEventListener('click', () => {
+          document.querySelectorAll('.viz-tab').forEach((t) => t.classList.remove('active'));
+          tab.classList.add('active');
+          state.viz = tab.dataset.viz;
+          renderGenerativeFrame(state.time);
+        });
+      });
+
+      // Top right buttons
+      btnLyrics.addEventListener('click', () => {
+        showMode(state.mode === 'lyrics' ? 'instrumental' : 'lyrics');
+      });
+
+      btnStudio.addEventListener('click', () => {
+        setStudioOpen(!state.studioOpen);
+      });
+
+      document.getElementById('btn-studio-close').addEventListener('click', () => {
+        setStudioOpen(false);
+      });
+
+      document.getElementById('btn-studio-reset').addEventListener('click', () => {
+        state.paletteIdx = 0;
+        palRgb = PALETTES[0].hexes.map(hexToRgb);
+        state.pixelSize = 4;
+        state.ditherStrength = 0.92;
+        state.aberration = 0.60;
+        state.motion = 0.64;
+        state.reactivity = 0.82;
+
+        document.getElementById('slider-dither').value = 92;
+        document.getElementById('slider-aberration').value = 60;
+        document.getElementById('slider-motion').value = 64;
+        document.getElementById('slider-reactivity').value = 82;
+        document.querySelectorAll('.dither-step-btn').forEach((b) => {
+          b.classList.toggle('active', Number(b.dataset.px) === 4);
+        });
+        valPalette.textContent = 'PRISMATIC';
+        valDither.textContent = '4PX · BAYER 8×8';
+        valMotion.textContent = '64%';
+        valReactivity.textContent = '82%';
+        applyAberrationCss();
+        syncAllSliders();
+        renderPaletteStrips();
+        renderGenerativeFrame(state.time);
+      });
+
+      btnHideHud.addEventListener('click', () => {
+        state.hudHidden = true;
+        document.body.classList.add('hud-hidden');
+        toggleQueue(false);
+      });
+
+      btnRestoreHud.addEventListener('click', () => {
+        state.hudHidden = false;
+        document.body.classList.remove('hud-hidden');
+      });
+
+      document.getElementById('btn-exit').addEventListener('click', () => {
+        showMode(state.mode === 'lyrics' ? 'instrumental' : 'lyrics');
+      });
+
+      // Studio controls
+      document.querySelectorAll('.dither-step-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.dither-step-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          state.pixelSize = Number(btn.dataset.px);
+          valDither.textContent = `${state.pixelSize}PX · BAYER 8×8`;
+          renderGenerativeFrame(state.time);
+        });
+      });
+
+      document.getElementById('slider-dither').addEventListener('input', (e) => {
+        state.ditherStrength = Number(e.target.value) / 100;
+        valDither.textContent = `${state.pixelSize}PX · ${e.target.value}%`;
+        syncAllSliders();
+        renderGenerativeFrame(state.time);
+      });
+
+      document.getElementById('slider-aberration').addEventListener('input', (e) => {
+        state.aberration = Number(e.target.value) / 100;
+        applyAberrationCss();
+        syncAllSliders();
+        renderGenerativeFrame(state.time);
+      });
+
+      document.getElementById('slider-motion').addEventListener('input', (e) => {
+        state.motion = Number(e.target.value) / 100;
+        valMotion.textContent = `${e.target.value}%`;
+        syncAllSliders();
+      });
+
+      document.getElementById('slider-reactivity').addEventListener('input', (e) => {
+        state.reactivity = Number(e.target.value) / 100;
+        valReactivity.textContent = `${e.target.value}%`;
+        syncAllSliders();
+        renderGenerativeFrame(state.time);
+      });
+
+      // Transport controls
+      const btnPlayPause = document.getElementById('btn-play-pause');
+      const iconPause = document.getElementById('icon-pause');
+      const iconPlay = document.getElementById('icon-play');
+
+      btnPlayPause.addEventListener('click', () => {
+        state.playing = !state.playing;
+        iconPause.style.display = state.playing ? 'block' : 'none';
+        iconPlay.style.display = state.playing ? 'none' : 'block';
+      });
+
+      document.getElementById('btn-prev').addEventListener('click', () => {
+        state.trackIdx = (state.trackIdx - 1 + QUEUE_TRACKS.length) % QUEUE_TRACKS.length;
+        syncTrackUI();
+      });
+
+      document.getElementById('btn-next').addEventListener('click', () => {
+        state.trackIdx = (state.trackIdx + 1) % QUEUE_TRACKS.length;
+        syncTrackUI();
+      });
+
+      document.getElementById('btn-shuffle').addEventListener('click', (e) => {
+        e.currentTarget.classList.toggle('toggle-on');
+      });
+
+      document.getElementById('btn-repeat').addEventListener('click', (e) => {
+        e.currentTarget.classList.toggle('toggle-on');
+      });
+
+      // Progress seek
+      document.getElementById('progress-rail').addEventListener('click', (e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        state.progress = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        updateProgressUI();
+        const track = QUEUE_TRACKS[state.trackIdx];
+        const lines = LYRIC_SETS[track.lyricKey] || LYRIC_SETS.feather;
+        state.activeLineIdx = Math.min(lines.length - 1, Math.floor(state.progress * lines.length));
+        state.activeWordIdx = lines[state.activeLineIdx].heroWord ?? 1;
+        renderLyrics();
+      });
+
+      // Volume bar
+      const volTrack = document.getElementById('vol-track');
+      const volFill = document.getElementById('vol-fill');
+      const volPct = document.getElementById('vol-pct');
+      volTrack.addEventListener('click', (e) => {
+        const rect = volTrack.getBoundingClientRect();
+        state.volume = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const pct = Math.round(state.volume * 100);
+        volFill.style.width = `${pct}%`;
+        volPct.textContent = `${pct}%`;
+      });
+
+      // Queue button
+      btnQueue.addEventListener('click', () => toggleQueue());
+
+      // Keyboard shortcuts
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'h' || e.key === 'H' || e.key === 'Escape') {
+          state.hudHidden = !state.hudHidden;
+          document.body.classList.toggle('hud-hidden', state.hudHidden);
+        } else if (e.key === ' ') {
+          e.preventDefault();
+          btnPlayPause.click();
+        } else if (e.key === 'l' || e.key === 'L') {
+          showMode(state.mode === 'lyrics' ? 'instrumental' : 'lyrics');
+        }
+      });
+
+      /* ==================== ANIMATION LOOP ==================== */
+      let lastTs = performance.now();
+      let frameAcc = 0;
+
+      function tick(now) {
+        const dt = Math.min(0.05, (now - lastTs) / 1000);
+        lastTs = now;
+
+        if (state.playing && state.motion > 0) {
+          state.time += dt * (0.25 + state.motion * 1.15);
+          frameAcc += dt;
+          // Crisp 24fps pixelated generative cadence (lightweight & retro-kinetic)
+          if (frameAcc >= 1 / 24) {
+            frameAcc = 0;
+            renderGenerativeFrame(state.time);
+            renderStudioSpectrum(state.time);
+          }
+        }
+        requestAnimationFrame(tick);
+      }
+
+      /* ==================== INITIALIZE ==================== */
+      renderPaletteStrips();
+      renderProgressBayer();
+      applyAberrationCss();
+      syncAllSliders();
+      syncTrackUI();
+      showMode('lyrics');
+      renderGenerativeFrame(state.time);
+      requestAnimationFrame(tick);
+
+      window.__READY__ = true;
+    })();
+  </script>
+</body>
+</html>

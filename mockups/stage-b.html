@@ -1,0 +1,2750 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1440, initial-scale=1.0" />
+<title>SYNAPSE // STAGE-B // tDR-2097</title>
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="./shared-fonts.css" />
+<script src="./shared-kit.js"></script>
+<style>
+  :root {
+    --obsidian: #07090f;
+    --marine: #0e2240;
+    --panel: rgba(7, 10, 18, 0.90);
+    --panel-deep: rgba(6, 8, 15, 0.95);
+    --panel-elev: rgba(13, 19, 34, 0.92);
+    --lime: #ccff00;
+    --cyan: #00e5ff;
+    --crimson: #ff3344;
+    --white: #f4f6fa;
+    --steel: #8ca0c4;
+    --dim: #526282;
+    --line-cyan: rgba(0, 229, 255, 0.34);
+    --line-cyan-strong: rgba(0, 229, 255, 0.65);
+    --line-lime: rgba(204, 255, 0, 0.65);
+    --line-white: rgba(244, 246, 250, 0.16);
+    --font-display: 'Syne', 'Space Grotesk', sans-serif;
+    --font-ui: 'Space Grotesk', sans-serif;
+    --font-pixel: 'Silkscreen', 'Pixelify Sans', monospace;
+    --font-mono: 'JetBrains Mono', monospace;
+    --font-jp: 'Yu Gothic UI', 'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+  }
+
+  html, body {
+    width: 1440px;
+    height: 900px;
+    overflow: hidden;
+    background: var(--obsidian);
+    color: var(--white);
+    font-family: var(--font-ui);
+    position: relative;
+  }
+
+  /* =========================================================
+     FULL-BLEED GENERATIVE BAYER TOPOGRAPHY CANVAS
+     ========================================================= */
+  #stage-canvas {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1440px;
+    height: 900px;
+    z-index: 0;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    display: block;
+  }
+
+  /* Subtle tactical scanline + vignette atmosphere */
+  .stage-atmosphere {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 85% 78% at 50% 48%, rgba(7, 9, 15, 0.06) 0%, rgba(7, 9, 15, 0.56) 100%);
+  }
+
+  .stage-grid-ticks {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to right, rgba(0, 229, 255, 0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0, 229, 255, 0.04) 1px, transparent 1px);
+    background-size: 60px 60px;
+  }
+
+  /* Subtle dark scrim only in lyrics mode so bold typography pops cleanly */
+  .lyrics-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 68% 66% at 48% 47%, rgba(7, 9, 15, 0.72) 0%, rgba(7, 9, 15, 0.36) 62%, rgba(7, 9, 15, 0.14) 100%);
+    opacity: 1;
+    transition: opacity 0.22s ease;
+  }
+  body.mode-instrumental .lyrics-scrim {
+    opacity: 0;
+  }
+
+  /* =========================================================
+     CHAMFER & HAZARD UTILITIES (ZERO ROUNDED PILLS)
+     ========================================================= */
+  .hazard-lime {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--lime) 0px,
+      var(--lime) 3px,
+      #07090f 3px,
+      #07090f 6px
+    );
+  }
+  .hazard-cyan {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--cyan) 0px,
+      var(--cyan) 3px,
+      transparent 3px,
+      transparent 6px
+    );
+  }
+  .hazard-crimson {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--crimson) 0px,
+      var(--crimson) 3px,
+      #07090f 3px,
+      #07090f 6px
+    );
+  }
+
+  /* =========================================================
+     STAGE SHELL (1440 x 900 EXACT)
+     ========================================================= */
+  .stage-shell {
+    position: relative;
+    z-index: 5;
+    width: 1440px;
+    height: 900px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  /* =========================================================
+     TOP HUD BAR (56px)
+     ========================================================= */
+  .top-hud {
+    width: 1440px;
+    height: 56px;
+    padding: 12px 20px 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    pointer-events: auto;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  body.hud-hidden .top-hud {
+    opacity: 0.12;
+  }
+  body.hud-hidden .top-hud:hover {
+    opacity: 1;
+  }
+
+  .hud-left-cluster {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  /* Chamfered EXIT STAGE button */
+  .exit-frame {
+    padding: 1px;
+    background: var(--line-cyan-strong);
+    clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .exit-frame:hover {
+    background: var(--lime);
+  }
+  .exit-btn {
+    height: 34px;
+    padding: 0 14px 0 12px;
+    background: var(--panel-deep);
+    border: none;
+    color: var(--white);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-pixel);
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    clip-path: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
+    transition: color 0.12s ease, background 0.12s ease;
+  }
+  .exit-frame:hover .exit-btn {
+    color: var(--lime);
+    background: rgba(14, 22, 42, 0.96);
+  }
+  .exit-arrow {
+    color: var(--cyan);
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 13px;
+    line-height: 1;
+  }
+  .exit-frame:hover .exit-arrow {
+    color: var(--lime);
+  }
+
+  /* Chamfered Shader Mode Selector */
+  .mode-bar-frame {
+    padding: 1px;
+    background: var(--line-cyan);
+    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+  }
+  .mode-bar {
+    height: 34px;
+    background: var(--panel-deep);
+    padding: 3px 4px;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    clip-path: polygon(0 0, calc(100% - 11px) 0, 100% 11px, 100% 100%, 11px 100%, 0 calc(100% - 11px));
+  }
+
+  .mode-btn {
+    height: 26px;
+    padding: 0 11px;
+    background: rgba(244, 246, 250, 0.04);
+    border: 1px solid rgba(244, 246, 250, 0.10);
+    color: var(--steel);
+    font-family: var(--font-pixel);
+    font-size: 9px;
+    letter-spacing: 0.07em;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+    transition: all 0.1s ease;
+  }
+  .mode-btn .m-idx {
+    color: var(--cyan);
+    opacity: 0.8;
+  }
+  .mode-btn:hover {
+    border-color: var(--cyan);
+    color: var(--white);
+    background: rgba(0, 229, 255, 0.12);
+  }
+  .mode-btn.active {
+    background: var(--lime);
+    border-color: var(--lime);
+    color: #07090f;
+    font-weight: 700;
+  }
+  .mode-btn.active .m-idx {
+    color: #07090f;
+    opacity: 1;
+  }
+
+  /* Center-Right Bitmap Telemetry Cluster */
+  .hud-right-cluster {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .telemetry-strip {
+    height: 34px;
+    padding: 0 10px;
+    background: rgba(7, 10, 18, 0.84);
+    border: 1px solid rgba(0, 229, 255, 0.24);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+  }
+  .tele-chip {
+    font-family: var(--font-pixel);
+    font-size: 8.5px;
+    letter-spacing: 0.06em;
+    color: var(--cyan);
+    padding: 2px 5px;
+    background: rgba(0, 229, 255, 0.09);
+    border: 1px solid rgba(0, 229, 255, 0.28);
+  }
+  .tele-chip.lime {
+    color: var(--lime);
+    background: rgba(204, 255, 0, 0.10);
+    border-color: rgba(204, 255, 0, 0.40);
+  }
+  .tele-chip.white {
+    color: var(--white);
+    background: rgba(244, 246, 250, 0.07);
+    border-color: rgba(244, 246, 250, 0.20);
+  }
+  .tele-dot {
+    width: 5px;
+    height: 5px;
+    background: var(--lime);
+    box-shadow: 0 0 6px var(--lime);
+  }
+
+  /* Right HUD Controls: LYRICS [L] STUDIO [C] HUD [H] */
+  .hud-toggle-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .hud-key-frame {
+    padding: 1px;
+    background: var(--line-cyan);
+    clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+    cursor: pointer;
+    transition: background 0.1s ease;
+  }
+  .hud-key-frame:hover {
+    background: var(--cyan);
+  }
+  .hud-key-frame.active {
+    background: var(--lime);
+  }
+  .hud-key-btn {
+    height: 32px;
+    padding: 0 11px;
+    background: var(--panel-deep);
+    border: none;
+    color: var(--white);
+    font-family: var(--font-pixel);
+    font-size: 9px;
+    letter-spacing: 0.07em;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+  }
+  .hud-key-btn .k-cap {
+    color: var(--cyan);
+    font-size: 8.5px;
+  }
+  .hud-key-frame.active .hud-key-btn {
+    background: var(--lime);
+    color: #07090f;
+    font-weight: 700;
+  }
+  .hud-key-frame.active .hud-key-btn .k-cap {
+    color: #07090f;
+  }
+
+  /* =========================================================
+     CENTER STAGE (714px)
+     ========================================================= */
+  .stage-center {
+    position: relative;
+    flex: 1;
+    width: 1440px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  /* =========================================================
+     DRAMATIC CORNER VIEWFINDER TICKS
+     ========================================================= */
+  .viewfinder-layer {
+    position: absolute;
+    inset: 14px 20px 14px 20px;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .vf-corner {
+    position: absolute;
+    width: 34px;
+    height: 34px;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .vf-corner::before,
+  .vf-corner::after {
+    content: '';
+    position: absolute;
+    background: var(--cyan);
+  }
+  .vf-tl { top: 0; left: 0; }
+  .vf-tl::before { top: 0; left: 0; width: 32px; height: 2px; background: var(--lime); }
+  .vf-tl::after  { top: 0; left: 0; width: 2px; height: 32px; background: var(--lime); }
+
+  .vf-tr { top: 0; right: 0; }
+  .vf-tr::before { top: 0; right: 0; width: 32px; height: 2px; }
+  .vf-tr::after  { top: 0; right: 0; width: 2px; height: 32px; }
+
+  .vf-bl { bottom: 0; left: 0; }
+  .vf-bl::before { bottom: 0; left: 0; width: 32px; height: 2px; }
+  .vf-bl::after  { bottom: 0; left: 0; width: 2px; height: 32px; }
+
+  .vf-br { bottom: 0; right: 0; }
+  .vf-br::before { bottom: 0; right: 0; width: 32px; height: 2px; background: var(--lime); }
+  .vf-br::after  { bottom: 0; right: 0; width: 2px; height: 32px; background: var(--lime); }
+
+  .vf-tag {
+    position: absolute;
+    font-family: var(--font-pixel);
+    font-size: 8px;
+    letter-spacing: 0.1em;
+    color: rgba(0, 229, 255, 0.88);
+    background: rgba(7, 9, 15, 0.76);
+    padding: 2px 5px;
+    border-left: 2px solid rgba(0, 229, 255, 0.45);
+    white-space: nowrap;
+  }
+  .vf-tl .vf-tag { top: 8px; left: 10px; color: var(--lime); border-left-color: var(--lime); }
+  .vf-tr .vf-tag { top: 8px; right: 10px; text-align: right; border-left: none; border-right: 2px solid var(--cyan); }
+  .vf-bl .vf-tag { bottom: 8px; left: 10px; }
+  .vf-br .vf-tag { bottom: 8px; right: 10px; color: var(--lime); text-align: right; border-left: none; border-right: 2px solid var(--lime); }
+
+  /* Extra center-axis registration ticks in Instrumental mode */
+  .vf-crosshair {
+    position: absolute;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+  }
+  body.mode-instrumental .vf-crosshair {
+    opacity: 1;
+  }
+  .vf-tick-top {
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 120px;
+    height: 10px;
+    border-left: 1px solid rgba(0, 229, 255, 0.5);
+    border-right: 1px solid rgba(0, 229, 255, 0.5);
+    border-top: 1px solid rgba(0, 229, 255, 0.35);
+    display: flex;
+    justify-content: center;
+  }
+  .vf-tick-top::after {
+    content: '';
+    width: 2px;
+    height: 10px;
+    background: var(--lime);
+  }
+  .vf-tick-left {
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 12px;
+    height: 64px;
+    border-top: 1px solid rgba(0, 229, 255, 0.45);
+    border-bottom: 1px solid rgba(0, 229, 255, 0.45);
+    border-left: 2px solid var(--cyan);
+  }
+  .vf-center-reticle {
+    left: 50%;
+    top: 48%;
+    transform: translate(-50%, -50%);
+    width: 48px;
+    height: 48px;
+    opacity: 0;
+    transition: opacity 0.22s ease;
+  }
+  body.mode-instrumental .vf-center-reticle {
+    opacity: 0.42;
+  }
+  body.mode-instrumental.studio-open .vf-center-reticle {
+    left: calc(50% - 140px);
+  }
+  .vf-center-reticle::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 0;
+    width: 1px;
+    height: 100%;
+    background: linear-gradient(180deg, var(--cyan) 0%, transparent 38%, transparent 62%, var(--cyan) 100%);
+  }
+  .vf-center-reticle::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 100%;
+    height: 1px;
+    background: linear-gradient(90deg, var(--cyan) 0%, transparent 38%, transparent 62%, var(--cyan) 100%);
+  }
+
+  /* Shift TR/BR corner inward when Shader Studio is open */
+  body.studio-open .vf-tr {
+    right: 306px;
+  }
+  body.studio-open .vf-br {
+    right: 306px;
+  }
+  body.mode-instrumental .vf-bl {
+    opacity: 0;
+  }
+
+  /* =========================================================
+     MODE 1: BOLD KINETIC WORD-SYNCED LYRICS STAGE
+     ========================================================= */
+  .lyrics-stage {
+    position: absolute;
+    top: 22px;
+    bottom: 20px;
+    left: 88px;
+    right: 88px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    z-index: 4;
+    pointer-events: auto;
+    transition: opacity 0.2s ease, transform 0.2s ease, right 0.2s ease;
+  }
+  body.studio-open .lyrics-stage {
+    right: 344px;
+    left: 64px;
+  }
+  body.mode-instrumental .lyrics-stage {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(10px);
+  }
+
+  .lyrics-header-stamp {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+    padding-left: 68px;
+  }
+  .lyrics-badge {
+    padding: 3px 8px;
+    background: var(--lime);
+    color: #07090f;
+    font-family: var(--font-pixel);
+    font-size: 8.5px;
+    letter-spacing: 0.1em;
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  }
+  .lyrics-meta-line {
+    font-family: var(--font-pixel);
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    color: var(--cyan);
+    text-shadow: 0 2px 8px rgba(7, 9, 15, 0.9);
+  }
+  .lyrics-meta-jp {
+    font-family: var(--font-jp);
+    font-weight: 700;
+    font-size: 11px;
+    color: rgba(244, 246, 250, 0.72);
+    letter-spacing: 0.08em;
+  }
+  .lyrics-rule {
+    flex: 1;
+    max-width: 240px;
+    height: 1px;
+    background: linear-gradient(90deg, var(--cyan) 0%, transparent 100%);
+  }
+
+  .lyrics-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .lyric-row {
+    display: flex;
+    align-items: baseline;
+    gap: 18px;
+    cursor: pointer;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+    padding: 4px 0;
+  }
+  .lyric-row:hover .lyric-en {
+    color: var(--white);
+  }
+
+  .lyric-idx {
+    width: 50px;
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    color: rgba(0, 229, 255, 0.46);
+    text-align: right;
+    padding-right: 6px;
+    border-right: 2px solid rgba(0, 229, 255, 0.22);
+  }
+
+  .lyric-body {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .lyric-en {
+    font-family: var(--font-display);
+    font-weight: 800;
+    text-transform: uppercase;
+    line-height: 1.12;
+    letter-spacing: 0.02em;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.16em 0.26em;
+    text-shadow: 0 3px 16px rgba(5, 7, 13, 0.92);
+  }
+
+  .lyric-jp {
+    font-family: var(--font-jp);
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-shadow: 0 2px 10px rgba(5, 7, 13, 0.96);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Past lines */
+  .lyric-row.past {
+    opacity: 0.54;
+    transform: translateX(0px);
+  }
+  .lyric-row.past.stagger-1 { transform: translateX(22px); opacity: 0.44; }
+  .lyric-row.past.stagger-2 { transform: translateX(8px); opacity: 0.62; }
+  .lyric-row.past .lyric-en {
+    font-size: 20px;
+    color: #d6e4f7;
+  }
+  .lyric-row.past .lyric-jp {
+    font-size: 11.5px;
+    color: rgba(164, 186, 220, 0.84);
+  }
+
+  /* Upcoming lines */
+  .lyric-row.future {
+    opacity: 0.86;
+  }
+  .lyric-row.future.stagger-1 { transform: translateX(28px); }
+  .lyric-row.future.stagger-2 { transform: translateX(12px); opacity: 0.68; }
+  .lyric-row.future.stagger-3 { transform: translateX(34px); opacity: 0.48; }
+  .lyric-row.future .lyric-en {
+    font-size: 22px;
+    color: var(--white);
+  }
+  .lyric-row.future.cyan-tint .lyric-en {
+    color: #9ff4ff;
+  }
+  .lyric-row.future .lyric-jp {
+    font-size: 12px;
+    color: rgba(0, 229, 255, 0.82);
+  }
+
+  /* ACTIVE LINE — bold kinetic centerpiece */
+  .lyric-row.active {
+    opacity: 1;
+    transform: translateX(14px);
+    padding: 10px 0 12px 0;
+  }
+  .lyric-row.active .lyric-idx {
+    color: var(--lime);
+    font-weight: 700;
+    border-right: 3px solid var(--lime);
+  }
+  .lyric-row.active .lyric-en {
+    font-size: 36px;
+    line-height: 1.18;
+    letter-spacing: 0.015em;
+    gap: 0.15em 0.24em;
+    max-width: 1080px;
+  }
+  body.studio-open .lyric-row.active .lyric-en {
+    font-size: 31px;
+  }
+
+  .lyric-word {
+    display: inline-block;
+    padding: 2px 3px;
+    transition: background 0.08s ease, color 0.08s ease, transform 0.08s ease;
+  }
+  .lyric-word.sung {
+    color: var(--white);
+  }
+  .lyric-word.pending {
+    color: rgba(0, 229, 255, 0.82);
+  }
+
+  /* Razor-sharp acid-lime active word block with dark obsidian ink */
+  .lyric-word.now {
+    background: var(--lime);
+    color: #08090e;
+    padding: 3px 13px 2px 11px;
+    margin: 0 2px;
+    text-shadow: none;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    box-shadow: 0 0 26px rgba(204, 255, 0, 0.34);
+    transform: translateY(-1px);
+  }
+
+  .lyric-row.active .lyric-jp {
+    margin-top: 6px;
+    font-size: 16.5px;
+    color: var(--white);
+  }
+  .jp-tag {
+    font-family: var(--font-pixel);
+    font-size: 8px;
+    padding: 2px 5px;
+    background: rgba(0, 229, 255, 0.14);
+    border: 1px solid rgba(0, 229, 255, 0.45);
+    color: var(--cyan);
+    letter-spacing: 0.08em;
+    flex-shrink: 0;
+  }
+  .jp-active-span {
+    color: var(--lime);
+    border-bottom: 1px solid var(--lime);
+    padding-bottom: 1px;
+  }
+
+  /* =========================================================
+     MODE 2: INSTRUMENTAL NOW-PLAYING PLAQUE (BOTTOM-LEFT)
+     ========================================================= */
+  .now-plaque-frame {
+    position: absolute;
+    left: 20px;
+    bottom: 18px;
+    z-index: 4;
+    padding: 1px;
+    background: linear-gradient(135deg, var(--lime) 0%, var(--cyan) 55%, rgba(0, 229, 255, 0.35) 100%);
+    clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+    pointer-events: auto;
+    opacity: 0;
+    transform: translateY(14px);
+    transition: opacity 0.22s ease, transform 0.22s ease;
+  }
+  body.mode-instrumental .now-plaque-frame {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  body.mode-lyrics .now-plaque-frame {
+    pointer-events: none;
+  }
+
+  .now-plaque {
+    width: 458px;
+    background: rgba(7, 10, 18, 0.92);
+    clip-path: polygon(0 0, calc(100% - 17px) 0, 100% 17px, 100% 100%, 13px 100%, 0 calc(100% - 13px));
+    padding: 13px 16px 13px 14px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    position: relative;
+  }
+
+  .plaque-accent-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 112px;
+    height: 3px;
+    background: var(--lime);
+  }
+
+  .plaque-cover-clip {
+    width: 74px;
+    height: 74px;
+    padding: 1px;
+    background: var(--cyan);
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+    flex-shrink: 0;
+  }
+  .plaque-cover-clip img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+  }
+
+  .plaque-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .plaque-kicker {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-family: var(--font-pixel);
+    font-size: 8px;
+    letter-spacing: 0.1em;
+    color: var(--lime);
+  }
+  .plaque-hazard {
+    width: 24px;
+    height: 6px;
+    display: inline-block;
+  }
+  .plaque-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 20px;
+    letter-spacing: 0.03em;
+    color: var(--white);
+    text-transform: uppercase;
+    line-height: 1.05;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .plaque-artist-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .plaque-artist {
+    font-family: var(--font-ui);
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: 0.12em;
+    color: var(--cyan);
+    text-transform: uppercase;
+  }
+  .plaque-specs {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 2px;
+  }
+  .plaque-chip {
+    font-family: var(--font-pixel);
+    font-size: 7.5px;
+    padding: 2px 5px;
+    border: 1px solid rgba(244, 246, 250, 0.18);
+    color: var(--steel);
+    background: rgba(244, 246, 250, 0.04);
+  }
+  .plaque-chip.hi {
+    border-color: rgba(204, 255, 0, 0.45);
+    color: var(--lime);
+    background: rgba(204, 255, 0, 0.09);
+  }
+
+  .plaque-mini-spec {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 22px;
+    padding-bottom: 1px;
+  }
+  .plaque-mini-bar {
+    width: 3px;
+    background: var(--cyan);
+    transition: height 0.08s linear;
+  }
+
+  /* =========================================================
+     COMPACT CHAMFERED SHADER STUDIO SIDEBAR (RIGHT)
+     ========================================================= */
+  .studio-frame {
+    position: absolute;
+    top: 14px;
+    right: 20px;
+    width: 292px;
+    z-index: 6;
+    padding: 1px;
+    background: linear-gradient(180deg, var(--lime) 0%, var(--cyan) 38%, rgba(0, 229, 255, 0.35) 100%);
+    clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+    pointer-events: auto;
+    opacity: 0;
+    transform: translateX(22px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  body.studio-open .studio-frame {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  body:not(.studio-open) .studio-frame {
+    pointer-events: none;
+  }
+
+  .studio-panel {
+    width: 100%;
+    background: rgba(7, 10, 18, 0.94);
+    clip-path: polygon(0 0, calc(100% - 15px) 0, 100% 15px, 100% 100%, 13px 100%, 0 calc(100% - 13px));
+    display: flex;
+    flex-direction: column;
+  }
+
+  .studio-head {
+    height: 40px;
+    padding: 0 12px;
+    background: rgba(4, 7, 13, 0.95);
+    border-bottom: 1px solid var(--line-cyan);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .studio-head-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .studio-head-stripe {
+    width: 12px;
+    height: 12px;
+  }
+  .studio-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 12.5px;
+    letter-spacing: 0.16em;
+    color: var(--white);
+  }
+  .studio-close {
+    width: 22px;
+    height: 22px;
+    background: transparent;
+    border: 1px solid rgba(244, 246, 250, 0.18);
+    color: var(--steel);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  .studio-close:hover {
+    border-color: var(--crimson);
+    color: var(--crimson);
+  }
+
+  .studio-body {
+    padding: 12px 13px 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }
+
+  .st-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .st-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .st-label {
+    font-family: var(--font-pixel);
+    font-size: 8.5px;
+    letter-spacing: 0.09em;
+    color: var(--cyan);
+  }
+  .st-val {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--lime);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Palette Swatches */
+  .palette-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .pal-btn {
+    height: 28px;
+    padding: 0 7px;
+    background: rgba(16, 22, 38, 0.72);
+    border: 1px solid rgba(244, 246, 250, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+    transition: border-color 0.1s ease, background 0.1s ease;
+  }
+  .pal-btn:hover {
+    border-color: var(--cyan);
+    background: rgba(0, 229, 255, 0.10);
+  }
+  .pal-btn.active {
+    border-color: var(--lime);
+    background: rgba(204, 255, 0, 0.11);
+  }
+  .pal-name {
+    font-family: var(--font-pixel);
+    font-size: 8px;
+    letter-spacing: 0.07em;
+    color: var(--white);
+  }
+  .pal-btn.active .pal-name {
+    color: var(--lime);
+  }
+  .pal-swatches {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .pal-chip {
+    width: 14px;
+    height: 11px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    transform: skewX(-14deg);
+  }
+
+  /* Stepped Pixel Size & Audio Source buttons */
+  .step-row {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+  }
+  .step-row.cols-2 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .step-row.cols-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .step-btn {
+    height: 25px;
+    background: rgba(16, 22, 38, 0.78);
+    border: 1px solid rgba(244, 246, 250, 0.14);
+    color: var(--steel);
+    font-family: var(--font-pixel);
+    font-size: 8px;
+    letter-spacing: 0.05em;
+    cursor: pointer;
+    clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+    transition: all 0.1s ease;
+  }
+  .step-btn:hover {
+    border-color: var(--cyan);
+    color: var(--white);
+  }
+  .step-btn.active {
+    background: var(--lime);
+    border-color: var(--lime);
+    color: #07090f;
+    font-weight: 700;
+  }
+
+  /* Crisp Segmented HUD Sliders */
+  .hud-slider {
+    height: 18px;
+    display: grid;
+    grid-template-columns: repeat(20, 1fr);
+    gap: 2px;
+    align-items: center;
+    cursor: pointer;
+    padding: 2px 0;
+  }
+  .sl-seg {
+    height: 11px;
+    background: rgba(244, 246, 250, 0.12);
+    transform: skewX(-14deg);
+    transition: background 0.06s ease;
+  }
+  .sl-seg.on {
+    background: var(--cyan);
+  }
+  .sl-seg.head {
+    background: var(--lime);
+    box-shadow: 0 0 6px var(--lime);
+  }
+
+  .studio-foot {
+    padding: 8px 13px;
+    border-top: 1px solid var(--line-cyan);
+    background: rgba(4, 7, 13, 0.92);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-pixel);
+    font-size: 7.5px;
+    letter-spacing: 0.06em;
+    color: var(--steel);
+  }
+  .studio-foot strong {
+    color: var(--cyan);
+    font-weight: 400;
+  }
+
+  /* =========================================================
+     UP NEXT QUEUE DRAWER (HIDDEN BY DEFAULT, TOGGLEABLE)
+     ========================================================= */
+  .queue-frame {
+    position: absolute;
+    right: 20px;
+    bottom: 14px;
+    width: 316px;
+    z-index: 8;
+    padding: 1px;
+    background: var(--cyan);
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+    pointer-events: auto;
+    display: none;
+  }
+  .queue-frame.open {
+    display: block;
+  }
+  .queue-inner {
+    background: rgba(7, 10, 18, 0.96);
+    clip-path: polygon(0 0, calc(100% - 13px) 0, 100% 13px, 100% 100%, 11px 100%, 0 calc(100% - 11px));
+  }
+  .queue-head {
+    height: 34px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--line-cyan);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-pixel);
+    font-size: 9px;
+    color: var(--lime);
+    letter-spacing: 0.08em;
+  }
+  .queue-list {
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .q-row {
+    height: 36px;
+    padding: 0 8px;
+    background: rgba(16, 22, 38, 0.65);
+    border: 1px solid rgba(244, 246, 250, 0.08);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+  }
+  .q-row:hover {
+    border-color: var(--cyan);
+    background: rgba(0, 229, 255, 0.11);
+  }
+  .q-row.active {
+    border-color: var(--lime);
+    background: rgba(204, 255, 0, 0.10);
+  }
+  .q-row img {
+    width: 26px;
+    height: 26px;
+    object-fit: cover;
+    border: 1px solid rgba(244, 246, 250, 0.2);
+  }
+  .q-meta {
+    flex: 1;
+    min-width: 0;
+  }
+  .q-title {
+    font-family: var(--font-ui);
+    font-weight: 700;
+    font-size: 11px;
+    text-transform: uppercase;
+    color: var(--white);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .q-artist {
+    font-size: 9.5px;
+    color: var(--steel);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .q-dur {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--cyan);
+  }
+
+  /* =========================================================
+     BOTTOM CHAMFERED TRANSPORT DECK (130px TOTAL ZONE)
+     ========================================================= */
+  .bottom-deck-zone {
+    width: 1440px;
+    height: 130px;
+    padding: 0 20px 14px 20px;
+    display: flex;
+    align-items: flex-end;
+    pointer-events: auto;
+    transition: opacity 0.18s ease;
+  }
+  body.hud-hidden .bottom-deck-zone {
+    opacity: 0.12;
+  }
+  body.hud-hidden .bottom-deck-zone:hover {
+    opacity: 1;
+  }
+
+  .deck-frame {
+    width: 1400px;
+    height: 116px;
+    padding: 1px;
+    background: linear-gradient(90deg, var(--lime) 0%, var(--cyan) 28%, rgba(0, 229, 255, 0.45) 75%, var(--lime) 100%);
+    clip-path: polygon(16px 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%, 0 16px);
+  }
+
+  .deck-inner {
+    width: 100%;
+    height: 100%;
+    background: rgba(7, 10, 18, 0.94);
+    clip-path: polygon(15px 0, calc(100% - 15px) 0, 100% 15px, 100% 100%, 0 100%, 0 15px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Full-width High-Precision Segmented Neon Scrub Bar */
+  .deck-scrub-strip {
+    height: 26px;
+    padding: 0 16px;
+    background: rgba(4, 7, 13, 0.92);
+    border-bottom: 1px solid rgba(0, 229, 255, 0.24);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .scrub-time {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--lime);
+    min-width: 42px;
+  }
+  .scrub-time.total {
+    color: var(--steel);
+    text-align: right;
+  }
+
+  .scrub-segments {
+    flex: 1;
+    height: 14px;
+    display: grid;
+    grid-template-columns: repeat(96, 1fr);
+    gap: 2px;
+    align-items: center;
+    cursor: pointer;
+  }
+  .scrub-seg {
+    height: 9px;
+    background: rgba(244, 246, 250, 0.12);
+    transform: skewX(-18deg);
+    transition: background 0.06s ease;
+  }
+  .scrub-seg.filled {
+    background: var(--cyan);
+  }
+  .scrub-seg.hot {
+    background: var(--lime);
+  }
+  .scrub-seg.head {
+    height: 13px;
+    background: var(--lime);
+    box-shadow: 0 0 8px var(--lime);
+  }
+
+  /* Main Transport Row (88px) */
+  .deck-main-row {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 450px 1fr 450px;
+    align-items: center;
+    padding: 0 16px;
+  }
+
+  /* Left: 72x72 Chamfered Cover Art + Track/Artist */
+  .deck-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+    padding-right: 16px;
+    border-right: 1px solid rgba(244, 246, 250, 0.11);
+    height: 74px;
+  }
+
+  .deck-cover-frame {
+    width: 72px;
+    height: 72px;
+    padding: 1px;
+    background: var(--lime);
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+    flex-shrink: 0;
+  }
+  .deck-cover-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+  }
+
+  .deck-track-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .deck-track-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 17px;
+    letter-spacing: 0.04em;
+    color: var(--white);
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.05;
+  }
+  .deck-track-artist {
+    font-family: var(--font-ui);
+    font-weight: 700;
+    font-size: 11.5px;
+    letter-spacing: 0.08em;
+    color: var(--cyan);
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .deck-meta-chips {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 2px;
+  }
+  .deck-chip {
+    font-family: var(--font-pixel);
+    font-size: 7.5px;
+    letter-spacing: 0.06em;
+    padding: 2px 5px;
+    background: rgba(0, 229, 255, 0.10);
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    color: var(--cyan);
+  }
+  .deck-chip.lime {
+    background: rgba(204, 255, 0, 0.12);
+    border-color: rgba(204, 255, 0, 0.45);
+    color: var(--lime);
+  }
+  .deck-chip.dim {
+    background: rgba(244, 246, 250, 0.05);
+    border-color: rgba(244, 246, 250, 0.16);
+    color: var(--steel);
+  }
+
+  /* Center: Chamfered Acid-Lime Pause + Prev/Next/Shf/Rpt */
+  .deck-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .tr-btn {
+    height: 34px;
+    padding: 0 11px;
+    background: rgba(244, 246, 250, 0.05);
+    border: 1px solid rgba(244, 246, 250, 0.18);
+    color: var(--steel);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    cursor: pointer;
+    font-family: var(--font-pixel);
+    font-size: 8.5px;
+    letter-spacing: 0.06em;
+    clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+    transition: all 0.1s ease;
+  }
+  .tr-btn.icon-only {
+    width: 38px;
+    padding: 0;
+  }
+  .tr-btn:hover {
+    border-color: var(--cyan);
+    color: var(--cyan);
+    background: rgba(0, 229, 255, 0.12);
+  }
+  .tr-btn.active {
+    border-color: var(--lime);
+    color: var(--lime);
+    background: rgba(204, 255, 0, 0.11);
+  }
+
+  .play-module {
+    height: 42px;
+    min-width: 108px;
+    padding: 0 18px;
+    background: var(--lime);
+    border: none;
+    color: #07090f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+    font-family: var(--font-pixel);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    clip-path: polygon(11px 0, 100% 0, 100% calc(100% - 11px), calc(100% - 11px) 100%, 0 100%, 0 11px);
+    box-shadow: 0 0 22px rgba(204, 255, 0, 0.28);
+    transition: filter 0.1s ease, transform 0.08s ease;
+  }
+  .play-module:hover {
+    filter: brightness(1.08);
+  }
+  .play-module:active {
+    transform: translateY(1px);
+  }
+
+  /* Right: Live Dual Stereo L/R LED Bar Meter + Queue Button */
+  .deck-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 14px;
+    padding-left: 16px;
+    border-left: 1px solid rgba(244, 246, 250, 0.11);
+    height: 74px;
+  }
+
+  .stereo-meter {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 10px;
+    background: rgba(4, 7, 13, 0.88);
+    border: 1px solid rgba(0, 229, 255, 0.25);
+    clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+  }
+  .meter-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: var(--font-pixel);
+    font-size: 7px;
+    letter-spacing: 0.08em;
+    color: var(--dim);
+  }
+  .meter-header .db-peak {
+    color: var(--lime);
+  }
+  .meter-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .meter-ch {
+    font-family: var(--font-pixel);
+    font-size: 8px;
+    color: var(--cyan);
+    width: 10px;
+  }
+  .meter-leds {
+    display: grid;
+    grid-template-columns: repeat(22, 6px);
+    gap: 2px;
+  }
+  .led-seg {
+    height: 8px;
+    background: rgba(244, 246, 250, 0.09);
+  }
+  .led-seg.on-cyan {
+    background: var(--cyan);
+  }
+  .led-seg.on-lime {
+    background: var(--lime);
+  }
+  .led-seg.on-red {
+    background: var(--crimson);
+    box-shadow: 0 0 5px var(--crimson);
+  }
+  .led-seg.peak {
+    background: var(--white);
+  }
+
+  /* Queue Button */
+  .queue-btn-frame {
+    padding: 1px;
+    background: var(--line-cyan-strong);
+    clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+    cursor: pointer;
+    transition: background 0.1s ease;
+  }
+  .queue-btn-frame:hover,
+  .queue-btn-frame.active {
+    background: var(--lime);
+  }
+  .queue-btn {
+    height: 40px;
+    padding: 0 13px;
+    background: var(--panel-deep);
+    border: none;
+    color: var(--white);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-pixel);
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+  }
+  .queue-btn-frame.active .queue-btn {
+    background: rgba(204, 255, 0, 0.14);
+    color: var(--lime);
+  }
+  .q-count {
+    padding: 2px 5px;
+    background: rgba(0, 229, 255, 0.15);
+    border: 1px solid rgba(0, 229, 255, 0.4);
+    color: var(--cyan);
+    font-size: 8px;
+  }
+  .queue-btn-frame.active .q-count {
+    background: var(--lime);
+    border-color: var(--lime);
+    color: #07090f;
+  }
+</style>
+</head>
+<body class="mode-lyrics">
+
+  <!-- Full-bleed 8x8 Bayer-Dithered Cybernetic Topography Canvas -->
+  <canvas id="stage-canvas"></canvas>
+  <div class="stage-grid-ticks"></div>
+  <div class="stage-atmosphere"></div>
+  <div class="lyrics-scrim"></div>
+
+  <!-- Main Stage HUD Shell (1440 x 900) -->
+  <div class="stage-shell">
+
+    <!-- TOP HUD BAR -->
+    <header class="top-hud">
+      <div class="hud-left-cluster">
+        <div class="exit-frame" id="btn-exit" title="Exit Fullscreen Stage">
+          <button class="exit-btn" type="button">
+            <span class="exit-arrow">←</span>
+            <span>EXIT STAGE</span>
+          </button>
+        </div>
+
+        <div class="mode-bar-frame">
+          <div class="mode-bar" id="shader-mode-bar">
+            <button class="mode-btn" data-shader="morpho" type="button"><span class="m-idx">01</span>MORPHO</button>
+            <button class="mode-btn active" data-shader="topo" type="button"><span class="m-idx">02</span>TOPO</button>
+            <button class="mode-btn" data-shader="fluid" type="button"><span class="m-idx">03</span>FLUID</button>
+            <button class="mode-btn" data-shader="lattice" type="button"><span class="m-idx">04</span>LATTICE</button>
+            <button class="mode-btn" data-shader="strata" type="button"><span class="m-idx">05</span>STRATA</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-right-cluster">
+        <div class="telemetry-strip">
+          <span class="tele-dot"></span>
+          <span class="tele-chip lime">FLAC 24-BIT</span>
+          <span class="tele-chip">96.0 KHZ</span>
+          <span class="tele-chip white">DIRECT PCM</span>
+          <span class="tele-chip" id="fps-readout">60 FPS</span>
+        </div>
+
+        <div class="hud-toggle-group">
+          <div class="hud-key-frame active" id="toggle-lyrics">
+            <button class="hud-key-btn" type="button"><span>LYRICS</span><span class="k-cap">[L]</span></button>
+          </div>
+          <div class="hud-key-frame" id="toggle-studio">
+            <button class="hud-key-btn" type="button"><span>STUDIO</span><span class="k-cap">[C]</span></button>
+          </div>
+          <div class="hud-key-frame" id="toggle-hud">
+            <button class="hud-key-btn" type="button"><span>HUD</span><span class="k-cap">[H]</span></button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- CENTER STAGE AREA -->
+    <main class="stage-center">
+
+      <!-- Corner Viewfinder Ticks & Tactical Telemetry -->
+      <div class="viewfinder-layer">
+        <div class="vf-corner vf-tl">
+          <span class="vf-tag" id="vf-tl-tag">ISO.TOPO // 8x8 BAYER // 3PX</span>
+        </div>
+        <div class="vf-corner vf-tr">
+          <span class="vf-tag" id="vf-tr-tag">GRID 480x300 // LOCK</span>
+        </div>
+        <div class="vf-corner vf-bl">
+          <span class="vf-tag" id="vf-bl-tag">AZIMUTH 209.7° // ELEV 14-BAND</span>
+        </div>
+        <div class="vf-corner vf-br">
+          <span class="vf-tag" id="vf-br-tag">CH.LR // SYNC 0.00MS</span>
+        </div>
+        <div class="vf-crosshair vf-tick-top"></div>
+        <div class="vf-crosshair vf-tick-left"></div>
+        <div class="vf-center-reticle"></div>
+      </div>
+
+      <!-- MODE 1: KINETIC WORD-SYNCED LYRICS (Ryuichi Sakamoto - fullmoon / async) -->
+      <section class="lyrics-stage" id="lyrics-stage" aria-label="Word-synced lyrics">
+        <div class="lyrics-header-stamp">
+          <span class="lyrics-badge">SYNC // WORD-LOCK</span>
+          <span class="lyrics-meta-line">ASYNC · 04 // FULLMOON — RYUICHI SAKAMOTO</span>
+          <span class="lyrics-meta-jp">坂本龍一 · 異次元</span>
+          <span class="lyrics-rule"></span>
+        </div>
+        <div class="lyrics-stack" id="lyrics-stack"></div>
+      </section>
+
+      <!-- MODE 2: BOTTOM-LEFT CHAMFERED NOW PLAYING PLAQUE -->
+      <aside class="now-plaque-frame" id="now-plaque">
+        <div class="now-plaque">
+          <div class="plaque-accent-bar"></div>
+          <div class="plaque-cover-clip">
+            <img id="plaque-cover" alt="LP5 cover" />
+          </div>
+          <div class="plaque-meta">
+            <div class="plaque-kicker">
+              <span class="plaque-hazard hazard-lime"></span>
+              <span>INSTRUMENTAL STAGE // WARP 1998</span>
+            </div>
+            <div class="plaque-title">LP5 · ACROYEAR2</div>
+            <div class="plaque-artist-row">
+              <span class="plaque-artist">AUTECHRE</span>
+              <div class="plaque-mini-spec" id="plaque-mini-spec"></div>
+            </div>
+            <div class="plaque-specs">
+              <span class="plaque-chip hi">FLAC 24-BIT</span>
+              <span class="plaque-chip">96.0 KHZ</span>
+              <span class="plaque-chip">TRACK 01 / 11</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- COMPACT CHAMFERED SHADER STUDIO SIDEBAR -->
+      <aside class="studio-frame" id="studio-sidebar" aria-label="Shader Studio">
+        <div class="studio-panel">
+          <div class="studio-head">
+            <div class="studio-head-left">
+              <span class="studio-head-stripe hazard-lime"></span>
+              <span class="studio-title">SHADER STUDIO</span>
+            </div>
+            <button class="studio-close" id="studio-close-btn" type="button" title="Close Studio">×</button>
+          </div>
+
+          <div class="studio-body">
+            <!-- Palette Swatches -->
+            <div class="st-section">
+              <div class="st-label-row">
+                <span class="st-label">01 // PALETTE</span>
+                <span class="st-val" id="val-palette">tDR CYBER</span>
+              </div>
+              <div class="palette-grid" id="palette-grid"></div>
+            </div>
+
+            <!-- Dither Pixel Size -->
+            <div class="st-section">
+              <div class="st-label-row">
+                <span class="st-label">02 // DITHER PIXEL SIZE</span>
+                <span class="st-val" id="val-px">3PX</span>
+              </div>
+              <div class="step-row" id="px-step-row">
+                <button class="step-btn" data-px="2" type="button">2PX</button>
+                <button class="step-btn active" data-px="3" type="button">3PX</button>
+                <button class="step-btn" data-px="4" type="button">4PX</button>
+                <button class="step-btn" data-px="6" type="button">6PX</button>
+                <button class="step-btn" data-px="8" type="button">8PX</button>
+              </div>
+            </div>
+
+            <!-- Motion -->
+            <div class="st-section">
+              <div class="st-label-row">
+                <span class="st-label">03 // MOTION</span>
+                <span class="st-val" id="val-motion">65%</span>
+              </div>
+              <div class="hud-slider" id="slider-motion" data-key="motion"></div>
+            </div>
+
+            <!-- Reactivity -->
+            <div class="st-section">
+              <div class="st-label-row">
+                <span class="st-label">04 // REACTIVITY</span>
+                <span class="st-val" id="val-reactivity">80%</span>
+              </div>
+              <div class="hud-slider" id="slider-reactivity" data-key="reactivity"></div>
+            </div>
+
+            <!-- Contour Bands -->
+            <div class="st-section">
+              <div class="st-label-row">
+                <span class="st-label">05 // CONTOUR DENSITY</span>
+                <span class="st-val" id="val-density">14 BANDS</span>
+              </div>
+              <div class="step-row cols-3" id="density-step-row">
+                <button class="step-btn" data-density="10" type="button">10</button>
+                <button class="step-btn active" data-density="14" type="button">14</button>
+                <button class="step-btn" data-density="20" type="button">20</button>
+              </div>
+            </div>
+
+            <!-- Audio Source -->
+            <div class="st-section">
+              <div class="st-label-row">
+                <span class="st-label">06 // AUDIO SOURCE</span>
+                <span class="st-val" id="val-audio">MASTER BUS</span>
+              </div>
+              <div class="step-row cols-2" id="audio-step-row">
+                <button class="step-btn active" data-src="MASTER BUS" type="button">MASTER BUS</button>
+                <button class="step-btn" data-src="SUB BASS" type="button">SUB BASS</button>
+                <button class="step-btn" data-src="VOCAL MID" type="button">VOCAL MID</button>
+                <button class="step-btn" data-src="HI-TRANSIENT" type="button">HI-TRANSIENT</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-foot">
+            <span>MATRIX <strong>BAYER 8×8</strong></span>
+            <span id="studio-grid-res">480×300</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- UP NEXT QUEUE POPOVER -->
+      <aside class="queue-frame" id="queue-drawer">
+        <div class="queue-inner">
+          <div class="queue-head">
+            <span>UP NEXT // STAGE QUEUE</span>
+            <span id="queue-close-btn" style="cursor:pointer;color:var(--steel)">[×]</span>
+          </div>
+          <div class="queue-list" id="queue-list"></div>
+        </div>
+      </aside>
+
+    </main>
+
+    <!-- BOTTOM CHAMFERED TRANSPORT DECK -->
+    <footer class="bottom-deck-zone">
+      <div class="deck-frame">
+        <div class="deck-inner">
+
+          <!-- Full-width High-Precision Segmented Neon Scrub Bar -->
+          <div class="deck-scrub-strip">
+            <span class="scrub-time" id="time-elapsed">02:41</span>
+            <div class="scrub-segments" id="scrub-segments" title="Seek"></div>
+            <span class="scrub-time total" id="time-total">06:58</span>
+          </div>
+
+          <!-- Main Transport Row -->
+          <div class="deck-main-row">
+
+            <!-- Left: 72x72 Chamfered Cover Art + Track/Artist -->
+            <div class="deck-left">
+              <div class="deck-cover-frame">
+                <img id="deck-cover" alt="Active album cover" />
+              </div>
+              <div class="deck-track-meta">
+                <div class="deck-track-title" id="deck-title">FULLMOON</div>
+                <div class="deck-track-artist" id="deck-artist">RYUICHI SAKAMOTO // 坂本龍一</div>
+                <div class="deck-meta-chips">
+                  <span class="deck-chip lime" id="deck-album-chip">ASYNC · 異次元</span>
+                  <span class="deck-chip">FLAC 24-BIT</span>
+                  <span class="deck-chip dim">96.0 KHZ</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Center: Chamfered Transport Controls -->
+            <div class="deck-center">
+              <button class="tr-btn" id="btn-shf" type="button" title="Shuffle">SHF</button>
+              <button class="tr-btn icon-only" id="btn-prev" type="button" title="Previous Track">
+                <svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor">
+                  <rect x="1.5" y="2" width="2.2" height="10" />
+                  <polygon points="12.5,2 4.5,7 12.5,12" />
+                </svg>
+              </button>
+              <button class="play-module" id="btn-play" type="button" title="Pause / Play">
+                <svg id="icon-pause" width="12" height="13" viewBox="0 0 12 13" fill="currentColor">
+                  <rect x="1" y="1" width="3.5" height="11" />
+                  <rect x="7.5" y="1" width="3.5" height="11" />
+                </svg>
+                <svg id="icon-play" width="12" height="13" viewBox="0 0 12 13" fill="currentColor" style="display:none">
+                  <polygon points="2,1 11.5,6.5 2,12" />
+                </svg>
+                <span id="play-label">PAUSE</span>
+              </button>
+              <button class="tr-btn icon-only" id="btn-next" type="button" title="Next Track">
+                <svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor">
+                  <polygon points="1.5,2 9.5,7 1.5,12" />
+                  <rect x="10.3" y="2" width="2.2" height="10" />
+                </svg>
+              </button>
+              <button class="tr-btn active" id="btn-rpt" type="button" title="Repeat">RPT</button>
+            </div>
+
+            <!-- Right: Dual Stereo L/R LED Bar Meter + Queue Button -->
+            <div class="deck-right">
+              <div class="stereo-meter">
+                <div class="meter-header">
+                  <span>STEREO OUT // DIRECT PCM</span>
+                  <span class="db-peak" id="db-readout">-2.4 dB</span>
+                </div>
+                <div class="meter-row">
+                  <span class="meter-ch">L</span>
+                  <div class="meter-leds" id="leds-l"></div>
+                </div>
+                <div class="meter-row">
+                  <span class="meter-ch">R</span>
+                  <div class="meter-leds" id="leds-r"></div>
+                </div>
+              </div>
+
+              <div class="queue-btn-frame" id="btn-queue-frame">
+                <button class="queue-btn" id="btn-queue" type="button">
+                  <svg width="13" height="11" viewBox="0 0 14 12" fill="currentColor">
+                    <rect x="0" y="0" width="14" height="2" />
+                    <rect x="0" y="5" width="10" height="2" />
+                    <rect x="0" y="10" width="12" height="2" />
+                  </svg>
+                  <span>QUEUE</span>
+                  <span class="q-count">06</span>
+                </button>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </footer>
+
+  </div>
+
+<script>
+(function () {
+  // =========================================================
+  // 8x8 BAYER DITHER MATRIX
+  // =========================================================
+  const BAYER8 = new Float32Array([
+     0, 32,  8, 40,  2, 34, 10, 42,
+    48, 16, 56, 24, 50, 18, 58, 26,
+    12, 44,  4, 36, 14, 46,  6, 38,
+    60, 28, 52, 20, 62, 30, 54, 22,
+     3, 35, 11, 43,  1, 33,  9, 41,
+    51, 19, 59, 27, 49, 17, 57, 25,
+    15, 47,  7, 39, 13, 45,  5, 37,
+    63, 31, 55, 23, 61, 29, 53, 21,
+  ].map((v) => (v + 0.5) / 64.0));
+
+  function hexRgb(hex) {
+    const n = parseInt(hex.replace('#', ''), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  // =========================================================
+  // PALETTES (DEFAULT: DIRECTION B tDR CYBER TOPOGRAPHY)
+  // =========================================================
+  const PALETTES = [
+    {
+      id: 'tdr-cyber',
+      name: 'tDR CYBER',
+      hex: ['#07090f', '#0e2240', '#00e5ff', '#ccff00', '#ff3344'],
+    },
+    {
+      id: 'feisar-ice',
+      name: 'FEISAR ICE',
+      hex: ['#060812', '#10295c', '#18a8ff', '#9af4ff', '#ccff00'],
+    },
+    {
+      id: 'auricom-heat',
+      name: 'AURICOM HEAT',
+      hex: ['#08070d', '#241338', '#ff3344', '#ff9900', '#ccff00'],
+    },
+    {
+      id: 'qirex-acid',
+      name: 'QIREX ACID',
+      hex: ['#070a09', '#112e26', '#00e5a8', '#ccff00', '#f4f6fa'],
+    },
+    {
+      id: 'vector-crt',
+      name: 'VECTOR CRT',
+      hex: ['#06080c', '#141e2e', '#4c769e', '#00e5ff', '#f4f6fa'],
+    },
+  ];
+
+  // =========================================================
+  // STAGE TRACK PROFILES (LYRICS vs INSTRUMENTAL)
+  // =========================================================
+  const TRACKS = {
+    lyrics: {
+      albumId: 'async',
+      title: 'FULLMOON',
+      artist: 'RYUICHI SAKAMOTO // 坂本龍一',
+      albumChip: 'ASYNC · 異次元',
+      elapsedSec: 161,
+      totalSec: 418,
+      progress: 0.385,
+    },
+    instrumental: {
+      albumId: 'lp5',
+      title: 'LP5 · ACROYEAR2',
+      artist: 'AUTECHRE // WARP RECORDS',
+      albumChip: 'LP5 · 1998',
+      elapsedSec: 194,
+      totalSec: 579,
+      progress: 0.335,
+    },
+  };
+
+  // Word-synced lyrics for Ryuichi Sakamoto — fullmoon (async, 2017)
+  const LYRIC_LINES = [
+    {
+      idx: '01',
+      en: ['BECAUSE', 'WE', 'DON’T', 'KNOW', 'WHEN', 'WE', 'WILL', 'DIE'],
+      jp: 'いつ死ぬか知らないからこそ',
+    },
+    {
+      idx: '02',
+      en: ['WE', 'THINK', 'OF', 'LIFE', 'AS', 'AN', 'INEXHAUSTIBLE', 'WELL'],
+      jp: '人生を尽きることのない井戸のように思ってしまう',
+    },
+    {
+      idx: '03',
+      en: ['YET', 'EVERYTHING', 'HAPPENS', 'A', 'CERTAIN', 'NUMBER', 'OF', 'TIMES'],
+      jp: 'けれどすべての出来事は限られた回数しか起こらない',
+    },
+    {
+      idx: '04',
+      en: ['HOW', 'MANY', 'MORE', 'TIMES', 'WILL', 'YOU', 'WATCH', 'THE', 'FULL', 'MOON', 'RISE?'],
+      jpPrefix: 'あと何度、',
+      jpHot: '満月',
+      jpSuffix: 'が昇るのを見るだろう？',
+      activeWord: 8, // "FULL" -> razor-sharp acid-lime highlight block
+    },
+    {
+      idx: '05',
+      en: ['PERHAPS', 'TWENTY.', 'AND', 'YET', 'IT', 'ALL', 'SEEMS', 'LIMITLESS.'],
+      jp: 'たぶん二十回。それなのにすべては無限に思える。',
+      cyanTint: true,
+    },
+    {
+      idx: '06',
+      en: ['HOW', 'MANY', 'MORE', 'AFTERNOONS', 'BELONG', 'TO', 'MEMORY'],
+      jp: '記憶に刻まれる午後は、あとどれほど残されているのか',
+    },
+  ];
+
+  const QUEUE_ITEMS = [
+    { albumId: 'async', title: 'fullmoon', artist: 'Ryuichi Sakamoto', dur: '06:58', mode: 'lyrics' },
+    { albumId: 'lp5', title: 'Acroyear2', artist: 'Autechre', dur: '09:39', mode: 'instrumental' },
+    { albumId: 'modal', title: 'Feather (feat. Cise Starr)', artist: 'Nujabes', dur: '02:55', mode: 'lyrics' },
+    { albumId: 'vdc', title: 'Velocity', artist: 'Sweet Trip', dur: '08:34', mode: 'instrumental' },
+    { albumId: 'geogaddi', title: 'Gyroscope', artist: 'Boards of Canada', dur: '03:34', mode: 'instrumental' },
+    { albumId: 'saw85', title: 'Heliosphan', artist: 'Aphex Twin', dur: '04:51', mode: 'instrumental' },
+  ];
+
+  // =========================================================
+  // STATE
+  // =========================================================
+  const state = {
+    viewMode: 'lyrics',         // 'lyrics' | 'instrumental'
+    studioOpen: false,
+    hudHidden: false,
+    queueOpen: false,
+    shader: 'topo',             // 'morpho' | 'topo' | 'fluid' | 'lattice' | 'strata'
+    paletteId: 'tdr-cyber',
+    pixelSize: 3,
+    motion: 65,
+    reactivity: 80,
+    density: 14,
+    audioSource: 'MASTER BUS',
+    playing: true,
+    shuffle: false,
+    repeat: true,
+    progress: 0.385,
+    activeLine: 3,
+    activeWord: 8,
+    time: 1.42,
+    audioPulse: 0.62,
+  };
+
+  // =========================================================
+  // BAYER TOPOGRAPHY / MULTI-MODE GENERATIVE SHADER ENGINE
+  // =========================================================
+  const canvas = document.getElementById('stage-canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let imgData = null;
+  let gw = 0;
+  let gh = 0;
+
+  function ensureBuffer() {
+    const px = state.pixelSize;
+    const nw = Math.ceil(1440 / px);
+    const nh = Math.ceil(900 / px);
+    if (nw !== gw || nh !== gh) {
+      gw = nw;
+      gh = nh;
+      canvas.width = gw;
+      canvas.height = gh;
+      imgData = ctx.createImageData(gw, gh);
+      const resStr = `${gw}×${gh}`;
+      document.getElementById('studio-grid-res').textContent = resStr;
+      document.getElementById('vf-tr-tag').textContent = `GRID ${gw}x${gh} // LOCK`;
+      document.getElementById('vf-tl-tag').textContent = `${state.shader.toUpperCase()} // 8x8 BAYER // ${px}PX`;
+    }
+  }
+
+  function getActivePaletteRgb() {
+    const p = PALETTES.find((item) => item.id === state.paletteId) || PALETTES[0];
+    return p.hex.map(hexRgb);
+  }
+
+  // Fast silky domain-warped elevation function (no per-pixel allocations)
+  function renderShaderFrame(t, pulse) {
+    ensureBuffer();
+    const data = imgData.data;
+    const pal = getActivePaletteRgb();
+    const p0 = pal[0], p1 = pal[1], p2 = pal[2], p3 = pal[3], p4 = pal[4];
+    const mode = state.shader;
+    const bands = state.density;
+    const react = (state.reactivity / 100) * pulse;
+    const invW = 1 / gw;
+    const invH = 1 / gh;
+
+    const t1 = t * 0.42;
+    const t2 = t * 0.27;
+    const t3 = t * 0.65;
+
+    // Four dramatic asymmetric topographic summits across the 16:10 field
+    const pk1x = -0.68 + Math.sin(t2) * 0.05;
+    const pk1y = -0.14 + Math.cos(t2 * 0.8) * 0.04;
+    const pk2x =  0.54 + Math.cos(t1 * 0.7) * 0.06;
+    const pk2y =  0.22 + Math.sin(t1 * 0.9) * 0.05;
+    const pk3x =  0.14 + Math.sin(t1 * 0.5) * 0.07;
+    const pk3y = -0.46 + Math.cos(t2) * 0.04;
+    const pk4x = -0.18 + Math.cos(t2 * 0.6) * 0.05;
+    const pk4y =  0.52 + Math.sin(t1 * 0.6) * 0.04;
+
+    let ptr = 0;
+    for (let y = 0; y < gh; y++) {
+      const ny = (y * invH - 0.5) * 2.0; // -1 .. 1
+      const by = (y & 7) << 3;
+      const isGridY = (y % 20) === 0;
+
+      for (let x = 0; x < gw; x++) {
+        const nx = (x * invW - 0.5) * 3.2; // aspect 1.6 -> -1.6 .. 1.6
+        const bayer = BAYER8[by | (x & 7)];
+
+        let val = 0;
+        let isHotPeak = false;
+
+        if (mode === 'topo') {
+          // Multi-frequency domain warp for sinuous cybernetic ridge lines
+          const wx = nx
+            + 0.28 * Math.sin(ny * 2.15 + t1)
+            + 0.13 * Math.cos(nx * 2.9 - ny * 1.8 + t2)
+            + 0.05 * Math.sin(ny * 5.6 - nx * 4.1);
+          const wy = ny
+            + 0.25 * Math.cos(nx * 1.95 - t1 * 0.8)
+            + 0.12 * Math.sin(ny * 3.2 + nx * 1.6 - t2)
+            + 0.045 * Math.cos(nx * 5.2 + ny * 4.4);
+
+          // Crisp localized elevation summits + saddle valleys (never saturates into a flat blob!)
+          const d1 = (wx - pk1x) * (wx - pk1x) * 1.05 + (wy - pk1y) * (wy - pk1y) * 1.65;
+          const d2 = (wx - pk2x) * (wx - pk2x) * 0.95 + (wy - pk2y) * (wy - pk2y) * 1.45;
+          const d3 = (wx - pk3x) * (wx - pk3x) * 1.35 + (wy - pk3y) * (wy - pk3y) * 1.90;
+          const d4 = (wx - pk4x) * (wx - pk4x) * 1.25 + (wy - pk4y) * (wy - pk4y) * 1.75;
+
+          const g1 = Math.exp(-d1 * 2.35) * (0.86 + react * 0.10);
+          const g2 = Math.exp(-d2 * 2.10) * (0.82 + react * 0.10);
+          const g3 = Math.exp(-d3 * 2.85) * 0.66;
+          const g4 = Math.exp(-d4 * 2.60) * 0.58;
+
+          // Combine via smooth max-like blend so summits stay distinct and dramatic
+          const sumPeaks = Math.max(g1, g2) + Math.min(g1, g2) * 0.34 + g3 * 0.42 + g4 * 0.36;
+
+          // Undulating cyber-terrain harmonics
+          const ridge =
+            0.12 * Math.sin(wx * 2.4 + wy * 1.7 + t2) +
+            0.075 * Math.cos(wx * 4.4 - wy * 3.6 - t1) +
+            0.035 * Math.sin(wx * 7.8 + wy * 6.4);
+
+          let h = sumPeaks * 0.84 + ridge + 0.06;
+          if (h < 0) h = 0;
+          if (h > 0.995) h = 0.995;
+
+          // Sharp concentric isocontour bands
+          const scaled = h * bands;
+          const bandIdx = Math.floor(scaled);
+          const f = scaled - bandIdx;
+          const distEdge = f < 0.5 ? f : 1.0 - f;
+
+          const isMajor = (bandIdx % 3) === 0;
+          const lineW = isMajor ? 0.095 : 0.050;
+
+          if (distEdge < lineW) {
+            const strength = 1.0 - distEdge / lineW;
+            if (h > 0.78) {
+              // Razor-sharp signal crimson thermal peak rings
+              val = 0.88 + strength * 0.118;
+              isHotPeak = true;
+            } else if (isMajor && h > 0.38) {
+              // Glowing acid-lime major index contours
+              val = 0.73 + strength * 0.11;
+            } else if (h > 0.16) {
+              // Crisp electric cyan elevation contours
+              val = 0.50 + strength * 0.17;
+            } else {
+              // Subtle deep marine contours in obsidian trenches
+              val = 0.28 + strength * 0.14;
+            }
+          } else {
+            // Subtle Bayer-dithered dark elevation relief between contour rings
+            // Obsidian (#07090f) -> Deep Marine (#0e2240) -> subtle cyan shoulder -> hot summit glow
+            const terrace = bandIdx / bands;
+            if (h > 0.84) {
+              // Tight hot crimson/lime core at summit apex only
+              val = 0.74 + (h - 0.84) * 1.45;
+              isHotPeak = h > 0.89;
+            } else if (h > 0.62) {
+              // Subtle cyan/lime Bayer speckle on upper ridge slopes
+              val = 0.30 + (h - 0.62) * 1.35 + (f * 0.08);
+            } else {
+              // Rich obsidian & deep marine terrain valleys with gentle Bayer dithering
+              val = terrace * 0.44 + (f * 0.06);
+            }
+
+            // Faint tactical coordinate grid dots in dark basins
+            if (val < 0.24 && isGridY && (x % 20) === 0) {
+              val = 0.52;
+            }
+          }
+
+        } else if (mode === 'morpho') {
+          // Organic morphogenetic interference lobes with glowing ridge crests
+          const r1 = Math.hypot(nx + 0.65, ny + 0.15);
+          const r2 = Math.hypot(nx - 0.72, ny - 0.18);
+          const a1 = Math.atan2(ny + 0.15, nx + 0.65);
+          const a2 = Math.atan2(ny - 0.18, nx - 0.72);
+          const w =
+            Math.sin(r1 * (7.5 + react * 1.8) - t3 + Math.sin(a1 * 4.0 + t2) * 1.3) +
+            Math.cos(r2 * 6.8 + t2 * 1.4 + Math.cos(a2 * 3.0 - t1) * 1.2) +
+            0.55 * Math.sin((nx * nx - ny * ny) * 2.2 + t1);
+          const h = (w + 2.55) / 5.1;
+          const iso = h * (bands * 0.72);
+          const f = iso - Math.floor(iso);
+          const edge = f < 0.5 ? f : 1 - f;
+          if (edge < 0.075) {
+            val = h > 0.68 ? 0.92 : h > 0.44 ? 0.76 : 0.54;
+            isHotPeak = h > 0.78;
+          } else {
+            val = h * 0.66;
+          }
+
+        } else if (mode === 'fluid') {
+          // Domain-warped turbulent neon fluid streams
+          let px = nx * 1.15;
+          let py = ny * 1.15;
+          for (let k = 0; k < 3; k++) {
+            const ox = Math.sin(py * 2.4 + t1 * (1 + k * 0.4) + k * 1.7) * 0.42;
+            const oy = Math.cos(px * 2.1 - t2 * (1 + k * 0.3) + k * 2.3) * 0.42;
+            px += ox;
+            py += oy;
+          }
+          const stream = 0.5 + 0.5 * Math.sin(px * 3.2 - py * 2.2 + react * 1.5);
+          const ribbon = Math.abs(Math.sin(py * 5.0 + px * 2.0));
+          val = stream * 0.62 + (ribbon > 0.91 ? 0.36 : 0);
+          isHotPeak = stream > 0.86 && ribbon > 0.85;
+
+        } else if (mode === 'lattice') {
+          // Isometric cybernetic wave lattice with nodal diamonds
+          const u = nx * 2.6 + ny * 2.6;
+          const v = nx * 2.6 - ny * 2.6;
+          const wave = Math.sin(u * 1.2 + t3) * Math.cos(v * 1.2 - t1);
+          const fu = Math.abs((u - Math.floor(u)) - 0.5);
+          const fv = Math.abs((v - Math.floor(v)) - 0.5);
+          const gridLine = (fu > 0.44 || fv > 0.44) ? 1 : 0;
+          const distCenter = Math.hypot(nx * 0.65, ny);
+          const falloff = Math.max(0, 1.0 - distCenter * 0.55);
+          val = (wave * 0.5 + 0.5) * 0.58 * falloff + (gridLine ? (0.34 + react * 0.25) * falloff : 0);
+          if (fu > 0.44 && fv > 0.44 && falloff > 0.45) {
+            val = 0.94;
+            isHotPeak = true;
+          }
+
+        } else {
+          // 05 STRATA: Stacked seismic waveform ridges
+          const rowF = (ny + 1.0) * (bands * 0.65);
+          const rowIdx = Math.floor(rowF);
+          const rowLocal = rowF - rowIdx;
+          const env = Math.exp(-nx * nx * 0.95);
+          const disp = env * (
+            0.34 * Math.sin(nx * 4.5 + rowIdx * 0.9 + t3) +
+            0.18 * Math.cos(nx * 9.2 - rowIdx * 1.4 - t1) +
+            0.12 * Math.sin(nx * 15.0 + t3 * 1.5) * (0.5 + react)
+          );
+          const crest = Math.abs(rowLocal - (0.52 + disp));
+          if (crest < 0.085) {
+            val = env > 0.62 ? 0.80 + (0.085 - crest) * 2.2 : 0.52 + (0.085 - crest) * 1.8;
+            isHotPeak = env > 0.78 && Math.abs(disp) > 0.24;
+          } else if (rowLocal > 0.52 + disp) {
+            val = 0.06 + (1.0 - rowLocal) * 0.24 * env;
+          } else {
+            val = 0.04;
+          }
+        }
+
+        // Clamp and quantize via 8x8 Bayer ordered dither across 5-stop palette
+        if (val < 0) val = 0;
+        if (val > 0.999) val = 0.999;
+
+        // 4 intervals between 5 colors:
+        // 0: obsidian #07090f
+        // 1: deep marine #0e2240
+        // 2: electric cyan #00e5ff
+        // 3: acid-lime #ccff00
+        // 4: signal crimson #ff3344
+        const s = val * 4.0;
+        let lo = s | 0;
+        if (lo > 3) lo = 3;
+        const frac = s - lo;
+        const pick = (frac > bayer) ? (lo + 1) : lo;
+
+        let col;
+        if (pick === 0) col = p0;
+        else if (pick === 1) col = p1;
+        else if (pick === 2) col = p2;
+        else if (pick === 3) col = p3;
+        else col = isHotPeak || val > 0.84 ? p4 : p3;
+
+        data[ptr]     = col[0];
+        data[ptr + 1] = col[1];
+        data[ptr + 2] = col[2];
+        data[ptr + 3] = 255;
+        ptr += 4;
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  // =========================================================
+  // BUILD LYRICS DOM
+  // =========================================================
+  const lyricsStack = document.getElementById('lyrics-stack');
+
+  function renderLyrics() {
+    lyricsStack.innerHTML = '';
+    LYRIC_LINES.forEach((line, idx) => {
+      const row = document.createElement('div');
+      const delta = idx - state.activeLine;
+      let cls = 'lyric-row ';
+      if (delta === 0) {
+        cls += 'active';
+      } else if (delta < 0) {
+        cls += `past stagger-${Math.min(2, Math.abs(delta))}`;
+      } else {
+        cls += `future stagger-${Math.min(3, delta)}${line.cyanTint ? ' cyan-tint' : ''}`;
+      }
+      row.className = cls;
+
+      const idxEl = document.createElement('div');
+      idxEl.className = 'lyric-idx';
+      idxEl.textContent = line.idx;
+
+      const body = document.createElement('div');
+      body.className = 'lyric-body';
+
+      const enEl = document.createElement('div');
+      enEl.className = 'lyric-en';
+
+      if (delta === 0) {
+        const activeIdx = Math.min(line.en.length - 1, state.activeWord);
+        line.en.forEach((word, wIdx) => {
+          const sp = document.createElement('span');
+          sp.className = 'lyric-word ' + (wIdx < activeIdx ? 'sung' : wIdx === activeIdx ? 'now' : 'pending');
+          sp.textContent = word;
+          sp.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            state.activeLine = idx;
+            state.activeWord = wIdx;
+            renderLyrics();
+          });
+          enEl.appendChild(sp);
+        });
+      } else {
+        enEl.textContent = line.en.join(' ');
+      }
+
+      const jpEl = document.createElement('div');
+      jpEl.className = 'lyric-jp';
+      if (delta === 0) {
+        const tag = document.createElement('span');
+        tag.className = 'jp-tag';
+        tag.textContent = 'JP // TRANS';
+        jpEl.appendChild(tag);
+        if (line.jpHot) {
+          jpEl.appendChild(document.createTextNode(line.jpPrefix || ''));
+          const hot = document.createElement('span');
+          hot.className = 'jp-active-span';
+          hot.textContent = line.jpHot;
+          jpEl.appendChild(hot);
+          jpEl.appendChild(document.createTextNode(line.jpSuffix || ''));
+        } else {
+          jpEl.appendChild(document.createTextNode(line.jp));
+        }
+      } else {
+        jpEl.textContent = line.jp || `${line.jpPrefix || ''}${line.jpHot || ''}${line.jpSuffix || ''}`;
+      }
+
+      body.appendChild(enEl);
+      body.appendChild(jpEl);
+      row.appendChild(idxEl);
+      row.appendChild(body);
+
+      row.addEventListener('click', () => {
+        state.activeLine = idx;
+        state.activeWord = line.activeWord != null ? line.activeWord : Math.floor(line.en.length * 0.45);
+        renderLyrics();
+      });
+
+      lyricsStack.appendChild(row);
+    });
+  }
+
+  // =========================================================
+  // BUILD SCRUB BAR (96 SEGMENTS)
+  // =========================================================
+  const scrubEl = document.getElementById('scrub-segments');
+  const scrubSegs = [];
+  for (let i = 0; i < 96; i++) {
+    const seg = document.createElement('div');
+    seg.className = 'scrub-seg';
+    scrubEl.appendChild(seg);
+    scrubSegs.push(seg);
+  }
+
+  function formatSec(sec) {
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function updateScrubUI() {
+    const tr = TRACKS[state.viewMode];
+    const headIdx = Math.max(0, Math.min(95, Math.floor(state.progress * 96)));
+    for (let i = 0; i < 96; i++) {
+      let c = 'scrub-seg';
+      if (i === headIdx) c += ' head';
+      else if (i < headIdx) c += i > headIdx - 9 ? ' hot' : ' filled';
+      scrubSegs[i].className = c;
+    }
+    const elapsed = Math.round(tr.totalSec * state.progress);
+    document.getElementById('time-elapsed').textContent = formatSec(elapsed);
+    document.getElementById('time-total').textContent = formatSec(tr.totalSec);
+  }
+
+  scrubEl.addEventListener('click', (e) => {
+    const rect = scrubEl.getBoundingClientRect();
+    state.progress = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / rect.width));
+    updateScrubUI();
+  });
+
+  // =========================================================
+  // BUILD STEREO L/R LED METER + MINI PLAQUE SPECTRUM
+  // =========================================================
+  const ledsL = [];
+  const ledsR = [];
+  const ledsLEl = document.getElementById('leds-l');
+  const ledsREl = document.getElementById('leds-r');
+  for (let i = 0; i < 22; i++) {
+    const a = document.createElement('div');
+    a.className = 'led-seg';
+    ledsLEl.appendChild(a);
+    ledsL.push(a);
+
+    const b = document.createElement('div');
+    b.className = 'led-seg';
+    ledsREl.appendChild(b);
+    ledsR.push(b);
+  }
+
+  const miniSpecEl = document.getElementById('plaque-mini-spec');
+  const miniBars = [];
+  for (let i = 0; i < 12; i++) {
+    const bar = document.createElement('div');
+    bar.className = 'plaque-mini-bar';
+    bar.style.height = '8px';
+    miniSpecEl.appendChild(bar);
+    miniBars.push(bar);
+  }
+
+  let peakL = 17;
+  let peakR = 16;
+
+  function updateMeters(t) {
+    const active = state.playing ? 1 : 0.08;
+    const baseL = active * (0.58 + 0.24 * Math.sin(t * 5.3) + 0.14 * Math.sin(t * 11.7));
+    const baseR = active * (0.55 + 0.25 * Math.cos(t * 4.9 + 0.6) + 0.15 * Math.sin(t * 10.3));
+    const countL = Math.max(1, Math.min(22, Math.round(baseL * 22)));
+    const countR = Math.max(1, Math.min(22, Math.round(baseR * 22)));
+    peakL = Math.max(countL, Math.max(1, peakL - 0.06));
+    peakR = Math.max(countR, Math.max(1, peakR - 0.06));
+    const pL = Math.round(peakL);
+    const pR = Math.round(peakR);
+
+    for (let i = 0; i < 22; i++) {
+      ledsL[i].className = 'led-seg' + (
+        i === pL && state.playing ? ' peak' :
+        i < countL ? (i >= 18 ? ' on-red' : i >= 12 ? ' on-lime' : ' on-cyan') : ''
+      );
+      ledsR[i].className = 'led-seg' + (
+        i === pR && state.playing ? ' peak' :
+        i < countR ? (i >= 18 ? ' on-red' : i >= 12 ? ' on-lime' : ' on-cyan') : ''
+      );
+    }
+
+    const db = state.playing ? (-12 + (countL / 22) * 11.2).toFixed(1) : '-∞';
+    document.getElementById('db-readout').textContent = state.playing ? `${db} dB` : 'MUTE';
+
+    for (let i = 0; i < miniBars.length; i++) {
+      const h = state.playing
+        ? 4 + Math.round((0.5 + 0.5 * Math.sin(t * 6.2 + i * 0.85)) * 16)
+        : 3;
+      miniBars[i].style.height = `${h}px`;
+      miniBars[i].style.background = h > 16 ? 'var(--lime)' : 'var(--cyan)';
+    }
+
+    state.audioPulse = (baseL + baseR) * 0.5;
+  }
+
+  // =========================================================
+  // BUILD SHADER STUDIO CONTROLS
+  // =========================================================
+  const paletteGrid = document.getElementById('palette-grid');
+  function buildPaletteButtons() {
+    paletteGrid.innerHTML = '';
+    PALETTES.forEach((pal) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pal-btn' + (pal.id === state.paletteId ? ' active' : '');
+      const name = document.createElement('span');
+      name.className = 'pal-name';
+      name.textContent = pal.name;
+
+      const sw = document.createElement('span');
+      sw.className = 'pal-swatches';
+      pal.hex.forEach((h) => {
+        const chip = document.createElement('span');
+        chip.className = 'pal-chip';
+        chip.style.background = h;
+        sw.appendChild(chip);
+      });
+
+      btn.appendChild(name);
+      btn.appendChild(sw);
+      btn.addEventListener('click', () => {
+        state.paletteId = pal.id;
+        document.getElementById('val-palette').textContent = pal.name;
+        buildPaletteButtons();
+        renderShaderFrame(state.time, state.audioPulse);
+      });
+      paletteGrid.appendChild(btn);
+    });
+  }
+
+  function initHudSlider(elId, valId, key) {
+    const el = document.getElementById(elId);
+    el.innerHTML = '';
+    const segs = [];
+    for (let i = 0; i < 20; i++) {
+      const s = document.createElement('div');
+      s.className = 'sl-seg';
+      el.appendChild(s);
+      segs.push(s);
+    }
+    function paint() {
+      const v = state[key];
+      const count = Math.round((v / 100) * 20);
+      document.getElementById(valId).textContent = `${v}%`;
+      for (let i = 0; i < 20; i++) {
+        segs[i].className = 'sl-seg' + (i === count - 1 ? ' head' : i < count ? ' on' : '');
+      }
+    }
+    el.addEventListener('click', (e) => {
+      const rect = el.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 20) * 5));
+      state[key] = pct;
+      paint();
+      renderShaderFrame(state.time, state.audioPulse);
+    });
+    paint();
+  }
+
+  // Pixel Size buttons
+  document.querySelectorAll('#px-step-row .step-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.pixelSize = Number(btn.dataset.px);
+      document.querySelectorAll('#px-step-row .step-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.getElementById('val-px').textContent = `${state.pixelSize}PX`;
+      renderShaderFrame(state.time, state.audioPulse);
+    });
+  });
+
+  // Contour Density buttons
+  document.querySelectorAll('#density-step-row .step-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.density = Number(btn.dataset.density);
+      document.querySelectorAll('#density-step-row .step-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.getElementById('val-density').textContent = `${state.density} BANDS`;
+      document.getElementById('vf-bl-tag').textContent = `AZIMUTH 209.7° // ELEV ${state.density}-BAND`;
+      renderShaderFrame(state.time, state.audioPulse);
+    });
+  });
+
+  // Audio Source buttons
+  document.querySelectorAll('#audio-step-row .step-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.audioSource = btn.dataset.src;
+      document.querySelectorAll('#audio-step-row .step-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.getElementById('val-audio').textContent = state.audioSource;
+    });
+  });
+
+  // Top Shader Mode Selector
+  document.querySelectorAll('#shader-mode-bar .mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.shader = btn.dataset.shader;
+      document.querySelectorAll('#shader-mode-bar .mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.getElementById('vf-tl-tag').textContent = `${state.shader.toUpperCase()} // 8x8 BAYER // ${state.pixelSize}PX`;
+      renderShaderFrame(state.time, state.audioPulse);
+    });
+  });
+
+  // =========================================================
+  // BUILD QUEUE DRAWER
+  // =========================================================
+  function buildQueue() {
+    const list = document.getElementById('queue-list');
+    list.innerHTML = '';
+    QUEUE_ITEMS.forEach((item, i) => {
+      const row = document.createElement('div');
+      row.className = 'q-row' + ((state.viewMode === 'lyrics' && i === 0) || (state.viewMode === 'instrumental' && i === 1) ? ' active' : '');
+      const img = document.createElement('img');
+      img.src = window.SYNAPSE_ART.coverDataUrl(item.albumId, 120);
+      img.alt = item.title;
+
+      const meta = document.createElement('div');
+      meta.className = 'q-meta';
+      meta.innerHTML = `<div class="q-title">${item.title}</div><div class="q-artist">${item.artist}</div>`;
+
+      const dur = document.createElement('div');
+      dur.className = 'q-dur';
+      dur.textContent = item.dur;
+
+      row.appendChild(img);
+      row.appendChild(meta);
+      row.appendChild(dur);
+      row.addEventListener('click', () => {
+        window.showMode(item.mode);
+        toggleQueue(false);
+      });
+      list.appendChild(row);
+    });
+  }
+
+  function toggleQueue(force) {
+    state.queueOpen = typeof force === 'boolean' ? force : !state.queueOpen;
+    document.getElementById('queue-drawer').classList.toggle('open', state.queueOpen);
+    document.getElementById('btn-queue-frame').classList.toggle('active', state.queueOpen);
+  }
+
+  // =========================================================
+  // UPDATE DECK TRACK METADATA & COVER ART
+  // =========================================================
+  function syncTrackMeta() {
+    const tr = TRACKS[state.viewMode];
+    document.getElementById('deck-cover').src = window.SYNAPSE_ART.coverDataUrl(tr.albumId, 200);
+    document.getElementById('deck-title').textContent = tr.title;
+    document.getElementById('deck-artist').textContent = tr.artist;
+    document.getElementById('deck-album-chip').textContent = tr.albumChip;
+    state.progress = tr.progress;
+    updateScrubUI();
+    buildQueue();
+  }
+
+  // =========================================================
+  // PUBLIC MODE SWITCHER: window.showMode('lyrics' | 'instrumental')
+  // =========================================================
+  window.showMode = function (mode) {
+    const normalized = mode === 'instrumental' ? 'instrumental' : 'lyrics';
+    state.viewMode = normalized;
+    state.studioOpen = normalized === 'instrumental';
+    state.hudHidden = false;
+
+    document.body.classList.toggle('mode-lyrics', normalized === 'lyrics');
+    document.body.classList.toggle('mode-instrumental', normalized === 'instrumental');
+    document.body.classList.toggle('studio-open', state.studioOpen);
+    document.body.classList.remove('hud-hidden');
+
+    document.getElementById('toggle-lyrics').classList.toggle('active', normalized === 'lyrics');
+    document.getElementById('toggle-studio').classList.toggle('active', state.studioOpen);
+    document.getElementById('toggle-hud').classList.remove('active');
+
+    toggleQueue(false);
+    syncTrackMeta();
+    renderShaderFrame(state.time, state.audioPulse);
+  };
+
+  // =========================================================
+  // TOP HUD & TRANSPORT INTERACTIONS
+  // =========================================================
+  document.getElementById('toggle-lyrics').addEventListener('click', () => {
+    window.showMode(state.viewMode === 'lyrics' ? 'instrumental' : 'lyrics');
+  });
+
+  document.getElementById('toggle-studio').addEventListener('click', () => {
+    state.studioOpen = !state.studioOpen;
+    document.body.classList.toggle('studio-open', state.studioOpen);
+    document.getElementById('toggle-studio').classList.toggle('active', state.studioOpen);
+    if (state.studioOpen) toggleQueue(false);
+  });
+
+  document.getElementById('studio-close-btn').addEventListener('click', () => {
+    state.studioOpen = false;
+    document.body.classList.remove('studio-open');
+    document.getElementById('toggle-studio').classList.remove('active');
+  });
+
+  document.getElementById('toggle-hud').addEventListener('click', () => {
+    state.hudHidden = !state.hudHidden;
+    document.body.classList.toggle('hud-hidden', state.hudHidden);
+    document.getElementById('toggle-hud').classList.toggle('active', state.hudHidden);
+  });
+
+  document.getElementById('btn-queue').addEventListener('click', () => {
+    if (!state.queueOpen && state.studioOpen) {
+      state.studioOpen = false;
+      document.body.classList.remove('studio-open');
+      document.getElementById('toggle-studio').classList.remove('active');
+    }
+    toggleQueue();
+  });
+  document.getElementById('queue-close-btn').addEventListener('click', () => toggleQueue(false));
+
+  document.getElementById('btn-play').addEventListener('click', () => {
+    state.playing = !state.playing;
+    document.getElementById('icon-pause').style.display = state.playing ? '' : 'none';
+    document.getElementById('icon-play').style.display = state.playing ? 'none' : '';
+    document.getElementById('play-label').textContent = state.playing ? 'PAUSE' : 'PLAY';
+  });
+
+  document.getElementById('btn-shf').addEventListener('click', (e) => {
+    state.shuffle = !state.shuffle;
+    e.currentTarget.classList.toggle('active', state.shuffle);
+  });
+
+  document.getElementById('btn-rpt').addEventListener('click', (e) => {
+    state.repeat = !state.repeat;
+    e.currentTarget.classList.toggle('active', state.repeat);
+  });
+
+  document.getElementById('btn-prev').addEventListener('click', () => {
+    window.showMode(state.viewMode === 'lyrics' ? 'instrumental' : 'lyrics');
+  });
+  document.getElementById('btn-next').addEventListener('click', () => {
+    window.showMode(state.viewMode === 'lyrics' ? 'instrumental' : 'lyrics');
+  });
+
+  document.getElementById('btn-exit').addEventListener('click', () => {
+    // Visual pulse feedback in standalone mockup
+    const btn = document.getElementById('btn-exit');
+    btn.style.background = 'var(--lime)';
+    setTimeout(() => { btn.style.background = ''; }, 160);
+  });
+
+  // Keyboard shortcuts: [L], [C], [H], [Space], [1-5]
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'l') window.showMode(state.viewMode === 'lyrics' ? 'instrumental' : 'lyrics');
+    else if (k === 'c') document.getElementById('toggle-studio').click();
+    else if (k === 'h') document.getElementById('toggle-hud').click();
+    else if (k === ' ') { e.preventDefault(); document.getElementById('btn-play').click(); }
+    else if (['1', '2', '3', '4', '5'].includes(k)) {
+      const idx = Number(k) - 1;
+      const btns = document.querySelectorAll('#shader-mode-bar .mode-btn');
+      if (btns[idx]) btns[idx].click();
+    }
+  });
+
+  // =========================================================
+  // INITIALIZATION + ANIMATION LOOP
+  // =========================================================
+  document.getElementById('plaque-cover').src = window.SYNAPSE_ART.coverDataUrl('lp5', 200);
+  buildPaletteButtons();
+  initHudSlider('slider-motion', 'val-motion', 'motion');
+  initHudSlider('slider-reactivity', 'val-reactivity', 'reactivity');
+  renderLyrics();
+  window.showMode('lyrics');
+  updateMeters(state.time);
+  renderShaderFrame(state.time, state.audioPulse);
+
+  let lastTs = performance.now();
+  function tick(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+    if (state.playing && state.motion > 0) {
+      state.time += dt * (state.motion / 65) * 0.72;
+    }
+    updateMeters(state.time);
+    renderShaderFrame(state.time, state.audioPulse);
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  window.__READY__ = true;
+})();
+</script>
+</body>
+</html>

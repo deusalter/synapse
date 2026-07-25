@@ -1,0 +1,2377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1440, initial-scale=1.0" />
+  <title>SYNAPSE — Stage D · Risograph / Acid Collage</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23111014'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%23f5e628'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./shared-fonts.css" />
+  <script src="./shared-kit.js"></script>
+  <style>
+    :root {
+      --ink: #111014;
+      --ink-soft: #26232e;
+      --paper: #f2ead9;
+      --paper-bright: #faf5e8;
+      --paper-warm: #e6dac2;
+      --cobalt: #1b47e6;
+      --pink: #ff2a85;
+      --yellow: #f5e628;
+      --font-display: 'Bricolage Grotesque', 'Space Grotesk', sans-serif;
+      --font-ui: 'Space Grotesk', sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --font-px: 'Silkscreen', monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      border-radius: 0 !important;
+    }
+
+    html, body {
+      width: 1440px;
+      height: 900px;
+      overflow: hidden;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--font-ui);
+      user-select: none;
+    }
+
+    /* ==================== FULL-BLEED RISOGRAPH CANVAS ==================== */
+    #stage-canvas {
+      position: fixed;
+      inset: 0;
+      width: 1440px;
+      height: 900px;
+      z-index: 0;
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    /* Subtle tactile cotton-paper micro-halftone tooth overlay */
+    .paper-tooth {
+      position: fixed;
+      inset: 0;
+      width: 1440px;
+      height: 900px;
+      z-index: 1;
+      pointer-events: none;
+      background-image:
+        radial-gradient(rgba(17, 16, 20, 0.085) 0.8px, transparent 0.8px),
+        radial-gradient(rgba(255, 42, 133, 0.035) 0.7px, transparent 0.7px);
+      background-size: 8px 8px, 16px 16px;
+      background-position: 0 0, 4px 4px;
+    }
+
+    /* Print registration hairlines in outer canvas corners */
+    .reg-marks {
+      position: fixed;
+      top: 38px;
+      left: 0;
+      width: 1440px;
+      height: 784px;
+      z-index: 2;
+      pointer-events: none;
+      transition: opacity 140ms ease;
+    }
+    .reg-mark {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      opacity: 0.72;
+    }
+    .reg-mark::before,
+    .reg-mark::after {
+      content: '';
+      position: absolute;
+      background: var(--ink);
+    }
+    .reg-mark::before {
+      left: 10px;
+      top: 0;
+      width: 1.5px;
+      height: 22px;
+    }
+    .reg-mark::after {
+      top: 10px;
+      left: 0;
+      width: 22px;
+      height: 1.5px;
+    }
+    .reg-mark span {
+      position: absolute;
+      left: 5px;
+      top: 5px;
+      width: 11px;
+      height: 11px;
+      border: 1.5px solid var(--ink);
+    }
+    .reg-tl { top: 14px; left: 16px; }
+    .reg-tr { top: 14px; right: 16px; }
+    .reg-bl { bottom: 14px; left: 16px; }
+    .reg-br { bottom: 14px; right: 16px; }
+
+    .reg-edition {
+      position: absolute;
+      top: 18px;
+      left: 48px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      background: var(--paper-bright);
+      color: var(--ink);
+      border: 1.5px solid var(--ink);
+      padding: 2px 7px;
+      box-shadow: 2px 2px 0 var(--ink);
+    }
+
+    .reg-drums {
+      position: absolute;
+      top: 18px;
+      right: 48px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--paper-bright);
+      border: 1.5px solid var(--ink);
+      padding: 3px 6px;
+      box-shadow: 2px 2px 0 var(--ink);
+    }
+    .reg-drums .d-chip {
+      width: 10px;
+      height: 10px;
+      border: 1px solid var(--ink);
+    }
+    .reg-drums .d-lbl {
+      font-family: var(--font-px);
+      font-size: 8px;
+      color: var(--ink);
+      margin-left: 3px;
+      letter-spacing: 0.05em;
+    }
+
+    /* ==================== SHELL LAYOUT ==================== */
+    .stage-shell {
+      position: relative;
+      z-index: 5;
+      width: 1440px;
+      height: 900px;
+      display: grid;
+      grid-template-rows: 38px 784px 78px;
+      overflow: hidden;
+    }
+
+    /* ==================== TOP CARBON-INK BAR (38px) ==================== */
+    .topbar {
+      height: 38px;
+      width: 1440px;
+      background: var(--ink);
+      color: var(--paper);
+      border-bottom: 2px solid var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      position: relative;
+      z-index: 30;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 100%;
+    }
+
+    .back-btn {
+      height: 26px;
+      padding: 0 10px;
+      background: transparent;
+      color: var(--paper-bright);
+      border: 1.5px solid rgba(242, 234, 217, 0.45);
+      font-family: var(--font-mono);
+      font-weight: 500;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .back-btn:hover {
+      background: var(--yellow);
+      color: var(--ink);
+      border-color: var(--yellow);
+    }
+
+    .bar-sep {
+      width: 1px;
+      height: 18px;
+      background: rgba(242, 234, 217, 0.22);
+      margin: 0 2px;
+    }
+
+    .mode-tabs {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      height: 100%;
+    }
+
+    .mode-tab {
+      height: 26px;
+      padding: 0 11px;
+      background: #1c1a22;
+      color: rgba(242, 234, 217, 0.78);
+      border: 1.5px solid rgba(242, 234, 217, 0.24);
+      font-family: var(--font-px);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 60ms ease;
+    }
+    .mode-tab:hover {
+      color: var(--paper-bright);
+      border-color: var(--paper-bright);
+      background: #282530;
+    }
+    .mode-tab.active {
+      background: var(--yellow);
+      color: var(--ink);
+      border: 1.5px solid var(--paper-bright);
+      box-shadow: 2px 2px 0 var(--pink);
+      font-weight: 700;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      height: 100%;
+    }
+
+    .hud-stamp {
+      height: 26px;
+      padding: 0 11px;
+      background: #1c1a22;
+      color: var(--paper);
+      border: 1.5px solid rgba(242, 234, 217, 0.34);
+      font-family: var(--font-px);
+      font-size: 10px;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .hud-stamp:hover {
+      border-color: var(--paper-bright);
+      background: #2c2935;
+    }
+    .hud-stamp.active-pink {
+      background: var(--pink);
+      color: var(--paper-bright);
+      border-color: var(--paper-bright);
+      box-shadow: 2px 2px 0 var(--yellow);
+    }
+    .hud-stamp.active-cobalt {
+      background: var(--cobalt);
+      color: var(--paper-bright);
+      border-color: var(--paper-bright);
+      box-shadow: 2px 2px 0 var(--yellow);
+    }
+    .hud-stamp.active-yellow {
+      background: var(--yellow);
+      color: var(--ink);
+      border-color: var(--paper-bright);
+      box-shadow: 2px 2px 0 var(--pink);
+    }
+
+    .stamp-dot {
+      width: 6px;
+      height: 6px;
+      background: currentColor;
+      display: inline-block;
+    }
+
+    /* ==================== CENTER ARENA (784px) ==================== */
+    .stage-arena {
+      position: relative;
+      width: 1440px;
+      height: 784px;
+      overflow: hidden;
+    }
+
+    /* ---------- MODE 1: KINETIC RISOGRAPH LYRICS ---------- */
+    .lyrics-layer {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 36px 96px 42px 104px;
+      gap: 16px;
+      z-index: 10;
+    }
+    body.mode-instrumental .lyrics-layer {
+      display: none;
+    }
+
+    .lyric-cue-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--pink);
+      color: var(--paper-bright);
+      border: 2px solid var(--ink);
+      box-shadow: 4px 4px 0 var(--ink);
+      padding: 4px 10px 3px;
+      font-family: var(--font-px);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+    .lyric-cue-tag .cue-time {
+      font-family: var(--font-mono);
+      background: var(--ink);
+      color: var(--yellow);
+      padding: 1px 5px;
+      font-size: 10px;
+    }
+
+    .lyrics-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 14px;
+      max-width: 1210px;
+    }
+
+    .lyric-line {
+      position: relative;
+      display: inline-block;
+      cursor: pointer;
+      transition: transform 90ms ease;
+    }
+    .lyric-line:hover {
+      transform: translateX(4px);
+    }
+
+    /* Inactive ink-stamped lines: stark contrast over bright & dark print regions */
+    .lyric-line.past,
+    .lyric-line.upcoming {
+      font-family: var(--font-ui);
+      font-weight: 700;
+      font-size: 27px;
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      padding: 6px 14px 7px;
+      border: 2px solid var(--ink);
+      box-shadow: 4px 4px 0 var(--ink);
+    }
+    .lyric-line.past {
+      background: var(--paper);
+      color: rgba(17, 16, 20, 0.56);
+    }
+    .lyric-line.past.far {
+      font-size: 22px;
+      padding: 4px 12px 5px;
+      background: var(--paper-warm);
+      color: rgba(17, 16, 20, 0.44);
+      box-shadow: 3px 3px 0 var(--ink);
+      margin-left: 18px;
+    }
+    .lyric-line.upcoming {
+      background: var(--paper-bright);
+      color: var(--ink);
+    }
+    .lyric-line.upcoming.far {
+      font-size: 23px;
+      padding: 5px 12px 6px;
+      background: var(--paper);
+      color: rgba(17, 16, 20, 0.68);
+      box-shadow: 3px 3px 0 var(--ink);
+      margin-left: 28px;
+    }
+
+    .lyric-line .line-idx {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--cobalt);
+      margin-right: 10px;
+      vertical-align: 4px;
+      letter-spacing: 0.04em;
+    }
+
+    /* Active hero carbon-black ink block + acid-yellow active word swipe */
+    .lyric-line.active {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 50px;
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+      background: var(--ink);
+      color: var(--paper-bright);
+      padding: 16px 26px 18px;
+      border: 3px solid var(--paper-bright);
+      box-shadow: 8px 8px 0 var(--pink), 12px 12px 0 var(--ink);
+      margin: 6px 0;
+      white-space: nowrap;
+    }
+    .lyric-line.active .line-idx {
+      color: var(--yellow);
+      font-size: 13px;
+      vertical-align: 12px;
+      margin-right: 14px;
+    }
+
+    .lyric-word {
+      position: relative;
+      display: inline-block;
+      padding: 0 5px;
+      margin: 0 2px;
+      color: rgba(242, 234, 217, 0.42);
+      z-index: 1;
+    }
+    .lyric-word.sung {
+      color: var(--paper-bright);
+    }
+    .lyric-word.swiping {
+      color: var(--paper-bright);
+      background: var(--ink);
+    }
+    .lyric-word.swiping .word-base {
+      color: rgba(242, 234, 217, 0.55);
+    }
+    .lyric-word.swiping .word-fill {
+      position: absolute;
+      inset: -2px 0 -1px 0;
+      background: var(--yellow);
+      color: var(--ink);
+      padding: 2px 5px 1px;
+      overflow: hidden;
+      white-space: nowrap;
+      width: var(--wipe, 74%);
+      border-right: 3px solid var(--pink);
+      box-shadow: 0 3px 0 var(--pink);
+    }
+
+    /* ---------- MODE 2: INSTRUMENTAL LP SLEEVE + OBI BADGE ---------- */
+    .lp-sleeve-pin {
+      position: absolute;
+      left: 44px;
+      bottom: 36px;
+      z-index: 12;
+      display: none;
+      transform: rotate(-2.2deg);
+      transform-origin: center bottom;
+      cursor: pointer;
+    }
+    body.mode-instrumental .lp-sleeve-pin {
+      display: block;
+    }
+
+    /* Acid-yellow risograph masking tape pinning the LP sleeve */
+    .lp-tape {
+      position: absolute;
+      top: -14px;
+      left: 50%;
+      transform: translateX(-50%) rotate(1.8deg);
+      width: 96px;
+      height: 22px;
+      background: var(--yellow);
+      border: 2px solid var(--ink);
+      box-shadow: 2px 2px 0 var(--ink);
+      z-index: 5;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-px);
+      font-size: 8px;
+      color: var(--ink);
+      letter-spacing: 0.08em;
+    }
+
+    /* Peeking vinyl record */
+    .lp-vinyl {
+      position: absolute;
+      top: 16px;
+      right: -54px;
+      width: 214px;
+      height: 214px;
+      background:
+        radial-gradient(circle at center, transparent 96px, #faf5e8 97px, #faf5e8 100px, #111014 101px),
+        repeating-radial-gradient(
+          circle at center,
+          #16151c 0px,
+          #16151c 3px,
+          #322e3d 4px,
+          #16151c 5px
+        );
+      clip-path: circle(50% at 50% 50%);
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      animation: spin-vinyl 16s linear infinite;
+    }
+    body.paused .lp-vinyl {
+      animation-play-state: paused;
+    }
+    @keyframes spin-vinyl {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .lp-vinyl-label {
+      width: 68px;
+      height: 68px;
+      background: var(--pink);
+      border: 3px solid var(--yellow);
+      clip-path: circle(50% at 50% 50%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .lp-vinyl-hole {
+      width: 12px;
+      height: 12px;
+      background: var(--paper);
+      clip-path: circle(50% at 50% 50%);
+    }
+
+    .lp-jacket {
+      position: relative;
+      z-index: 3;
+      width: 248px;
+      background: var(--paper-bright);
+      border: 2.5px solid var(--ink);
+      box-shadow: 8px 8px 0 var(--ink), 12px 12px 0 var(--cobalt);
+      padding: 10px;
+    }
+
+    .lp-art-frame {
+      position: relative;
+      width: 224px;
+      height: 224px;
+      border: 2px solid var(--ink);
+      overflow: hidden;
+      background: var(--ink);
+    }
+
+    .lp-art-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    /* Authentic Japanese vertical OBI sash wrapped over left edge of sleeve */
+    .lp-obi {
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: 44px;
+      background: var(--pink);
+      color: var(--paper-bright);
+      border-right: 2px solid var(--ink);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 3px;
+      z-index: 4;
+    }
+    .lp-obi-top {
+      background: var(--yellow);
+      color: var(--ink);
+      border: 1.5px solid var(--ink);
+      font-family: var(--font-px);
+      font-size: 7px;
+      padding: 2px 3px;
+      line-height: 1.1;
+      text-align: center;
+      width: 34px;
+    }
+    .lp-obi-jp {
+      writing-mode: vertical-rl;
+      font-family: var(--font-ui);
+      font-weight: 700;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      color: var(--paper-bright);
+      text-shadow: 1px 1px 0 var(--ink);
+    }
+    .lp-obi-cat {
+      font-family: var(--font-mono);
+      font-size: 8px;
+      background: var(--ink);
+      color: var(--yellow);
+      padding: 2px 3px;
+      letter-spacing: 0.03em;
+    }
+
+    .lp-caption {
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1.5px solid var(--ink);
+    }
+    .lp-title {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 17px;
+      line-height: 1.12;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .lp-artist {
+      font-family: var(--font-ui);
+      font-weight: 500;
+      font-size: 12.5px;
+      color: #3a3645;
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .lp-meta-row {
+      margin-top: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .lp-badge {
+      font-family: var(--font-px);
+      font-size: 8px;
+      padding: 3px 5px 2px;
+      background: var(--ink);
+      color: var(--yellow);
+      letter-spacing: 0.05em;
+    }
+    .lp-cat-num {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--ink);
+      font-weight: 500;
+    }
+
+    /* ---------- INK LAB STAMP CARD (Right Side) ---------- */
+    .ink-lab {
+      position: absolute;
+      right: 34px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 274px;
+      background: var(--paper-bright);
+      border: 2.5px solid var(--ink);
+      box-shadow: 7px 7px 0 var(--ink);
+      z-index: 15;
+      display: none;
+    }
+    body.inklab-open .ink-lab {
+      display: block;
+    }
+
+    .ink-lab-head {
+      background: var(--ink);
+      color: var(--paper-bright);
+      padding: 8px 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 2px solid var(--ink);
+    }
+    .ink-lab-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-px);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+    }
+    .ink-lab-pip {
+      width: 8px;
+      height: 8px;
+      background: var(--yellow);
+      box-shadow: 2px 2px 0 var(--pink);
+    }
+    .ink-lab-close {
+      background: transparent;
+      border: 1px solid rgba(242, 234, 217, 0.35);
+      color: var(--paper-bright);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      width: 22px;
+      height: 20px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ink-lab-close:hover {
+      background: var(--pink);
+      border-color: var(--pink);
+    }
+
+    .ink-lab-body {
+      padding: 13px 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .lab-section-lbl {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-px);
+      font-size: 9px;
+      letter-spacing: 0.07em;
+      color: var(--ink);
+      text-transform: uppercase;
+      margin-bottom: 7px;
+    }
+    .lab-val {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      background: var(--ink);
+      color: var(--yellow);
+      padding: 1px 5px;
+    }
+
+    /* Spot Ink Palette Grid */
+    .palette-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+
+    .pal-btn {
+      background: var(--paper);
+      border: 2px solid var(--ink);
+      padding: 7px 8px;
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      box-shadow: 2px 2px 0 var(--ink);
+    }
+    .pal-btn:hover {
+      background: var(--paper-bright);
+      transform: translate(-1px, -1px);
+      box-shadow: 3px 3px 0 var(--ink);
+    }
+    .pal-btn.active {
+      background: var(--ink);
+      color: var(--paper-bright);
+      box-shadow: 3px 3px 0 var(--pink);
+    }
+    .pal-name {
+      font-family: var(--font-px);
+      font-size: 8.5px;
+      letter-spacing: 0.06em;
+      color: inherit;
+    }
+    .pal-btn.active .pal-name {
+      color: var(--yellow);
+    }
+    .pal-swatches {
+      display: flex;
+      gap: 3px;
+    }
+    .pal-sw {
+      height: 10px;
+      flex: 1;
+      border: 1px solid var(--ink);
+    }
+    .pal-btn.active .pal-sw {
+      border-color: rgba(250, 245, 232, 0.45);
+    }
+
+    /* Raw-Ink Tactile Sliders */
+    .lab-slider-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .lab-control {
+      display: flex;
+      flex-direction: column;
+    }
+
+    input[type="range"].riso-range {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 12px;
+      background: var(--paper-warm);
+      border: 2px solid var(--ink);
+      outline: none;
+      cursor: pointer;
+    }
+    input[type="range"].riso-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 18px;
+      background: var(--yellow);
+      border: 2px solid var(--ink);
+      box-shadow: 2px 2px 0 var(--pink);
+      cursor: pointer;
+    }
+    input[type="range"].riso-range::-moz-range-thumb {
+      width: 14px;
+      height: 18px;
+      background: var(--yellow);
+      border: 2px solid var(--ink);
+      box-shadow: 2px 2px 0 var(--pink);
+      cursor: pointer;
+      border-radius: 0;
+    }
+
+    /* Live Drum Reactivity Meter */
+    .drum-meters {
+      border-top: 1.5px dashed rgba(17, 16, 20, 0.35);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .drum-row {
+      display: grid;
+      grid-template-columns: 36px 1fr 28px;
+      align-items: center;
+      gap: 7px;
+    }
+    .drum-lbl {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 500;
+      color: var(--ink);
+    }
+    .drum-rail {
+      height: 8px;
+      background: var(--paper-warm);
+      border: 1.5px solid var(--ink);
+      overflow: hidden;
+    }
+    .drum-fill {
+      height: 100%;
+      width: 50%;
+      transition: width 70ms linear;
+    }
+    .drum-fill.c-sub { background: var(--cobalt); }
+    .drum-fill.c-mid { background: var(--pink); }
+    .drum-fill.c-air { background: var(--yellow); }
+    .drum-num {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      text-align: right;
+      color: #464252;
+    }
+
+    /* ---------- QUEUE POPUP STAMP DRAWER ---------- */
+    .queue-drawer {
+      position: absolute;
+      right: 18px;
+      bottom: 14px;
+      width: 312px;
+      background: var(--paper-bright);
+      border: 2.5px solid var(--ink);
+      box-shadow: 7px 7px 0 var(--ink);
+      z-index: 25;
+      display: none;
+    }
+    body.queue-open .queue-drawer {
+      display: block;
+    }
+    .q-head {
+      background: var(--ink);
+      color: var(--paper-bright);
+      padding: 7px 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-px);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+    }
+    .q-list {
+      max-height: 248px;
+      overflow: hidden;
+    }
+    .q-row {
+      display: grid;
+      grid-template-columns: 34px 1fr 42px;
+      align-items: center;
+      gap: 9px;
+      padding: 7px 10px;
+      border-bottom: 1.5px solid rgba(17, 16, 20, 0.16);
+      cursor: pointer;
+    }
+    .q-row:last-child { border-bottom: none; }
+    .q-row:hover { background: var(--yellow); }
+    .q-row.active {
+      background: var(--ink);
+      color: var(--paper-bright);
+    }
+    .q-row.active .q-sub { color: rgba(242, 234, 217, 0.72); }
+    .q-row.active .q-dur { color: var(--yellow); }
+    .q-thumb {
+      width: 34px;
+      height: 34px;
+      border: 1.5px solid var(--ink);
+      object-fit: cover;
+      display: block;
+    }
+    .q-title {
+      font-family: var(--font-ui);
+      font-weight: 700;
+      font-size: 12.5px;
+      line-height: 1.15;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .q-sub {
+      font-size: 11px;
+      color: #4a4654;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .q-dur {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      text-align: right;
+    }
+
+    /* ---------- HIDE HUD STATE ---------- */
+    body.hud-hidden .topbar,
+    body.hud-hidden .transport,
+    body.hud-hidden .lyrics-layer,
+    body.hud-hidden .lyrics-side-stamp,
+    body.hud-hidden .lp-sleeve-pin,
+    body.hud-hidden .ink-lab,
+    body.hud-hidden .queue-drawer,
+    body.hud-hidden .reg-marks {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .restore-hud-btn {
+      position: fixed;
+      top: 14px;
+      right: 16px;
+      z-index: 50;
+      display: none;
+      background: var(--ink);
+      color: var(--yellow);
+      border: 2px solid var(--paper-bright);
+      box-shadow: 3px 3px 0 var(--pink);
+      font-family: var(--font-px);
+      font-size: 10px;
+      padding: 7px 11px;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+    }
+    body.hud-hidden .restore-hud-btn {
+      display: inline-flex;
+    }
+
+    /* ==================== BOTTOM CARBON-INK TRANSPORT (78px) ==================== */
+    .transport {
+      height: 78px;
+      width: 1440px;
+      background: var(--ink);
+      color: var(--paper);
+      position: relative;
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Full-width thick fluorescent-pink + acid-yellow progress track along top of transport */
+    .progress-rail {
+      position: relative;
+      width: 1440px;
+      height: 9px;
+      background: #221f2a;
+      border-top: 1.5px solid rgba(242, 234, 217, 0.25);
+      border-bottom: 1.5px solid #09080b;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .progress-fill {
+      position: relative;
+      height: 100%;
+      width: 38.6%;
+      background: linear-gradient(90deg, var(--pink) 0%, var(--pink) 82%, var(--yellow) 100%);
+    }
+    .progress-head {
+      position: absolute;
+      right: -5px;
+      top: -3px;
+      width: 10px;
+      height: 12px;
+      background: var(--yellow);
+      border: 1.5px solid var(--ink);
+      box-shadow: 2px 0 0 var(--paper-bright);
+    }
+
+    .transport-row {
+      flex: 1;
+      height: 69px;
+      padding: 0 18px;
+      display: grid;
+      grid-template-columns: 430px 1fr 370px;
+      align-items: center;
+      gap: 16px;
+    }
+
+    /* Left: 64x64 album cover with crisp white border & micro OBI tag + cream title */
+    .tr-left {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      min-width: 0;
+    }
+
+    .tr-cover-wrap {
+      position: relative;
+      width: 64px;
+      height: 64px;
+      margin-top: -12px;
+      margin-bottom: 2px;
+      border: 2px solid var(--paper-bright);
+      box-shadow: 3px 3px 0 var(--pink);
+      flex-shrink: 0;
+      background: var(--ink);
+      cursor: pointer;
+    }
+    .tr-cover-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .tr-micro-obi {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 13px;
+      background: var(--yellow);
+      color: var(--ink);
+      border-right: 1.5px solid var(--ink);
+      font-family: var(--font-px);
+      font-size: 6.5px;
+      line-height: 1;
+      writing-mode: vertical-rl;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      letter-spacing: 0.06em;
+    }
+
+    .tr-meta {
+      min-width: 0;
+      flex: 1;
+    }
+    .tr-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tr-title {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 18px;
+      line-height: 1.1;
+      color: var(--paper-bright);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tr-fmt {
+      font-family: var(--font-px);
+      font-size: 8px;
+      padding: 2px 5px 1px;
+      background: var(--cobalt);
+      color: var(--paper-bright);
+      border: 1px solid rgba(250, 245, 232, 0.4);
+      flex-shrink: 0;
+    }
+    .tr-sub {
+      margin-top: 3px;
+      font-size: 12.5px;
+      color: rgba(242, 234, 217, 0.72);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Center: Prev / Next / Shf / Rpt + tactile acid-yellow Pause key + timecodes */
+    .tr-center {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+    }
+
+    .tr-time {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: rgba(242, 234, 217, 0.76);
+      min-width: 44px;
+      text-align: center;
+    }
+    .tr-time.now {
+      color: var(--yellow);
+    }
+
+    .tr-keys {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tr-key {
+      height: 34px;
+      min-width: 38px;
+      padding: 0 9px;
+      background: #1b1922;
+      color: var(--paper);
+      border: 1.5px solid rgba(242, 234, 217, 0.3);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 500;
+      letter-spacing: 0.05em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .tr-key:hover {
+      border-color: var(--paper-bright);
+      background: #2a2634;
+    }
+    .tr-key.active {
+      border-color: var(--pink);
+      background: rgba(255, 42, 133, 0.16);
+      color: var(--pink);
+    }
+
+    .tr-pause {
+      height: 38px;
+      width: 58px;
+      background: var(--yellow);
+      color: var(--ink);
+      border: 2px solid var(--paper-bright);
+      box-shadow: 3px 3px 0 var(--pink);
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      letter-spacing: 0.04em;
+    }
+    .tr-pause:hover {
+      transform: translate(-1px, -1px);
+      box-shadow: 4px 4px 0 var(--pink);
+    }
+    .tr-pause:active {
+      transform: translate(1px, 1px);
+      box-shadow: 1px 1px 0 var(--pink);
+    }
+
+    /* Right: Volume bar + Queue stamp */
+    .tr-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 14px;
+    }
+
+    .vol-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .vol-lbl {
+      font-family: var(--font-px);
+      font-size: 8.5px;
+      color: rgba(242, 234, 217, 0.72);
+      letter-spacing: 0.06em;
+    }
+    .vol-rail {
+      width: 96px;
+      height: 11px;
+      background: #23202c;
+      border: 1.5px solid rgba(242, 234, 217, 0.55);
+      cursor: pointer;
+      position: relative;
+    }
+    .vol-fill {
+      height: 100%;
+      width: 76%;
+      background: var(--yellow);
+      border-right: 2px solid var(--pink);
+    }
+    .vol-pct {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: rgba(242, 234, 217, 0.72);
+      width: 28px;
+      text-align: right;
+    }
+
+    .queue-stamp {
+      height: 32px;
+      padding: 0 11px;
+      background: transparent;
+      color: var(--paper-bright);
+      border: 1.5px solid rgba(242, 234, 217, 0.45);
+      font-family: var(--font-px);
+      font-size: 9.5px;
+      letter-spacing: 0.07em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .queue-stamp:hover {
+      border-color: var(--yellow);
+      color: var(--yellow);
+    }
+    .queue-stamp.open {
+      background: var(--pink);
+      border-color: var(--paper-bright);
+      color: var(--paper-bright);
+      box-shadow: 2px 2px 0 var(--yellow);
+    }
+    .queue-cnt {
+      background: var(--yellow);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 4px;
+    }
+  </style>
+</head>
+<body class="mode-lyrics">
+  <!-- Full-bleed 4px-pixelated Risograph Overprint Generative Canvas -->
+  <canvas id="stage-canvas" width="360" height="225"></canvas>
+  <div class="paper-tooth"></div>
+
+  <!-- Subtle Risograph Registration Marks -->
+  <div class="reg-marks">
+    <div class="reg-mark reg-tl"><span></span></div>
+    <div class="reg-mark reg-tr"><span></span></div>
+    <div class="reg-mark reg-bl"><span></span></div>
+    <div class="reg-mark reg-br"><span></span></div>
+    <div class="reg-edition" id="reg-edition">RISO MZ-4 · STRATA · 4PX BAYER+HALFTONE</div>
+    <div class="reg-drums" id="reg-drums">
+      <span class="d-chip" id="chip-0" style="background:#f2ead9"></span>
+      <span class="d-chip" id="chip-1" style="background:#1b47e6"></span>
+      <span class="d-chip" id="chip-2" style="background:#ff2a85"></span>
+      <span class="d-chip" id="chip-3" style="background:#f5e628"></span>
+      <span class="d-chip" id="chip-4" style="background:#111014"></span>
+      <span class="d-lbl" id="reg-pal-lbl">SHIBUYA</span>
+    </div>
+  </div>
+
+  <!-- Restore HUD button when HIDE is active -->
+  <button class="restore-hud-btn" id="restore-hud-btn">SHOW HUD</button>
+
+  <div class="stage-shell">
+    <!-- ==================== TOP CARBON-INK BAR (38px) ==================== -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="back-btn" id="btn-back" title="Return to library">← BACK</button>
+        <span class="bar-sep"></span>
+        <nav class="mode-tabs" id="visual-tabs" aria-label="Visual Modes">
+          <button class="mode-tab" data-vis="morpho">MORPHO</button>
+          <button class="mode-tab" data-vis="topo">TOPO</button>
+          <button class="mode-tab" data-vis="fluid">FLUID</button>
+          <button class="mode-tab" data-vis="lattice">LATTICE</button>
+          <button class="mode-tab active" data-vis="strata">STRATA</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <button class="hud-stamp active-pink" id="btn-lyrics"><span class="stamp-dot"></span>LYRICS</button>
+        <button class="hud-stamp" id="btn-inks">INKS</button>
+        <button class="hud-stamp" id="btn-hide">HIDE</button>
+      </div>
+    </header>
+
+    <!-- ==================== STAGE ARENA (784px) ==================== -->
+    <main class="stage-arena">
+      <!-- MODE 1: KINETIC RISOGRAPH LYRICS -->
+      <section class="lyrics-layer" id="lyrics-layer" aria-label="Synchronized Lyrics">
+        <div class="lyric-cue-tag">
+          <span>SYNCHRO PRINT</span>
+          <span class="cue-time" id="lyric-cue-time">03:18</span>
+          <span id="lyric-cue-sec">VERSE II</span>
+        </div>
+        <div class="lyrics-stack" id="lyrics-stack"></div>
+      </section>
+
+      <!-- MODE 2: PHYSICAL TILTED LP SLEEVE + OBI BADGE -->
+      <aside class="lp-sleeve-pin" id="lp-sleeve-pin" title="Click sleeve to switch pressing">
+        <div class="lp-tape">PIN · A1</div>
+        <div class="lp-vinyl">
+          <div class="lp-vinyl-label">
+            <div class="lp-vinyl-hole"></div>
+          </div>
+        </div>
+        <div class="lp-jacket">
+          <div class="lp-art-frame">
+            <img class="lp-art-img" id="lp-art-img" alt="Album Cover" />
+            <div class="lp-obi" id="lp-obi">
+              <div class="lp-obi-top">STEREO</div>
+              <div class="lp-obi-jp" id="lp-obi-jp">限定盤 · 速度設計</div>
+              <div class="lp-obi-cat" id="lp-obi-cat">DRL-136</div>
+            </div>
+          </div>
+          <div class="lp-caption">
+            <div class="lp-title" id="lp-title">Velocity : Design : Comfort</div>
+            <div class="lp-artist" id="lp-artist">Sweet Trip · 2003</div>
+            <div class="lp-meta-row">
+              <span class="lp-badge" id="lp-badge">SIDE A · 45 RPM</span>
+              <span class="lp-cat-num" id="lp-cat-num">03 / 12</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- RIGHT-SIDE RAW-INK "INK LAB" STAMP CARD -->
+      <aside class="ink-lab" id="ink-lab" aria-label="Ink Lab">
+        <div class="ink-lab-head">
+          <div class="ink-lab-title">
+            <span class="ink-lab-pip"></span>
+            <span>INK LAB</span>
+          </div>
+          <button class="ink-lab-close" id="ink-lab-close" title="Close Ink Lab">×</button>
+        </div>
+        <div class="ink-lab-body">
+          <div>
+            <div class="lab-section-lbl">
+              <span>SPOT INK PALETTE</span>
+              <span class="lab-val" id="pal-active-tag">4-DRUM</span>
+            </div>
+            <div class="palette-grid" id="palette-grid"></div>
+          </div>
+
+          <div class="lab-slider-wrap">
+            <div class="lab-control">
+              <div class="lab-section-lbl">
+                <span>HALFTONE GRAIN</span>
+                <span class="lab-val" id="val-grain">64%</span>
+              </div>
+              <input type="range" class="riso-range" id="ctrl-grain" min="0" max="100" value="64" />
+            </div>
+
+            <div class="lab-control">
+              <div class="lab-section-lbl">
+                <span>MOTION</span>
+                <span class="lab-val" id="val-motion">58%</span>
+              </div>
+              <input type="range" class="riso-range" id="ctrl-motion" min="0" max="100" value="58" />
+            </div>
+
+            <div class="lab-control">
+              <div class="lab-section-lbl">
+                <span>REACTIVITY</span>
+                <span class="lab-val" id="val-react">78%</span>
+              </div>
+              <input type="range" class="riso-range" id="ctrl-react" min="0" max="100" value="78" />
+            </div>
+          </div>
+
+          <div class="drum-meters">
+            <div class="drum-row">
+              <span class="drum-lbl">SUB</span>
+              <div class="drum-rail"><div class="drum-fill c-sub" id="meter-sub" style="width:74%"></div></div>
+              <span class="drum-num" id="num-sub">74</span>
+            </div>
+            <div class="drum-row">
+              <span class="drum-lbl">MID</span>
+              <div class="drum-rail"><div class="drum-fill c-mid" id="meter-mid" style="width:62%"></div></div>
+              <span class="drum-num" id="num-mid">62</span>
+            </div>
+            <div class="drum-row">
+              <span class="drum-lbl">AIR</span>
+              <div class="drum-rail"><div class="drum-fill c-air" id="meter-air" style="width:48%"></div></div>
+              <span class="drum-num" id="num-air">48</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- QUEUE STAMP DRAWER -->
+      <aside class="queue-drawer" id="queue-drawer" aria-label="Up Next Queue">
+        <div class="q-head">
+          <span>PRESSING QUEUE</span>
+          <span id="q-count-lbl">05 TRACKS</span>
+        </div>
+        <div class="q-list" id="q-list"></div>
+      </aside>
+    </main>
+
+    <!-- ==================== BOTTOM CARBON-INK TRANSPORT (78px) ==================== -->
+    <footer class="transport">
+      <div class="progress-rail" id="progress-rail" title="Seek">
+        <div class="progress-fill" id="progress-fill">
+          <div class="progress-head"></div>
+        </div>
+      </div>
+
+      <div class="transport-row">
+        <!-- Left: 64x64 cover with white border + micro OBI tag + cream title -->
+        <div class="tr-left">
+          <div class="tr-cover-wrap" id="tr-cover-wrap" title="Switch track">
+            <img class="tr-cover-img" id="tr-cover-img" alt="Now Playing Cover" />
+            <div class="tr-micro-obi" id="tr-micro-obi">帯 03</div>
+          </div>
+          <div class="tr-meta">
+            <div class="tr-title-row">
+              <div class="tr-title" id="tr-title">Velocity</div>
+              <span class="tr-fmt" id="tr-fmt">FLAC 24</span>
+            </div>
+            <div class="tr-sub" id="tr-sub">Sweet Trip · Velocity : Design : Comfort</div>
+          </div>
+        </div>
+
+        <!-- Center: Shf / Prev / Acid-Yellow Pause / Next / Rpt -->
+        <div class="tr-center">
+          <span class="tr-time now" id="time-now">03:18</span>
+          <div class="tr-keys">
+            <button class="tr-key active" id="btn-shf" title="Shuffle">SHF</button>
+            <button class="tr-key" id="btn-prev" title="Previous">◀◀</button>
+            <button class="tr-pause" id="btn-play" title="Play / Pause">❚❚</button>
+            <button class="tr-key" id="btn-next" title="Next">▶▶</button>
+            <button class="tr-key" id="btn-rpt" title="Repeat">RPT</button>
+          </div>
+          <span class="tr-time" id="time-total">08:34</span>
+        </div>
+
+        <!-- Right: Volume bar + Queue stamp -->
+        <div class="tr-right">
+          <div class="vol-box">
+            <span class="vol-lbl">VOL</span>
+            <div class="vol-rail" id="vol-rail" title="Volume">
+              <div class="vol-fill" id="vol-fill"></div>
+            </div>
+            <span class="vol-pct" id="vol-pct">76</span>
+          </div>
+          <button class="queue-stamp" id="btn-queue">
+            <span>QUEUE</span>
+            <span class="queue-cnt">05</span>
+          </button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      /* ==================== CATALOG & TRACKS ==================== */
+      const STAGE_TRACKS = [
+        {
+          id: 'vdc',
+          trackNum: '03 / 12',
+          obiCode: '帯 03',
+          obiJp: '限定盤 · 速度設計',
+          catNo: 'DRL-136',
+          title: 'Velocity',
+          album: 'Velocity : Design : Comfort',
+          artist: 'Sweet Trip',
+          year: '2003',
+          fmt: 'FLAC 24',
+          durSec: 514,
+          startSec: 198,
+          sideBadge: 'SIDE A · 45 RPM',
+          lyrics: [
+            { t: '02:54', sec: 'VERSE I', text: 'Static hums across the midnight phosphor' },
+            { t: '03:06', sec: 'VERSE II', text: 'Paper skies fold into cobalt water' },
+            { t: '03:18', sec: 'CHORUS', text: 'Hold the signal while the colors bleed', activeWord: 5, wipe: 76 },
+            { t: '03:31', sec: 'CHORUS', text: 'Every frequency dissolves to warm grain' },
+            { t: '03:44', sec: 'BRIDGE', text: 'Drifting past the edge of velocity' },
+          ],
+        },
+        {
+          id: 'modal',
+          trackNum: '01 / 14',
+          obiCode: '帯 01',
+          obiJp: '特別盤 · 幽玄律動',
+          catNo: 'HPD-005',
+          title: 'Feather (feat. Cise Starr & Akin)',
+          album: 'Modal Soul',
+          artist: 'Nujabes',
+          year: '2005',
+          fmt: 'FLAC 24',
+          durSec: 175,
+          startSec: 68,
+          sideBadge: 'SIDE A · 33 RPM',
+          lyrics: [
+            { t: '00:52', sec: 'VERSE I', text: 'Light as a feather when I’m floating through' },
+            { t: '01:00', sec: 'VERSE I', text: 'Reading through the daily news measuring the truth' },
+            { t: '01:08', sec: 'HOOK', text: 'Drifting away like a feather in the air', activeWord: 4, wipe: 72 },
+            { t: '01:17', sec: 'HOOK', text: 'Letting the piano carry every midnight prayer' },
+            { t: '01:26', sec: 'VERSE II', text: 'Warm vinyl crackle under Shibuya rain' },
+          ],
+        },
+        {
+          id: 'geogaddi',
+          trackNum: '04 / 23',
+          obiCode: '帯 04',
+          obiJp: '初回盤 · 磁気記憶',
+          catNo: 'WARP-101',
+          title: 'Music Is Math',
+          album: 'Geogaddi',
+          artist: 'Boards of Canada',
+          year: '2002',
+          fmt: 'FLAC 24',
+          durSec: 321,
+          startSec: 124,
+          sideBadge: 'SIDE B · 33 RPM',
+          lyrics: [
+            { t: '01:48', sec: 'SIGNAL', text: 'The past inside the present tape loop' },
+            { t: '01:56', sec: 'SIGNAL', text: 'Amber numbers flickering on warm glass' },
+            { t: '02:04', sec: 'REFRACT', text: 'Hexagon sunlight bends through rusted reels', activeWord: 2, wipe: 66 },
+            { t: '02:14', sec: 'REFRACT', text: 'Halftone horizons humming out of phase' },
+            { t: '02:25', sec: 'OUTRO', text: 'Count the pulses till the ink sets dry' },
+          ],
+        },
+        {
+          id: 'longseason',
+          trackNum: '01 / 05',
+          obiCode: '帯 01',
+          obiJp: '東京盤 · 夢幻長季',
+          catNo: 'POCH-1602',
+          title: 'Long Season (Part II)',
+          album: 'Long Season',
+          artist: 'Fishmans',
+          year: '1996',
+          fmt: 'FLAC 24',
+          durSec: 448,
+          startSec: 171,
+          sideBadge: 'SIDE A · 33 RPM',
+          lyrics: [
+            { t: '02:36', sec: 'DUB I', text: 'Walking slowly through the summer twilight' },
+            { t: '02:44', sec: 'DUB I', text: 'Echoes ricochet across the tiled rooftops' },
+            { t: '02:51', sec: 'CHORUS', text: 'We are riding on a long endless season', activeWord: 5, wipe: 74 },
+            { t: '03:02', sec: 'CHORUS', text: 'Basslines blooming like wet indigo ink' },
+            { t: '03:14', sec: 'DUB II', text: 'Wait until the morning train rolls home' },
+          ],
+        },
+        {
+          id: 'lp5',
+          trackNum: '02 / 11',
+          obiCode: '帯 02',
+          obiJp: '輸入盤 · 幾何音響',
+          catNo: 'WARP-066',
+          title: 'Rae',
+          album: 'LP5',
+          artist: 'Autechre',
+          year: '1998',
+          fmt: 'FLAC 24',
+          durSec: 433,
+          startSec: 162,
+          sideBadge: 'SIDE A · 45 RPM',
+          lyrics: [
+            { t: '02:26', sec: 'PULSE I', text: 'Crystalline percussion fractures in the dark' },
+            { t: '02:34', sec: 'PULSE I', text: 'Chords unravel along a crisp grid' },
+            { t: '02:42', sec: 'CORE', text: 'Ghostly harmonics shimmer past the threshold', activeWord: 2, wipe: 80 },
+            { t: '02:52', sec: 'CORE', text: 'Precision lattices breathing in slow time' },
+            { t: '03:04', sec: 'CODA', text: 'Zero-gravity echoes across matte cotton' },
+          ],
+        },
+      ];
+
+      /* ==================== SPOT INK PALETTES ==================== */
+      const PALETTES = [
+        {
+          id: 'shibuya',
+          name: 'SHIBUYA',
+          paper: '#f2ead9',
+          drum1: '#1b47e6', // Riso Cobalt
+          drum2: '#ff2a85', // Fluorescent Pink
+          drum3: '#f5e628', // Acid Yellow
+          ink: '#111014',   // Carbon Ink
+          over12: '#151242', // Cobalt + Pink overprint
+          over23: '#ff5c2b', // Pink + Yellow overprint
+          over13: '#0c7c59', // Cobalt + Yellow overprint
+        },
+        {
+          id: 'kyoto',
+          name: 'KYOTO',
+          paper: '#f4ecdc',
+          drum1: '#007a78', // Riso Teal
+          drum2: '#f03824', // Vermilion
+          drum3: '#f7c11d', // Sunflower
+          ink: '#131217',
+          over12: '#23192d',
+          over23: '#ff7b1c',
+          over13: '#1b6d38',
+        },
+        {
+          id: 'subterr',
+          name: 'SUBTERR.',
+          paper: '#efe7d6',
+          drum1: '#5321e8', // Electric Violet
+          drum2: '#ff2a6d', // Acid Rose
+          drum3: '#c8f519', // Acid Lime
+          ink: '#100f14',
+          over12: '#210e3b',
+          over23: '#ff7d3b',
+          over13: '#187c4b',
+        },
+        {
+          id: 'mono',
+          name: 'MONO+PK',
+          paper: '#f2ead9',
+          drum1: '#2f364a', // Slate Blue
+          drum2: '#ff2a85', // Fluo Pink
+          drum3: '#dcd1b9', // Warm Putty
+          ink: '#111014',
+          over12: '#211124',
+          over23: '#ff69a8',
+          over13: '#525866',
+        },
+      ];
+
+      function hexRgb(hex) {
+        const n = parseInt(hex.replace('#', ''), 16);
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+      }
+
+      /* ==================== STATE ==================== */
+      const state = {
+        mode: 'lyrics',       // 'lyrics' | 'instrumental'
+        visual: 'strata',     // 'morpho' | 'topo' | 'fluid' | 'lattice' | 'strata'
+        paletteIdx: 0,
+        grain: 64,            // 0..100 halftone/bayer balance
+        motion: 58,           // 0..100 flow velocity
+        reactivity: 78,       // 0..100 audio beat reactivity
+        trackIdx: 0,
+        activeLineIdx: 2,
+        playing: true,
+        shuffle: true,
+        repeat: false,
+        volume: 76,
+        elapsed: 198,
+        hudHidden: false,
+        inkLabOpen: false,
+        queueOpen: false,
+        time: 4.35,           // Start at an expressive, balanced visual composition
+      };
+
+      /* ==================== BAYER 8x8 + HALFTONE MATRICES ==================== */
+      const BAYER8 = new Float32Array([
+         0, 32,  8, 40,  2, 34, 10, 42,
+        48, 16, 56, 24, 50, 18, 58, 26,
+        12, 44,  4, 36, 14, 46,  6, 38,
+        60, 28, 52, 20, 62, 30, 54, 22,
+         3, 35, 11, 43,  1, 33,  9, 41,
+        51, 19, 59, 27, 49, 17, 57, 25,
+        15, 47,  7, 39, 13, 45,  5, 37,
+        63, 31, 55, 23, 61, 29, 53, 21,
+      ].map((v) => (v + 0.5) / 64.0));
+
+      // Precompute 6x6 coarse circular halftone dot screen (0 at center, 1 at corners)
+      const HT_SIZE = 6;
+      const HALFTONE6 = new Float32Array(HT_SIZE * HT_SIZE);
+      for (let y = 0; y < HT_SIZE; y++) {
+        for (let x = 0; x < HT_SIZE; x++) {
+          const dx = (x + 0.5) / HT_SIZE - 0.5;
+          const dy = (y + 0.5) / HT_SIZE - 0.5;
+          const d = Math.sqrt(dx * dx + dy * dy) * 1.42;
+          HALFTONE6[y * HT_SIZE + x] = Math.min(0.98, Math.max(0.02, d));
+        }
+      }
+
+      /* ==================== RISOGRAPH GENERATIVE ENGINE (360x225 -> 4px blocks) ==================== */
+      const canvas = document.getElementById('stage-canvas');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const GW = 360;
+      const GH = 225;
+      canvas.width = GW;
+      canvas.height = GH;
+      const imgData = ctx.createImageData(GW, GH);
+      const px = imgData.data;
+
+      // 11 orbiting Voronoi cellular seeds (hand-tuned base positions for iconic graphic balance)
+      const NUM_SEEDS = 11;
+      const SEED_BASE = [
+        { x: 0.14, y: 0.22, rx: 0.07, ry: 0.08, sp: 0.41, ph: 0.3 },
+        { x: 0.36, y: 0.18, rx: 0.08, ry: 0.06, sp: 0.33, ph: 1.7 },
+        { x: 0.64, y: 0.16, rx: 0.09, ry: 0.07, sp: 0.38, ph: 2.9 },
+        { x: 0.87, y: 0.24, rx: 0.07, ry: 0.08, sp: 0.45, ph: 4.1 },
+        { x: 0.20, y: 0.54, rx: 0.09, ry: 0.08, sp: 0.29, ph: 5.0 },
+        { x: 0.48, y: 0.46, rx: 0.10, ry: 0.09, sp: 0.36, ph: 0.9 },
+        { x: 0.77, y: 0.50, rx: 0.08, ry: 0.09, sp: 0.42, ph: 2.2 },
+        { x: 0.93, y: 0.64, rx: 0.06, ry: 0.07, sp: 0.31, ph: 3.5 },
+        { x: 0.12, y: 0.84, rx: 0.08, ry: 0.06, sp: 0.39, ph: 4.8 },
+        { x: 0.42, y: 0.82, rx: 0.09, ry: 0.07, sp: 0.34, ph: 1.1 },
+        { x: 0.74, y: 0.84, rx: 0.08, ry: 0.07, sp: 0.40, ph: 5.7 },
+      ];
+      const seedsX = new Float32Array(NUM_SEEDS);
+      const seedsY = new Float32Array(NUM_SEEDS);
+
+      // Cached RGB palette arrays
+      let palRgb = null;
+      function updatePaletteRgb() {
+        const p = PALETTES[state.paletteIdx];
+        palRgb = {
+          paper: hexRgb(p.paper),
+          d1: hexRgb(p.drum1),
+          d2: hexRgb(p.drum2),
+          d3: hexRgb(p.drum3),
+          ink: hexRgb(p.ink),
+          o12: hexRgb(p.over12),
+          o23: hexRgb(p.over23),
+          o13: hexRgb(p.over13),
+        };
+      }
+      updatePaletteRgb();
+
+      function smoothstep(edge0, edge1, x) {
+        const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3 - 2 * t);
+      }
+
+      // Compute simulated audio energy bands from time + reactivity
+      function sampleAudio(t) {
+        const r = state.reactivity / 100;
+        const beat = Math.pow(0.5 + 0.5 * Math.sin(t * 2.95), 3.0);
+        const sub = Math.min(1, 0.25 + (0.52 * beat + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.47))) * r);
+        const mid = Math.min(1, 0.22 + (0.48 * (0.5 + 0.5 * Math.sin(t * 4.1 + 1.2)) + 0.24 * beat) * r);
+        const air = Math.min(1, 0.18 + (0.55 * (0.5 + 0.5 * Math.sin(t * 6.3 + 2.4))) * r);
+        return { sub, mid, air, beat: beat * r };
+      }
+
+      function renderRisograph(t) {
+        const audio = sampleAudio(t);
+        const grainMix = state.grain / 100; // 0 = pure Bayer8, 1 = heavy coarse halftone
+        const reactAmp = 0.08 + audio.beat * 0.22;
+        const vis = state.visual;
+
+        // Update animated Voronoi seeds
+        for (let i = 0; i < NUM_SEEDS; i++) {
+          const sb = SEED_BASE[i];
+          seedsX[i] = (sb.x + Math.cos(t * sb.sp + sb.ph) * sb.rx) * 1.6;
+          seedsY[i] = sb.y + Math.sin(t * sb.sp * 1.15 + sb.ph) * sb.ry;
+        }
+
+        const cPaper = palRgb.paper;
+        const cD1 = palRgb.d1;
+        const cD2 = palRgb.d2;
+        const cD3 = palRgb.d3;
+        const cInk = palRgb.ink;
+        const cO12 = palRgb.o12;
+        const cO23 = palRgb.o23;
+        const cO13 = palRgb.o13;
+
+        const invW = 1.6 / GW; // Aspect-corrected 16:10 coordinate space
+        const invH = 1.0 / GH;
+
+        const bWeight = 1.0 - grainMix * 0.62;
+        const hWeight = grainMix * 0.62;
+
+        // Subtle riso drum misregistration offsets in 4px grid units
+        const misX2 = -2;
+        const misY2 = 1;
+        const misX3 = 2;
+        const misY3 = -1;
+
+        let ptr = 0;
+
+        for (let y = 0; y < GH; y++) {
+          const v = y * invH;
+          const bRow = (y & 7) << 3;
+          const hRow1 = (y % HT_SIZE) * HT_SIZE;
+          const hRow2 = ((y + 2) % HT_SIZE) * HT_SIZE;
+          const hRow3 = ((y + 4) % HT_SIZE) * HT_SIZE;
+
+          for (let x = 0; x < GW; x++) {
+            const u = x * invW;
+
+            // Domain warp coordinates for organic risograph ink bleed
+            const wx = Math.sin(v * 5.2 + t * 0.42) * 0.085 + Math.cos(u * 3.7 - v * 2.9 + t * 0.28) * 0.055;
+            const wy = Math.cos(u * 4.6 - t * 0.37) * 0.085 + Math.sin(u * 2.8 + v * 4.3 - t * 0.25) * 0.055;
+            const wu = u + wx;
+            const wv = v + wy;
+
+            let d1 = 0; // Cobalt drum
+            let d2 = 0; // Fluo Pink drum
+            let d3 = 0; // Acid Yellow drum
+            let dK = 0; // Carbon Ink drum
+
+            if (vis === 'strata') {
+              // VORONOI CELLULAR STRATA + INK-BLEED OVERPRINT
+              let f1 = 9.0, f2 = 9.0;
+              let bestIdx = 0;
+              for (let i = 0; i < NUM_SEEDS; i++) {
+                const dx = wu - seedsX[i];
+                const dy = wv - seedsY[i];
+                const distSq = dx * dx + dy * dy;
+                if (distSq < f1) {
+                  f2 = f1;
+                  f1 = distSq;
+                  bestIdx = i;
+                } else if (distSq < f2) {
+                  f2 = distSq;
+                }
+              }
+              const r1 = Math.sqrt(f1);
+              const r2 = Math.sqrt(f2);
+              const edge = r2 - r1;
+
+              // Sweeping geological strata contours
+              const strataWave = Math.sin((wv * 7.8 + wu * 2.1 + r1 * 6.5) - t * 0.45);
+              const strataBand = 0.5 + 0.5 * strataWave;
+
+              // Misregistered secondary ink-bleed field for Fluorescent Pink
+              const u2 = (x + misX2) * invW + wx * 1.25;
+              const v2 = (y + misY2) * invH + wy * 1.25;
+              const pinkBloom = 0.5 + 0.5 * Math.sin(u2 * 4.1 - v2 * 5.4 + r1 * 5.2 + t * 0.38);
+
+              // Drum 1 (Cobalt): Deep cellular pools & sweeping diagonal strata
+              const cobaltCell = (bestIdx % 3 === 0) ? smoothstep(0.35, 0.04, r1) : smoothstep(0.22, 0.04, r1) * 0.45;
+              d1 = Math.max(cobaltCell * 1.02, smoothstep(0.46, 0.90, strataBand) * smoothstep(0.42, 0.08, r1)) + reactAmp * 0.22;
+              // Open warm paper breathing corridors
+              const paperMask = smoothstep(0.24, 0.56, Math.sin(u * 2.4 + v * 2.7 - 0.5) * 0.5 + 0.5);
+              d1 = Math.max(0, d1 - (1 - paperMask) * 0.46);
+
+              // Drum 2 (Fluorescent Pink): Organic cellular bleed + contrasting Voronoi cells
+              const pinkCell = (bestIdx % 3 === 1) ? smoothstep(0.34, 0.03, r1) * 1.08 : smoothstep(0.16, 0.02, edge) * 0.62;
+              d2 = Math.max(pinkCell, smoothstep(0.60, 0.96, pinkBloom) * 0.88) + audio.mid * 0.12;
+              // Carve crisp luminous cotton-paper islands
+              if (bestIdx % 3 === 2 && r1 < 0.24) {
+                d1 *= 0.22;
+                d2 *= 0.28;
+              }
+              if (r1 > 0.24 && strataBand < 0.38 && bestIdx % 3 === 0) d2 *= 0.22;
+
+              // Drum 3 (Acid Yellow): Luminous ridge halos & harmonic strata fringes
+              const u3 = (x + misX3) * invW;
+              const v3 = (y + misY3) * invH;
+              const yellowCrest = Math.exp(-Math.pow((edge - 0.052) * 18.5, 2.0));
+              const yellowArc = smoothstep(0.64, 0.96, 0.5 + 0.5 * Math.cos(u3 * 5.2 + v3 * 3.8 + t * 0.52));
+              d3 = Math.max(yellowCrest * 0.98, yellowArc * smoothstep(0.08, 0.30, r1) * 0.82) + audio.air * 0.14;
+
+              // Drum 4 (Carbon Ink): Crisp Voronoi cell veins + sharp strata isoline
+              const cellVein = smoothstep(0.024, 0.004, edge);
+              const isoLine = smoothstep(0.968, 0.996, Math.abs(strataWave));
+              dK = Math.max(cellVein * 0.92, isoLine * 0.68);
+
+            } else if (vis === 'morpho') {
+              // TURING / REACTION-DIFFUSION CELLULAR LABYRINTH
+              const a = Math.sin(wu * 13.5 + Math.cos(wv * 11.2 + t * 0.5) * 2.1);
+              const b = Math.cos(wv * 13.0 - Math.sin(wu * 10.4 - t * 0.44) * 2.1);
+              const morph = 0.5 + 0.5 * (a * b);
+              const macro = 0.5 + 0.5 * Math.sin(u * 2.6 - v * 3.1 + t * 0.3);
+              d1 = smoothstep(0.48, 0.82, morph) * (0.45 + 0.65 * macro) + reactAmp * 0.22;
+              d2 = smoothstep(0.55, 0.88, 1.0 - morph) * (0.95 - 0.4 * macro) + audio.mid * 0.15;
+              d3 = Math.exp(-Math.pow((morph - 0.5) * 9.0, 2.0)) * 0.96;
+              dK = smoothstep(0.86, 0.97, Math.abs(a + b) * 0.5) * 0.85;
+
+            } else if (vis === 'topo') {
+              // TOPOGRAPHIC ELEVATION CONTOURS & ISOLINES
+              const cx1 = u - 0.45 - Math.sin(t * 0.35) * 0.12;
+              const cy1 = v - 0.44 - Math.cos(t * 0.29) * 0.09;
+              const cx2 = u - 1.18 + Math.cos(t * 0.31) * 0.12;
+              const cy2 = v - 0.58 + Math.sin(t * 0.41) * 0.09;
+              const elev =
+                Math.exp(-(cx1 * cx1 + cy1 * cy1) * 5.2) * 1.15 +
+                Math.exp(-(cx2 * cx2 + cy2 * cy2) * 4.4) * 1.05 +
+                0.28 * Math.sin(wu * 5.5 + wv * 4.2);
+              const rings = Math.sin(elev * 24.0 - t * 0.9);
+              d1 = smoothstep(0.28, 0.86, elev) * (0.65 + 0.35 * rings) + reactAmp * 0.2;
+              d2 = smoothstep(0.52, 1.05, elev + wx * 0.6) * 0.92 + audio.mid * 0.14;
+              d3 = smoothstep(0.18, 0.42, elev) * smoothstep(0.45, 0.92, 0.5 + 0.5 * rings);
+              dK = smoothstep(0.86, 0.97, Math.abs(rings)) * 0.92;
+
+            } else if (vis === 'fluid') {
+              // DOMAIN-WARPED RISOGRAPH MARBLING CURRENTS
+              const qx = Math.sin(wu * 4.4 + wv * 3.1 + t * 0.46);
+              const qy = Math.cos(wu * 3.6 - wv * 4.8 - t * 0.39);
+              const f = 0.5 + 0.5 * Math.sin((wu + qx * 0.38) * 5.2 + (wv + qy * 0.38) * 4.1);
+              const g = 0.5 + 0.5 * Math.cos((wu - qy * 0.42) * 4.5 - (wv + qx * 0.35) * 5.0 + 1.1);
+              d1 = smoothstep(0.38, 0.84, f) + reactAmp * 0.22;
+              d2 = smoothstep(0.46, 0.88, g) + audio.mid * 0.16;
+              d3 = smoothstep(0.62, 0.92, Math.abs(f - g) * 1.45) * 0.95;
+              dK = smoothstep(0.91, 0.985, f * g * 1.25) * 0.88;
+
+            } else {
+              // LATTICE: HARMONIC INTERFERENCE MOIRÉ ROSETTES
+              const rx = u - 0.8, ry = v - 0.5;
+              const rad = Math.sqrt(rx * rx + ry * ry);
+              const ang = Math.atan2(ry, rx);
+              const w1 = 0.5 + 0.5 * Math.sin(u * 18.0 + Math.sin(v * 6.0 + t * 0.5) * 1.8);
+              const w2 = 0.5 + 0.5 * Math.cos(v * 18.0 - Math.cos(u * 6.0 - t * 0.4) * 1.8);
+              const rose = 0.5 + 0.5 * Math.sin(rad * 16.0 - t * 1.1 + Math.cos(ang * 4.0) * 1.4);
+              d1 = smoothstep(0.42, 0.86, w1 * rose * 1.25) + reactAmp * 0.22;
+              d2 = smoothstep(0.46, 0.88, w2 * (1.15 - rose * 0.5)) + audio.mid * 0.14;
+              d3 = smoothstep(0.62, 0.94, Math.abs(w1 - w2) * 1.2 + rose * 0.35);
+              dK = smoothstep(0.84, 0.96, w1 * w2) * 0.88;
+            }
+
+            // Hybrid 8x8 Bayer + staggered 6x6 Halftone dot thresholds per drum
+            const bVal = BAYER8[bRow | (x & 7)];
+            const h1 = HALFTONE6[hRow1 + (x % HT_SIZE)];
+            const h2 = HALFTONE6[hRow2 + ((x + 3) % HT_SIZE)];
+            const h3 = HALFTONE6[hRow3 + ((x + 1) % HT_SIZE)];
+
+            const th1 = bVal * bWeight + h1 * hWeight;
+            const th2 = bVal * bWeight + h2 * hWeight;
+            const th3 = bVal * bWeight + h3 * hWeight;
+            const thK = bVal * 0.72 + h1 * 0.28;
+
+            const hitK = dK > thK;
+            const hit1 = d1 > th1;
+            const hit2 = d2 > th2;
+            const hit3 = d3 > th3;
+
+            let col = cPaper;
+            if (hitK || (hit1 && hit2 && hit3)) {
+              col = cInk;
+            } else if (hit1 && hit2) {
+              col = cO12;
+            } else if (hit2 && hit3) {
+              col = cO23;
+            } else if (hit1 && hit3) {
+              col = cO13;
+            } else if (hit1) {
+              col = cD1;
+            } else if (hit2) {
+              col = cD2;
+            } else if (hit3) {
+              col = cD3;
+            }
+
+            px[ptr++] = col[0];
+            px[ptr++] = col[1];
+            px[ptr++] = col[2];
+            px[ptr++] = 255;
+          }
+        }
+
+        ctx.putImageData(imgData, 0, 0);
+
+        // Update live drum reactivity meters in INK LAB
+        if (state.inkLabOpen) {
+          const sPct = Math.round(audio.sub * 100);
+          const mPct = Math.round(audio.mid * 100);
+          const aPct = Math.round(audio.air * 100);
+          elMeterSub.style.width = sPct + '%';
+          elMeterMid.style.width = mPct + '%';
+          elMeterAir.style.width = aPct + '%';
+          elNumSub.textContent = String(sPct).padStart(2, '0');
+          elNumMid.textContent = String(mPct).padStart(2, '0');
+          elNumAir.textContent = String(aPct).padStart(2, '0');
+        }
+      }
+
+      /* ==================== DOM REFERENCES ==================== */
+      const elLyricsStack = document.getElementById('lyrics-stack');
+      const elCueTime = document.getElementById('lyric-cue-time');
+      const elCueSec = document.getElementById('lyric-cue-sec');
+
+      const elLpArt = document.getElementById('lp-art-img');
+      const elLpObiJp = document.getElementById('lp-obi-jp');
+      const elLpObiCat = document.getElementById('lp-obi-cat');
+      const elLpTitle = document.getElementById('lp-title');
+      const elLpArtist = document.getElementById('lp-artist');
+      const elLpBadge = document.getElementById('lp-badge');
+      const elLpCatNum = document.getElementById('lp-cat-num');
+
+      const elTrCover = document.getElementById('tr-cover-img');
+      const elTrObi = document.getElementById('tr-micro-obi');
+      const elTrTitle = document.getElementById('tr-title');
+      const elTrFmt = document.getElementById('tr-fmt');
+      const elTrSub = document.getElementById('tr-sub');
+      const elTimeNow = document.getElementById('time-now');
+      const elTimeTotal = document.getElementById('time-total');
+      const elProgressFill = document.getElementById('progress-fill');
+
+      const elRegEdition = document.getElementById('reg-edition');
+      const elRegPalLbl = document.getElementById('reg-pal-lbl');
+      const elPalGrid = document.getElementById('palette-grid');
+
+      const elBtnLyrics = document.getElementById('btn-lyrics');
+      const elBtnInks = document.getElementById('btn-inks');
+      const elBtnHide = document.getElementById('btn-hide');
+      const elBtnPlay = document.getElementById('btn-play');
+      const elBtnShf = document.getElementById('btn-shf');
+      const elBtnRpt = document.getElementById('btn-rpt');
+      const elBtnQueue = document.getElementById('btn-queue');
+      const elQList = document.getElementById('q-list');
+
+      const elMeterSub = document.getElementById('meter-sub');
+      const elMeterMid = document.getElementById('meter-mid');
+      const elMeterAir = document.getElementById('meter-air');
+      const elNumSub = document.getElementById('num-sub');
+      const elNumMid = document.getElementById('num-mid');
+      const elNumAir = document.getElementById('num-air');
+
+      /* ==================== HELPERS ==================== */
+      function fmtTime(sec) {
+        const s = Math.max(0, Math.floor(sec));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+      }
+
+      function syncRegistrationChips() {
+        const p = PALETTES[state.paletteIdx];
+        document.getElementById('chip-0').style.background = p.paper;
+        document.getElementById('chip-1').style.background = p.drum1;
+        document.getElementById('chip-2').style.background = p.drum2;
+        document.getElementById('chip-3').style.background = p.drum3;
+        document.getElementById('chip-4').style.background = p.ink;
+        elRegPalLbl.textContent = p.name;
+        elRegEdition.textContent = `RISO MZ-4 · ${state.visual.toUpperCase()} · 4PX BAYER+HALFTONE`;
+      }
+
+      function renderPalettes() {
+        elPalGrid.innerHTML = '';
+        PALETTES.forEach((p, idx) => {
+          const btn = document.createElement('button');
+          btn.className = 'pal-btn' + (idx === state.paletteIdx ? ' active' : '');
+          btn.innerHTML = `
+            <span class="pal-name">${p.name}</span>
+            <span class="pal-swatches">
+              <span class="pal-sw" style="background:${p.paper}"></span>
+              <span class="pal-sw" style="background:${p.drum1}"></span>
+              <span class="pal-sw" style="background:${p.drum2}"></span>
+              <span class="pal-sw" style="background:${p.drum3}"></span>
+            </span>
+          `;
+          btn.addEventListener('click', () => {
+            state.paletteIdx = idx;
+            updatePaletteRgb();
+            renderPalettes();
+            syncRegistrationChips();
+            renderRisograph(state.time);
+          });
+          elPalGrid.appendChild(btn);
+        });
+      }
+
+      function renderLyrics() {
+        const track = STAGE_TRACKS[state.trackIdx];
+        elLyricsStack.innerHTML = '';
+
+        track.lyrics.forEach((line, idx) => {
+          const el = document.createElement('div');
+          const diff = idx - state.activeLineIdx;
+          let cls = 'lyric-line ';
+          if (diff === 0) {
+            cls += 'active';
+          } else if (diff < 0) {
+            cls += diff < -1 ? 'past far' : 'past';
+          } else {
+            cls += diff > 1 ? 'upcoming far' : 'upcoming';
+          }
+          el.className = cls;
+
+          const idxTag = `<span class="line-idx">0${idx + 1}</span>`;
+
+          if (diff === 0) {
+            elCueTime.textContent = line.t;
+            elCueSec.textContent = line.sec;
+            const words = line.text.split(' ');
+            const activeW = line.activeWord != null ? line.activeWord : Math.floor(words.length / 2);
+            const wipePct = line.wipe != null ? line.wipe : 76;
+            const spans = words
+              .map((w, wi) => {
+                if (wi < activeW) {
+                  return `<span class="lyric-word sung">${w}</span>`;
+                }
+                if (wi === activeW) {
+                  return `<span class="lyric-word swiping" data-swiping="1" style="--wipe:${wipePct}%"><span class="word-base">${w}</span><span class="word-fill">${w}</span></span>`;
+                }
+                return `<span class="lyric-word">${w}</span>`;
+              })
+              .join(' ');
+            el.innerHTML = idxTag + spans;
+          } else {
+            el.innerHTML = idxTag + line.text;
+          }
+
+          el.addEventListener('click', () => {
+            state.activeLineIdx = idx;
+            renderLyrics();
+          });
+          elLyricsStack.appendChild(el);
+        });
+      }
+
+      function renderQueue() {
+        elQList.innerHTML = '';
+        STAGE_TRACKS.forEach((tr, idx) => {
+          const row = document.createElement('div');
+          row.className = 'q-row' + (idx === state.trackIdx ? ' active' : '');
+          const cover = window.SYNAPSE_ART.coverDataUrl(tr.id, 128);
+          row.innerHTML = `
+            <img class="q-thumb" src="${cover}" alt="${tr.album}" />
+            <div style="min-width:0">
+              <div class="q-title">${tr.title}</div>
+              <div class="q-sub">${tr.artist} · ${tr.album}</div>
+            </div>
+            <div class="q-dur">${fmtTime(tr.durSec)}</div>
+          `;
+          row.addEventListener('click', () => {
+            selectTrack(idx);
+          });
+          elQList.appendChild(row);
+        });
+      }
+
+      function selectTrack(idx) {
+        state.trackIdx = ((idx % STAGE_TRACKS.length) + STAGE_TRACKS.length) % STAGE_TRACKS.length;
+        const tr = STAGE_TRACKS[state.trackIdx];
+        state.elapsed = tr.startSec;
+        state.activeLineIdx = 2;
+
+        const coverSmall = window.SYNAPSE_ART.coverDataUrl(tr.id, 200);
+        const coverLarge = window.SYNAPSE_ART.coverDataUrl(tr.id, 360);
+
+        elTrCover.src = coverSmall;
+        elTrObi.textContent = tr.obiCode;
+        elTrTitle.textContent = tr.title;
+        elTrFmt.textContent = tr.fmt;
+        elTrSub.textContent = `${tr.artist} · ${tr.album}`;
+        elTimeNow.textContent = fmtTime(state.elapsed);
+        elTimeTotal.textContent = fmtTime(tr.durSec);
+        elProgressFill.style.width = ((state.elapsed / tr.durSec) * 100).toFixed(2) + '%';
+
+        elLpArt.src = coverLarge;
+        elLpObiJp.textContent = tr.obiJp;
+        elLpObiCat.textContent = tr.catNo;
+        elLpTitle.textContent = tr.album;
+        elLpArtist.textContent = `${tr.artist} · ${tr.year}`;
+        elLpBadge.textContent = tr.sideBadge;
+        elLpCatNum.textContent = tr.trackNum;
+
+        renderLyrics();
+        renderQueue();
+      }
+
+      function setInkLab(open) {
+        state.inkLabOpen = !!open;
+        document.body.classList.toggle('inklab-open', state.inkLabOpen);
+        elBtnInks.classList.toggle('active-cobalt', state.inkLabOpen);
+      }
+
+      function setQueue(open) {
+        state.queueOpen = !!open;
+        document.body.classList.toggle('queue-open', state.queueOpen);
+        elBtnQueue.classList.toggle('open', state.queueOpen);
+      }
+
+      /* ==================== EXPOSED MODE SWITCHER ==================== */
+      window.showMode = function (mode) {
+        const m = mode === 'instrumental' ? 'instrumental' : 'lyrics';
+        state.mode = m;
+        document.body.classList.remove('mode-lyrics', 'mode-instrumental', 'hud-hidden');
+        state.hudHidden = false;
+        document.body.classList.add('mode-' + m);
+
+        if (m === 'lyrics') {
+          elBtnLyrics.classList.add('active-pink');
+          setInkLab(false);
+        } else {
+          elBtnLyrics.classList.remove('active-pink');
+          setInkLab(true);
+        }
+        setQueue(false);
+        renderRisograph(state.time);
+      };
+
+      /* ==================== WIRE CONTROLS ==================== */
+      document.querySelectorAll('#visual-tabs .mode-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#visual-tabs .mode-tab').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          state.visual = btn.dataset.vis;
+          syncRegistrationChips();
+          renderRisograph(state.time);
+        });
+      });
+
+      elBtnLyrics.addEventListener('click', () => {
+        window.showMode(state.mode === 'lyrics' ? 'instrumental' : 'lyrics');
+      });
+
+      elBtnInks.addEventListener('click', () => {
+        setInkLab(!state.inkLabOpen);
+        if (state.inkLabOpen) setQueue(false);
+      });
+
+      document.getElementById('ink-lab-close').addEventListener('click', () => {
+        setInkLab(false);
+      });
+
+      elBtnHide.addEventListener('click', () => {
+        state.hudHidden = true;
+        document.body.classList.add('hud-hidden');
+      });
+
+      document.getElementById('restore-hud-btn').addEventListener('click', () => {
+        state.hudHidden = false;
+        document.body.classList.remove('hud-hidden');
+      });
+
+      document.getElementById('btn-back').addEventListener('click', () => {
+        if (window.history.length > 1) {
+          window.history.back();
+        } else {
+          window.showMode('lyrics');
+        }
+      });
+
+      // LP Sleeve click cycles between Velocity : Design : Comfort & Modal Soul
+      document.getElementById('lp-sleeve-pin').addEventListener('click', () => {
+        selectTrack(state.trackIdx === 0 ? 1 : 0);
+      });
+      document.getElementById('tr-cover-wrap').addEventListener('click', () => {
+        selectTrack(state.trackIdx + 1);
+      });
+
+      // Transport controls
+      elBtnPlay.addEventListener('click', () => {
+        state.playing = !state.playing;
+        elBtnPlay.textContent = state.playing ? '❚❚' : '▶';
+        document.body.classList.toggle('paused', !state.playing);
+      });
+
+      document.getElementById('btn-prev').addEventListener('click', () => selectTrack(state.trackIdx - 1));
+      document.getElementById('btn-next').addEventListener('click', () => selectTrack(state.trackIdx + 1));
+
+      elBtnShf.addEventListener('click', () => {
+        state.shuffle = !state.shuffle;
+        elBtnShf.classList.toggle('active', state.shuffle);
+      });
+      elBtnRpt.addEventListener('click', () => {
+        state.repeat = !state.repeat;
+        elBtnRpt.classList.toggle('active', state.repeat);
+      });
+
+      elBtnQueue.addEventListener('click', () => {
+        const next = !state.queueOpen;
+        setQueue(next);
+        if (next) setInkLab(false);
+      });
+
+      // Interactive progress seek
+      document.getElementById('progress-rail').addEventListener('click', (e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const tr = STAGE_TRACKS[state.trackIdx];
+        state.elapsed = Math.floor(ratio * tr.durSec);
+        elProgressFill.style.width = (ratio * 100).toFixed(2) + '%';
+        elTimeNow.textContent = fmtTime(state.elapsed);
+      });
+
+      // Interactive volume bar
+      document.getElementById('vol-rail').addEventListener('click', (e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        state.volume = Math.round(ratio * 100);
+        document.getElementById('vol-fill').style.width = state.volume + '%';
+        document.getElementById('vol-pct').textContent = String(state.volume).padStart(2, '0');
+      });
+
+      // Ink Lab sliders
+      const ctrlGrain = document.getElementById('ctrl-grain');
+      const ctrlMotion = document.getElementById('ctrl-motion');
+      const ctrlReact = document.getElementById('ctrl-react');
+
+      ctrlGrain.addEventListener('input', () => {
+        state.grain = Number(ctrlGrain.value);
+        document.getElementById('val-grain').textContent = state.grain + '%';
+        renderRisograph(state.time);
+      });
+      ctrlMotion.addEventListener('input', () => {
+        state.motion = Number(ctrlMotion.value);
+        document.getElementById('val-motion').textContent = state.motion + '%';
+      });
+      ctrlReact.addEventListener('input', () => {
+        state.reactivity = Number(ctrlReact.value);
+        document.getElementById('val-react').textContent = state.reactivity + '%';
+        renderRisograph(state.time);
+      });
+
+      /* ==================== ANIMATION LOOP ==================== */
+      let lastTs = performance.now();
+      let accSec = 0;
+
+      function tick(now) {
+        const dt = Math.min(0.05, (now - lastTs) / 1000);
+        lastTs = now;
+
+        if (state.playing) {
+          const speed = 0.08 + (state.motion / 100) * 1.15;
+          state.time += dt * speed;
+          accSec += dt;
+
+          // Subtle kinetic word wipe progression on active lyric word
+          const swipeEl = elLyricsStack.querySelector('[data-swiping="1"]');
+          if (swipeEl) {
+            const pct = 52 + 44 * (0.5 + 0.5 * Math.sin(state.time * 1.25));
+            swipeEl.style.setProperty('--wipe', pct.toFixed(1) + '%');
+          }
+
+          if (accSec >= 1.0) {
+            accSec -= 1.0;
+            const tr = STAGE_TRACKS[state.trackIdx];
+            state.elapsed = (state.elapsed + 1) % tr.durSec;
+            elTimeNow.textContent = fmtTime(state.elapsed);
+            elProgressFill.style.width = ((state.elapsed / tr.durSec) * 100).toFixed(2) + '%';
+          }
+        }
+
+        renderRisograph(state.time);
+        requestAnimationFrame(tick);
+      }
+
+      /* ==================== BOOTSTRAP ==================== */
+      renderPalettes();
+      selectTrack(0);
+      syncRegistrationChips();
+      window.showMode('lyrics');
+      renderRisograph(state.time);
+
+      window.__READY__ = true;
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,2419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1440, initial-scale=1.0" />
+  <title>SYNAPSE — Stage Deck (Direction C)</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./shared-fonts.css" />
+  <style>
+    :root {
+      --chassis-dark: #191b1f;
+      --chassis-dark-2: #131519;
+      --chassis-recess: #0c0e11;
+      --chassis-light: #e6e3da;
+      --chassis-light-2: #dad6cb;
+      --chassis-light-edge: #f3f1ea;
+      --ink-dark: #16181c;
+      --ink-dark-muted: #5a5e66;
+      --ink-light: #f2f0e8;
+      --ink-light-muted: #8b919c;
+      --orange: #ff4f17;
+      --orange-hi: #ff6e3d;
+      --orange-lo: #c93709;
+      --teal: #00d4b4;
+      --teal-dim: #144852;
+      --ochre: #d97c2b;
+      --font-sans: 'Space Grotesk', system-ui, sans-serif;
+      --font-display: 'Bricolage Grotesque', 'Space Grotesk', sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --font-pixel: 'Pixelify Sans', monospace;
+      --font-micro: 'Silkscreen', monospace;
+    }
+
+    body {
+      position: relative;
+      width: 1440px;
+      height: 900px;
+      overflow: hidden;
+      background: #0e1013;
+      color: var(--ink-light);
+      font-family: var(--font-sans);
+      user-select: none;
+    }
+
+    /* ==================== FULL-BLEED BAYER FLUID CANVAS ==================== */
+    #stage-canvas {
+      position: fixed;
+      inset: 0;
+      width: 1440px;
+      height: 900px;
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      z-index: 0;
+    }
+
+    /* Delicate optical edge framing so floating matte hardware has tactile depth */
+    .stage-vignette {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 68% 58% at 50% 44%, rgba(10, 12, 15, 0.16) 0%, rgba(10, 12, 15, 0.04) 55%, rgba(8, 10, 13, 0.42) 100%),
+        linear-gradient(180deg, rgba(10, 12, 15, 0.34) 0%, transparent 14%, transparent 80%, rgba(8, 10, 13, 0.52) 100%);
+      transition: opacity 260ms ease;
+    }
+
+    body.mode-lyrics .stage-vignette {
+      background:
+        radial-gradient(ellipse 68% 52% at 50% 45%, rgba(10, 12, 15, 0.74) 0%, rgba(10, 12, 15, 0.44) 48%, rgba(8, 10, 13, 0.48) 100%),
+        linear-gradient(180deg, rgba(10, 12, 15, 0.36) 0%, transparent 15%, transparent 80%, rgba(8, 10, 13, 0.58) 100%);
+    }
+
+    /* ==================== SHARED HARDWARE DETAILS ==================== */
+    .screw {
+      position: absolute;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      pointer-events: none;
+      z-index: 6;
+    }
+    .screw.dark {
+      background: radial-gradient(circle at 35% 35%, #3d424b 0%, #1d2025 70%, #0e1013 100%);
+      box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+    .screw.dark::after {
+      content: '';
+      position: absolute;
+      top: 3px;
+      left: 1px;
+      width: 5px;
+      height: 1px;
+      background: rgba(0, 0, 0, 0.85);
+      transform: rotate(28deg);
+    }
+    .screw.light {
+      background: radial-gradient(circle at 35% 35%, #bbb6a9 0%, #908b7f 68%, #6d695f 100%);
+      box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.88);
+    }
+    .screw.light::after {
+      content: '';
+      position: absolute;
+      top: 3px;
+      left: 1px;
+      width: 5px;
+      height: 1px;
+      background: rgba(34, 32, 28, 0.68);
+      transform: rotate(-30deg);
+    }
+    .screw.tl { top: 7px; left: 7px; }
+    .screw.tr { top: 7px; right: 7px; }
+    .screw.bl { bottom: 7px; left: 7px; }
+    .screw.br { bottom: 7px; right: 7px; }
+
+    .led {
+      display: inline-block;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      transition: background 140ms ease, box-shadow 140ms ease;
+    }
+    .led.orange {
+      background: var(--orange);
+      box-shadow: 0 0 7px rgba(255, 79, 23, 0.95), inset 0 1px 1px rgba(255, 255, 255, 0.7);
+    }
+    .led.teal {
+      background: var(--teal);
+      box-shadow: 0 0 7px rgba(0, 212, 180, 0.9), inset 0 1px 1px rgba(255, 255, 255, 0.65);
+    }
+    .led.ochre {
+      background: var(--ochre);
+      box-shadow: 0 0 6px rgba(217, 124, 43, 0.85);
+    }
+    .led.off {
+      background: #2c3038;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+    }
+    .led.off-light {
+      background: #9d998e;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+    }
+
+    /* ==================== TOP FLOATING ANODIZED HARDWARE STRIP ==================== */
+    .top-hardware-bar {
+      position: fixed;
+      top: 18px;
+      left: 40px;
+      width: 1360px;
+      height: 46px;
+      z-index: 20;
+      border-radius: 9px;
+      background: linear-gradient(180deg, #252830 0%, #1a1d22 36%, #14161a 100%);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.15),
+        inset 0 -2px 0 rgba(0, 0, 0, 0.75),
+        0 14px 32px rgba(0, 0, 0, 0.56),
+        0 2px 6px rgba(0, 0, 0, 0.45);
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+    }
+
+    body.chrome-hidden .top-hardware-bar {
+      transform: translateY(-80px);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .top-left-group,
+    .top-right-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .top-divider {
+      width: 1px;
+      height: 20px;
+      background: rgba(255, 255, 255, 0.08);
+      box-shadow: 1px 0 0 rgba(0, 0, 0, 0.7);
+    }
+
+    .hw-btn-exit {
+      height: 28px;
+      padding: 0 12px 0 10px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: linear-gradient(180deg, #30343d 0%, #21242b 100%);
+      color: #e6e3da;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      letter-spacing: 0.1em;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.16),
+        0 2px 0 #090b0e,
+        0 3px 6px rgba(0, 0, 0, 0.45);
+      transition: transform 65ms ease, filter 110ms ease;
+    }
+    .hw-btn-exit:hover { filter: brightness(1.12); }
+    .hw-btn-exit:active { transform: translateY(1.5px); box-shadow: inset 0 1px 2px rgba(0,0,0,0.7), 0 0.5px 0 #090b0e; }
+
+    /* Recessed selector bank for MORPHO / TOPO / FLUID / LATTICE / STRATA */
+    .mode-bank {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 6px;
+      background: #0d0f13;
+      border: 1px solid rgba(255, 255, 255, 0.055);
+      box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.07);
+    }
+
+    .shader-key {
+      height: 24px;
+      padding: 0 11px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #9ca3b0;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: 0.11em;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+    .shader-key:hover {
+      color: #dcd9d0;
+      background: rgba(255, 255, 255, 0.045);
+    }
+    .shader-key.active {
+      background: linear-gradient(180deg, #323640 0%, #23262e 100%);
+      border-color: rgba(255, 255, 255, 0.12);
+      color: #f4f2ea;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.18),
+        0 1.5px 0 #080a0d,
+        0 2px 5px rgba(0, 0, 0, 0.5);
+    }
+
+    /* Engraved center micro-badge */
+    .top-center-stamp {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.16em;
+      color: #666c78;
+      text-transform: uppercase;
+    }
+    .top-center-stamp strong {
+      color: #b7bcc6;
+      font-weight: 500;
+    }
+    .stamp-dot {
+      width: 3px;
+      height: 3px;
+      border-radius: 50%;
+      background: #424752;
+    }
+
+    /* Right control keys: LYRICS, PATCH, HIDE */
+    .stage-ctrl-key {
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: linear-gradient(180deg, #2d3139 0%, #1e2127 100%);
+      color: #a9afb9;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: 0.11em;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.14),
+        0 2px 0 #090b0e,
+        0 3px 6px rgba(0, 0, 0, 0.45);
+      transition: transform 65ms ease, color 110ms ease, border-color 110ms ease, background 110ms ease;
+    }
+    .stage-ctrl-key:hover {
+      color: #f3f1ea;
+      filter: brightness(1.08);
+    }
+    .stage-ctrl-key:active {
+      transform: translateY(1.5px);
+      box-shadow: inset 0 1px 2px rgba(0,0,0,0.7), 0 0.5px 0 #090b0e;
+    }
+    .stage-ctrl-key.active-orange {
+      background: linear-gradient(180deg, #332722 0%, #231a17 100%);
+      border-color: rgba(255, 79, 23, 0.55);
+      color: #f7f4ec;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 110, 61, 0.25),
+        0 2px 0 #090b0e,
+        0 0 14px rgba(255, 79, 23, 0.22);
+    }
+    .stage-ctrl-key.active-teal {
+      background: linear-gradient(180deg, #1d3130 0%, #142222 100%);
+      border-color: rgba(0, 212, 180, 0.55);
+      color: #f4f7f6;
+      box-shadow:
+        inset 0 1px 0 rgba(0, 212, 180, 0.28),
+        0 2px 0 #090b0e,
+        0 0 14px rgba(0, 212, 180, 0.22);
+    }
+
+    /* Minimal reveal pill when HIDE is toggled */
+    .reveal-chrome-btn {
+      position: fixed;
+      top: 18px;
+      right: 40px;
+      z-index: 25;
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: linear-gradient(180deg, #24272f 0%, #16181d 100%);
+      color: #e6e3da;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.12em;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-10px);
+      transition: opacity 200ms ease, transform 200ms ease;
+    }
+    body.chrome-hidden .reveal-chrome-btn {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+
+    /* ==================== CENTER KINETIC LYRICS STAGE (MODE: LYRICS) ==================== */
+    .lyrics-stage {
+      position: fixed;
+      top: 86px;
+      left: 0;
+      right: 0;
+      bottom: 144px;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 0 110px;
+      text-align: center;
+      pointer-events: none;
+      transition: opacity 240ms ease, transform 240ms ease;
+    }
+
+    body.mode-instrumental .lyrics-stage {
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      visibility: hidden;
+    }
+
+    .lyrics-track-header {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 34px;
+      pointer-events: auto;
+    }
+
+    .lyrics-kicker {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: rgba(246, 244, 236, 0.88);
+      text-shadow: 0 2px 16px rgba(6, 8, 11, 0.98), 0 1px 4px rgba(6, 8, 11, 0.95);
+    }
+    .lyrics-kicker strong {
+      color: #f6f4ec;
+      font-weight: 600;
+    }
+
+    .lang-switch {
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 4px;
+      border: 1px solid rgba(244, 242, 234, 0.22);
+      background: rgba(16, 18, 22, 0.78);
+      color: #e9e6dc;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.12em;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+      transition: border-color 120ms ease, color 120ms ease;
+    }
+    .lang-switch:hover {
+      border-color: rgba(255, 79, 23, 0.65);
+      color: #ffffff;
+    }
+
+    .lyrics-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      max-width: 1120px;
+    }
+
+    .lyric-line {
+      font-family: var(--font-display);
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+      transition: opacity 260ms ease, transform 260ms ease;
+    }
+
+    .lyric-line.past {
+      font-size: 30px;
+      font-weight: 500;
+      color: rgba(244, 242, 234, 0.54);
+      text-shadow: 0 3px 22px rgba(6, 8, 11, 0.96), 0 1px 4px rgba(6, 8, 11, 0.92);
+    }
+
+    .lyric-line.active-block {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+      margin: 6px 0 8px 0;
+    }
+
+    .lyric-active-en {
+      font-family: var(--font-display);
+      font-size: 54px;
+      font-weight: 700;
+      line-height: 1.24;
+      letter-spacing: -0.028em;
+      color: #f6f4ec;
+      text-shadow:
+        0 4px 28px rgba(6, 8, 11, 0.95),
+        0 2px 6px rgba(6, 8, 11, 0.98);
+    }
+
+    .lyric-word {
+      display: inline-block;
+      margin: 0 0.11em;
+      position: relative;
+      transition: color 140ms ease, opacity 140ms ease;
+    }
+    .lyric-word.spoken {
+      color: #f6f4ec;
+    }
+    .lyric-word.current {
+      color: #ffffff;
+      text-shadow:
+        0 0 28px rgba(255, 248, 236, 0.28),
+        0 4px 24px rgba(6, 8, 11, 0.96);
+    }
+    /* Precision safety-orange underline + glowing dot cursor */
+    .lyric-word.current::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -7px;
+      height: 3px;
+      border-radius: 2px;
+      background: linear-gradient(90deg, rgba(255, 79, 23, 0.35) 0%, var(--orange) 72%, #ff8559 100%);
+      box-shadow: 0 0 12px rgba(255, 79, 23, 0.85);
+    }
+    .lyric-word.current::before {
+      content: '';
+      position: absolute;
+      right: -11px;
+      bottom: -9px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--orange);
+      box-shadow: 0 0 10px var(--orange), 0 0 3px #ffffff;
+    }
+    .lyric-word.pending {
+      color: rgba(244, 242, 234, 0.64);
+    }
+
+    .lyric-active-jp {
+      font-family: 'Space Grotesk', 'Yu Gothic UI', 'Meiryo', sans-serif;
+      font-size: 17px;
+      font-weight: 500;
+      letter-spacing: 0.14em;
+      color: rgba(244, 242, 234, 0.82);
+      text-shadow: 0 2px 16px rgba(6, 8, 11, 0.95);
+      padding: 4px 14px;
+      border-left: 2px solid var(--orange);
+      background: rgba(14, 16, 19, 0.46);
+      border-radius: 0 4px 4px 0;
+      transition: opacity 180ms ease;
+    }
+    body.hide-jp .lyric-active-jp {
+      display: none;
+    }
+
+    .lyric-line.next-1 {
+      font-size: 32px;
+      font-weight: 500;
+      color: rgba(244, 242, 234, 0.62);
+      text-shadow: 0 3px 22px rgba(6, 8, 11, 0.96), 0 1px 4px rgba(6, 8, 11, 0.92);
+    }
+
+    .lyric-line.next-2 {
+      font-size: 26px;
+      font-weight: 400;
+      color: rgba(244, 242, 234, 0.42);
+      text-shadow: 0 3px 20px rgba(6, 8, 11, 0.95), 0 1px 4px rgba(6, 8, 11, 0.9);
+    }
+
+    /* ==================== ANODIZED IVORY TE "PATCH / SYNTH" MODULE (MODE: INSTRUMENTAL) ==================== */
+    .patch-module {
+      position: fixed;
+      top: 96px;
+      right: 40px;
+      width: 318px;
+      z-index: 18;
+      border-radius: 11px;
+      background: linear-gradient(180deg, #eeece4 0%, #e5e2d8 52%, #dad6ca 100%);
+      color: var(--ink-dark);
+      border: 1px solid rgba(255, 255, 255, 0.65);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.94),
+        inset 0 -2px 0 rgba(112, 106, 94, 0.38),
+        0 24px 52px rgba(0, 0, 0, 0.62),
+        0 4px 12px rgba(0, 0, 0, 0.42);
+      padding: 18px 18px 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      opacity: 0;
+      transform: translateX(26px);
+      pointer-events: none;
+      visibility: hidden;
+      transition: opacity 240ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1), visibility 240ms ease;
+    }
+
+    body.mode-instrumental .patch-module {
+      opacity: 1;
+      transform: translateX(0);
+      pointer-events: auto;
+      visibility: visible;
+    }
+
+    body.chrome-hidden .patch-module {
+      opacity: 0 !important;
+      transform: translateX(26px) !important;
+      pointer-events: none !important;
+    }
+
+    .patch-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(22, 24, 28, 0.14);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.68);
+    }
+
+    .patch-title-block {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .patch-model-tag {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 500;
+      letter-spacing: 0.14em;
+      color: #f5f3ec;
+      background: #1b1e23;
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+
+    .patch-name {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: #16181c;
+    }
+
+    .patch-preset-code {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: 0.1em;
+      color: #545861;
+    }
+
+    /* Recessed Tiny OLED Audio Waveform Monitor inside Ivory Module */
+    .patch-oled-well {
+      border-radius: 7px;
+      padding: 4px;
+      background: linear-gradient(180deg, #b8b3a6 0%, #cfc9bc 100%);
+      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.25), 0 1px 0 rgba(255, 255, 255, 0.85);
+    }
+
+    .patch-oled-screen {
+      position: relative;
+      height: 86px;
+      border-radius: 5px;
+      background: linear-gradient(180deg, #07090c 0%, #0b0f13 100%);
+      border: 1px solid #040507;
+      box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 6px 8px;
+    }
+
+    .patch-oled-screen::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.032) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+      background-size: 3px 3px;
+      z-index: 3;
+    }
+
+    .patch-oled-meta {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-micro);
+      font-size: 8px;
+      letter-spacing: 0.08em;
+      color: #7d8999;
+    }
+    .patch-oled-meta .live {
+      color: var(--teal);
+      text-shadow: 0 0 6px rgba(0, 212, 180, 0.5);
+    }
+    .patch-oled-meta .peak {
+      color: #ff7744;
+    }
+
+    #patch-scope {
+      position: relative;
+      z-index: 2;
+      width: 256px;
+      height: 50px;
+      display: block;
+    }
+
+    /* 2x2 Drawn Tactile Rotary Knob Matrix */
+    .patch-knobs-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px 10px;
+      padding: 4px 0;
+    }
+
+    .patch-knob-cell {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      padding: 9px 6px 8px 6px;
+      border-radius: 7px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(190, 184, 172, 0.22) 100%);
+      border: 1px solid rgba(22, 24, 28, 0.1);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+    }
+
+    .pknob-wrap {
+      position: relative;
+      width: 72px;
+      height: 72px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: ns-resize;
+    }
+
+    .pknob-scale {
+      position: absolute;
+      inset: 0;
+      width: 72px;
+      height: 72px;
+      pointer-events: none;
+    }
+
+    .pknob-cap {
+      position: relative;
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background:
+        conic-gradient(
+          from 0deg,
+          #f6f4ed 0deg,
+          #d1cdc2 60deg,
+          #faf8f2 135deg,
+          #b8b3a6 215deg,
+          #f0ede5 290deg,
+          #d6d2c7 360deg
+        );
+      box-shadow:
+        0 6px 12px rgba(20, 22, 26, 0.34),
+        0 2px 3px rgba(20, 22, 26, 0.28),
+        0 0 0 2px rgba(22, 24, 28, 0.14),
+        inset 0 1px 1px rgba(255, 255, 255, 0.95);
+      transition: transform 60ms ease;
+    }
+
+    .pknob-inner {
+      position: absolute;
+      inset: 5px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 28%, #f8f6f0 0%, #dedad0 72%, #c9c4b8 100%);
+      box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.95), 0 1px 2px rgba(0, 0, 0, 0.18);
+    }
+
+    .pknob-ring {
+      position: absolute;
+      inset: 2px;
+      border-radius: 50%;
+      border: 2px solid var(--knob-accent, var(--orange));
+      opacity: 0.9;
+    }
+
+    .pknob-notch {
+      position: absolute;
+      top: 4px;
+      left: 50%;
+      width: 3.5px;
+      height: 12px;
+      margin-left: -1.75px;
+      border-radius: 2px;
+      background: var(--knob-accent, var(--orange));
+      box-shadow: 0 0 3px rgba(0, 0, 0, 0.22);
+    }
+
+    .pknob-footer {
+      width: 100%;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      padding: 0 6px;
+    }
+
+    .pknob-label {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      color: #262930;
+    }
+
+    .pknob-val {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      color: #5b5f69;
+    }
+
+    /* Palette Selector Switch Bank */
+    .palette-section {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(22, 24, 28, 0.13);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    }
+
+    .palette-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.15em;
+      color: #565a63;
+    }
+
+    .palette-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
+    .pal-switch {
+      height: 34px;
+      padding: 0 9px;
+      border-radius: 5px;
+      border: 1px solid rgba(22, 24, 28, 0.18);
+      background: linear-gradient(180deg, #f3f1ea 0%, #dedad0 100%);
+      color: #202329;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.92),
+        0 2px 0 rgba(88, 84, 75, 0.45),
+        0 3px 5px rgba(0, 0, 0, 0.12);
+      transition: transform 60ms ease, background 100ms ease, border-color 100ms ease;
+    }
+    .pal-switch:hover { filter: brightness(1.03); }
+    .pal-switch:active { transform: translateY(1px); }
+    .pal-switch.active {
+      background: linear-gradient(180deg, #242830 0%, #17191e 100%);
+      border-color: #101216;
+      color: #f3f1ea;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.14),
+        0 1.5px 0 rgba(0, 0, 0, 0.65);
+    }
+
+    .pal-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .pal-dots {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .pal-dots i {
+      display: block;
+      width: 6px;
+      height: 6px;
+      border-radius: 1.5px;
+      border: 0.5px solid rgba(0, 0, 0, 0.25);
+    }
+
+    .patch-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 8px;
+      border-top: 1px solid rgba(22, 24, 28, 0.11);
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      letter-spacing: 0.13em;
+      color: #6b6f78;
+    }
+
+    .patch-reset-btn {
+      height: 20px;
+      padding: 0 8px;
+      border-radius: 3.5px;
+      border: 1px solid rgba(22, 24, 28, 0.22);
+      background: linear-gradient(180deg, #efede5 0%, #d8d4c8 100%);
+      color: #2b2e36;
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      cursor: pointer;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 0 rgba(80, 76, 68, 0.35);
+    }
+    .patch-reset-btn:hover { color: var(--orange); border-color: rgba(255, 79, 23, 0.5); }
+
+    /* ==================== FLOATING QUEUE DRAWER (ON QUEUE KEY CLICK) ==================== */
+    .queue-popover {
+      position: fixed;
+      right: 40px;
+      bottom: 136px;
+      width: 318px;
+      z-index: 22;
+      border-radius: 10px;
+      background: linear-gradient(180deg, #22252c 0%, #17191e 100%);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.15),
+        0 20px 44px rgba(0, 0, 0, 0.68);
+      padding: 14px 14px 12px 14px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .queue-popover.open { display: flex; }
+    .queue-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.14em;
+      color: #8f95a1;
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .queue-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-radius: 5px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #c5cad4;
+      background: rgba(255, 255, 255, 0.025);
+    }
+    .queue-row.playing {
+      background: rgba(255, 79, 23, 0.14);
+      border: 1px solid rgba(255, 79, 23, 0.35);
+      color: #f6f4ec;
+    }
+    .queue-row .q-dur { color: #7e8592; font-size: 9.5px; }
+
+    /* ==================== BOTTOM TEENAGE ENGINEERING FLOATING HARDWARE DECK ==================== */
+    .deck-chassis {
+      position: fixed;
+      left: 40px;
+      bottom: 20px;
+      width: 1360px;
+      height: 104px;
+      z-index: 20;
+      border-radius: 10px;
+      background: linear-gradient(180deg, #262931 0%, #1b1e24 22%, #14161a 100%);
+      border: 1px solid rgba(255, 255, 255, 0.125);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.18),
+        inset 0 -2px 0 rgba(0, 0, 0, 0.82),
+        0 20px 44px rgba(0, 0, 0, 0.72),
+        0 4px 10px rgba(0, 0, 0, 0.55);
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+    }
+
+    body.chrome-hidden .deck-chassis {
+      transform: translateY(140px);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Machined grip ribs on left & right end-caps */
+    .grip-ribs {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      width: 9px;
+      flex-shrink: 0;
+    }
+    .grip-ribs span {
+      height: 3px;
+      border-radius: 1px;
+      background: #0d0f12;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+
+    /* 60x60 Recessed Sleeve Window */
+    .deck-sleeve-well {
+      position: relative;
+      width: 68px;
+      height: 68px;
+      flex-shrink: 0;
+      padding: 4px;
+      border-radius: 6px;
+      background: #0c0e11;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      box-shadow:
+        inset 0 2px 6px rgba(0, 0, 0, 0.92),
+        0 1px 0 rgba(255, 255, 255, 0.11);
+    }
+    .deck-sleeve-well img {
+      width: 60px;
+      height: 60px;
+      border-radius: 3px;
+      display: block;
+      object-fit: cover;
+    }
+
+    /* Tactile Transport Keybed */
+    .transport-bed {
+      height: 74px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: #0f1115;
+      border: 1px solid rgba(255, 255, 255, 0.055);
+      box-shadow: inset 0 2px 7px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .tr-key {
+      position: relative;
+      width: 44px;
+      height: 54px;
+      border-radius: 6px;
+      border: none;
+      background: linear-gradient(180deg, #353943 0%, #24272f 100%);
+      color: #e4e0d6;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      cursor: pointer;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.18),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+        0 3px 0 #090a0d,
+        0 4px 8px rgba(0, 0, 0, 0.55);
+      transition: transform 65ms ease, box-shadow 65ms ease, filter 110ms ease;
+    }
+    .tr-key:hover { filter: brightness(1.1); }
+    .tr-key:active {
+      transform: translateY(2px);
+      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.72), 0 1px 0 #090a0d;
+    }
+
+    .tr-key-label {
+      font-family: var(--font-mono);
+      font-size: 8px;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      color: #8b919d;
+    }
+    .tr-key.toggled .tr-key-label {
+      color: var(--teal);
+    }
+
+    /* Signature TE Safety-Orange PAUSE Key */
+    .tr-key-play {
+      width: 58px;
+      height: 56px;
+      border-radius: 7px;
+      background: linear-gradient(180deg, #ff6936 0%, #ff4f17 56%, #d93b09 100%);
+      color: #ffffff;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.48),
+        inset 0 -2px 3px rgba(125, 25, 0, 0.48),
+        0 3px 0 #8d2303,
+        0 0 18px rgba(255, 79, 23, 0.48),
+        0 6px 14px rgba(255, 79, 23, 0.35);
+    }
+    .tr-key-play .tr-key-label {
+      color: rgba(255, 255, 255, 0.92);
+    }
+    .tr-key-play::after {
+      content: '';
+      position: absolute;
+      inset: 5px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.17);
+      pointer-events: none;
+    }
+
+    /* Recessed OLED Dot-Matrix Display */
+    .oled-bezel {
+      flex: 1;
+      height: 78px;
+      border-radius: 7px;
+      background: linear-gradient(180deg, #06080b 0%, #0b0e12 100%);
+      border: 1.5px solid #040507;
+      box-shadow:
+        inset 0 3px 10px rgba(0, 0, 0, 0.96),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+        0 1px 0 rgba(255, 255, 255, 0.11);
+      padding: 8px 14px 9px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .oled-bezel::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+      background-size: 3px 3px;
+      z-index: 3;
+    }
+
+    .oled-top {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .oled-track-info {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .oled-title {
+      font-family: var(--font-pixel);
+      font-size: 19px;
+      font-weight: 600;
+      line-height: 1;
+      color: #f4f6f0;
+      text-shadow: 0 0 10px rgba(244, 246, 240, 0.28);
+      white-space: nowrap;
+    }
+
+    .oled-artist {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--teal);
+      text-shadow: 0 0 8px rgba(0, 212, 180, 0.36);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tape-counter {
+      font-family: var(--font-pixel);
+      font-size: 17px;
+      letter-spacing: 0.08em;
+      color: #ff7945;
+      text-shadow: 0 0 9px rgba(255, 79, 23, 0.5);
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .tape-counter .slash {
+      color: #555f6e;
+      margin: 0 3px;
+    }
+    .tape-counter .total {
+      color: #a6b0bf;
+      text-shadow: none;
+    }
+
+    .oled-mid {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      height: 18px;
+    }
+
+    .mini-spec {
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      height: 16px;
+      width: 176px;
+    }
+    .spec-col {
+      flex: 1;
+      background: var(--teal);
+      border-radius: 0.5px;
+      position: relative;
+      min-height: 2px;
+      opacity: 0.9;
+      transition: height 90ms ease;
+    }
+    .spec-col::before {
+      content: '';
+      position: absolute;
+      top: -3px;
+      left: 0;
+      right: 0;
+      height: 1.5px;
+      background: var(--orange);
+    }
+
+    .oled-fmt-readout {
+      font-family: var(--font-micro);
+      font-size: 8.5px;
+      letter-spacing: 0.08em;
+      color: #778292;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .oled-fmt-readout .hi {
+      color: #cbd5e1;
+    }
+
+    .oled-scrub-track {
+      position: relative;
+      z-index: 2;
+      height: 10px;
+      border-radius: 2px;
+      background: #131820;
+      border: 1px solid rgba(255, 255, 255, 0.075);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+    }
+
+    .oled-scrub-fill {
+      height: 100%;
+      width: 43.19%;
+      background: linear-gradient(90deg, rgba(0, 212, 180, 0.85) 0%, var(--teal) 76%, var(--orange) 100%);
+      box-shadow: 0 0 10px rgba(255, 79, 23, 0.55);
+      position: relative;
+    }
+
+    .oled-scrub-ticks {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: repeating-linear-gradient(
+        90deg,
+        transparent 0px,
+        transparent 18px,
+        rgba(6, 8, 11, 0.68) 18px,
+        rgba(6, 8, 11, 0.68) 19px
+      );
+    }
+
+    /* Drawn Rotary Volume Knob Module */
+    .rotary-module {
+      width: 164px;
+      height: 76px;
+      flex-shrink: 0;
+      padding: 6px 12px;
+      border-radius: 7px;
+      background: #0f1115;
+      border: 1px solid rgba(255, 255, 255, 0.055);
+      box-shadow: inset 0 2px 7px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .knob-wrap {
+      position: relative;
+      width: 64px;
+      height: 64px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: ns-resize;
+    }
+
+    .knob-scale-svg {
+      position: absolute;
+      inset: 0;
+      width: 64px;
+      height: 64px;
+      pointer-events: none;
+    }
+
+    .knob-body {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background:
+        conic-gradient(
+          from 0deg,
+          #e8e5dc 0deg,
+          #b8b5ac 55deg,
+          #f2f0e8 125deg,
+          #9f9c94 210deg,
+          #e5e2d9 285deg,
+          #c2bfb6 360deg
+        );
+      box-shadow:
+        0 5px 10px rgba(0, 0, 0, 0.85),
+        0 0 0 2px #262930,
+        inset 0 1px 1px rgba(255, 255, 255, 0.88),
+        inset 0 -2px 3px rgba(0, 0, 0, 0.45);
+      transform: rotate(62deg);
+      transition: transform 70ms ease;
+    }
+
+    .knob-cap {
+      position: absolute;
+      inset: 5px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #f0ede5 0%, #d4d0c5 75%, #b9b5aa 100%);
+      box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.9), 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+
+    .knob-notch {
+      position: absolute;
+      top: 4px;
+      left: 50%;
+      width: 3px;
+      height: 11px;
+      margin-left: -1.5px;
+      border-radius: 1.5px;
+      background: var(--orange);
+      box-shadow: 0 0 4px rgba(255, 79, 23, 0.7);
+    }
+
+    .knob-readout {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .knob-label {
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      letter-spacing: 0.12em;
+      color: #848b98;
+      white-space: nowrap;
+    }
+    .knob-val {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 500;
+      line-height: 1.05;
+      font-variant-numeric: tabular-nums;
+      color: #eceae2;
+    }
+    .knob-db {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--teal);
+    }
+
+    /* Recessed QUEUE Hardware Key Bank */
+    .queue-key-bank {
+      height: 76px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: #0f1115;
+      border: 1px solid rgba(255, 255, 255, 0.055);
+      box-shadow: inset 0 2px 7px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .queue-key {
+      width: 82px;
+      height: 56px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: linear-gradient(180deg, #323640 0%, #21242b 100%);
+      color: #eceae2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.16),
+        0 3px 0 #090b0e,
+        0 4px 10px rgba(0, 0, 0, 0.5);
+      transition: transform 65ms ease, border-color 110ms ease, background 110ms ease;
+    }
+    .queue-key:hover { filter: brightness(1.08); }
+    .queue-key:active {
+      transform: translateY(2px);
+      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.75), 0 1px 0 #090b0e;
+    }
+    .queue-key.active {
+      border-color: rgba(0, 212, 180, 0.65);
+      background: linear-gradient(180deg, #1b3130 0%, #122121 100%);
+      box-shadow:
+        inset 0 1px 0 rgba(0, 212, 180, 0.3),
+        0 2px 0 #070d0d,
+        0 0 16px rgba(0, 212, 180, 0.25);
+    }
+
+    .queue-led-bar {
+      width: 24px;
+      height: 4px;
+      border-radius: 2px;
+      background: #2b3038;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8);
+      transition: background 120ms ease, box-shadow 120ms ease;
+    }
+    .queue-key.active .queue-led-bar {
+      background: var(--teal);
+      box-shadow: 0 0 9px var(--teal), 0 0 2px #fff;
+    }
+
+    .queue-key-title {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      letter-spacing: 0.14em;
+    }
+    .queue-key-sub {
+      font-family: var(--font-mono);
+      font-size: 8px;
+      letter-spacing: 0.1em;
+      color: #848b98;
+    }
+  </style>
+</head>
+<body class="mode-lyrics">
+  <!-- Full-bleed 1440x900 8x8 Bayer-Dithered Curl-Noise Flow Field -->
+  <canvas id="stage-canvas" width="360" height="225"></canvas>
+  <div class="stage-vignette" aria-hidden="true"></div>
+
+  <!-- Top Floating Matte Dark Anodized Hardware Strip -->
+  <header class="top-hardware-bar" id="top-bar">
+    <span class="screw dark tl"></span>
+    <span class="screw dark tr"></span>
+    <span class="screw dark bl"></span>
+    <span class="screw dark br"></span>
+
+    <div class="top-left-group">
+      <button class="hw-btn-exit" id="btn-exit" type="button">
+        <span>←</span>
+        <span>EXIT</span>
+      </button>
+
+      <div class="top-divider" aria-hidden="true"></div>
+
+      <div class="mode-bank" id="shader-bank" role="tablist" aria-label="Generative Field">
+        <button class="shader-key" data-shader="morpho" type="button">
+          <span class="led off"></span><span>MORPHO</span>
+        </button>
+        <button class="shader-key" data-shader="topo" type="button">
+          <span class="led off"></span><span>TOPO</span>
+        </button>
+        <button class="shader-key active" data-shader="fluid" type="button">
+          <span class="led orange"></span><span>FLUID</span>
+        </button>
+        <button class="shader-key" data-shader="lattice" type="button">
+          <span class="led off"></span><span>LATTICE</span>
+        </button>
+        <button class="shader-key" data-shader="strata" type="button">
+          <span class="led off"></span><span>STRATA</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="top-center-stamp" aria-hidden="true">
+      <span class="led teal" style="width:4px;height:4px;"></span>
+      <span><strong>SYN-04</strong></span>
+      <span class="stamp-dot"></span>
+      <span id="top-shader-readout">CURL FLUID · 8×8 BAYER</span>
+    </div>
+
+    <div class="top-right-group">
+      <button class="stage-ctrl-key active-orange" id="btn-lyrics" type="button">
+        <span class="led orange" id="led-lyrics"></span>
+        <span>LYRICS</span>
+      </button>
+      <button class="stage-ctrl-key" id="btn-patch" type="button">
+        <span class="led off" id="led-patch"></span>
+        <span>PATCH</span>
+      </button>
+      <button class="stage-ctrl-key" id="btn-hide" type="button">
+        <span class="led off"></span>
+        <span>HIDE</span>
+      </button>
+    </div>
+  </header>
+
+  <button class="reveal-chrome-btn" id="btn-reveal" type="button">
+    <span class="led orange"></span>
+    <span>SHOW DECK</span>
+  </button>
+
+  <!-- Centered Kinetic Lyrics (Mode: 'lyrics') -->
+  <main class="lyrics-stage" id="lyrics-stage" aria-label="Synchronized Lyrics">
+    <div class="lyrics-track-header">
+      <span class="lyrics-kicker"><strong>FEATHER</strong> · NUJABES FEAT. CISE STARR &amp; AKIN</span>
+      <button class="lang-switch" id="btn-lang" type="button" title="Toggle Japanese line">
+        <span class="led orange" id="led-lang" style="width:4px;height:4px;"></span>
+        <span id="lang-label">EN / JP</span>
+      </button>
+    </div>
+
+    <div class="lyrics-stack">
+      <div class="lyric-line past">
+        Light as a feather when I’m floating through
+      </div>
+
+      <div class="lyric-line active-block">
+        <div class="lyric-active-en" id="active-lyric-line">
+          <span class="lyric-word spoken">Reading</span>
+          <span class="lyric-word spoken">through</span>
+          <span class="lyric-word spoken">the</span>
+          <span class="lyric-word current">daily</span>
+          <span class="lyric-word pending">news,</span>
+          <span class="lyric-word pending">trying</span>
+          <span class="lyric-word pending">to</span>
+          <span class="lyric-word pending">find</span>
+          <span class="lyric-word pending">a</span>
+          <span class="lyric-word pending">piece</span>
+          <span class="lyric-word pending">of</span>
+          <span class="lyric-word pending">truth</span>
+        </div>
+        <div class="lyric-active-jp">
+          日々の言葉をめくりながら、ほんのひとかけらの真実を探している
+        </div>
+      </div>
+
+      <div class="lyric-line next-1">
+        Drifting away like a feather in air
+      </div>
+
+      <div class="lyric-line next-2">
+        Letting my words take me away from the hurt and despair
+      </div>
+    </div>
+  </main>
+
+  <!-- Floating Anodized Ivory Teenage Engineering PATCH / SYNTH Module (Mode: 'instrumental') -->
+  <aside class="patch-module" id="patch-module" aria-label="Patch Synthesizer Controller">
+    <span class="screw light tl"></span>
+    <span class="screw light tr"></span>
+    <span class="screw light bl"></span>
+    <span class="screw light br"></span>
+
+    <div class="patch-header">
+      <div class="patch-title-block">
+        <span class="patch-model-tag">SYN-04</span>
+        <span class="patch-name">PATCH / SYNTH</span>
+      </div>
+      <div class="patch-preset-code">
+        <span class="led orange"></span>
+        <span id="patch-code">FLD-03</span>
+      </div>
+    </div>
+
+    <!-- Live Tiny Recessed OLED Audio Waveform Monitor -->
+    <div class="patch-oled-well">
+      <div class="patch-oled-screen">
+        <div class="patch-oled-meta">
+          <span class="live">OSC · L/R</span>
+          <span id="scope-hz">94 BPM · 48K</span>
+          <span class="peak" id="scope-db">-4.2 DB</span>
+        </div>
+        <canvas id="patch-scope" width="256" height="50"></canvas>
+      </div>
+    </div>
+
+    <!-- 4 Drawn Tactile Rotary Knobs -->
+    <div class="patch-knobs-grid" id="patch-knobs-grid">
+      <div class="patch-knob-cell" data-param="dither" style="--knob-accent:#ff4f17;">
+        <div class="pknob-wrap" title="Drag or scroll to adjust DITHER">
+          <svg class="pknob-scale" viewBox="0 0 72 72"></svg>
+          <div class="pknob-cap">
+            <div class="pknob-inner">
+              <span class="pknob-ring"></span>
+              <span class="pknob-notch"></span>
+            </div>
+          </div>
+        </div>
+        <div class="pknob-footer">
+          <span class="pknob-label">DITHER</span>
+          <span class="pknob-val" id="val-dither">74%</span>
+        </div>
+      </div>
+
+      <div class="patch-knob-cell" data-param="flow" style="--knob-accent:#00b89c;">
+        <div class="pknob-wrap" title="Drag or scroll to adjust FLOW">
+          <svg class="pknob-scale" viewBox="0 0 72 72"></svg>
+          <div class="pknob-cap">
+            <div class="pknob-inner">
+              <span class="pknob-ring"></span>
+              <span class="pknob-notch"></span>
+            </div>
+          </div>
+        </div>
+        <div class="pknob-footer">
+          <span class="pknob-label">FLOW</span>
+          <span class="pknob-val" id="val-flow">66%</span>
+        </div>
+      </div>
+
+      <div class="patch-knob-cell" data-param="react" style="--knob-accent:#d97c2b;">
+        <div class="pknob-wrap" title="Drag or scroll to adjust REACT">
+          <svg class="pknob-scale" viewBox="0 0 72 72"></svg>
+          <div class="pknob-cap">
+            <div class="pknob-inner">
+              <span class="pknob-ring"></span>
+              <span class="pknob-notch"></span>
+            </div>
+          </div>
+        </div>
+        <div class="pknob-footer">
+          <span class="pknob-label">REACT</span>
+          <span class="pknob-val" id="val-react">82%</span>
+        </div>
+      </div>
+
+      <div class="patch-knob-cell" data-param="grain" style="--knob-accent:#2d323b;">
+        <div class="pknob-wrap" title="Drag or scroll to adjust GRAIN">
+          <svg class="pknob-scale" viewBox="0 0 72 72"></svg>
+          <div class="pknob-cap">
+            <div class="pknob-inner">
+              <span class="pknob-ring"></span>
+              <span class="pknob-notch"></span>
+            </div>
+          </div>
+        </div>
+        <div class="pknob-footer">
+          <span class="pknob-label">GRAIN</span>
+          <span class="pknob-val" id="val-grain">46%</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Palette Selector Switches -->
+    <div class="palette-section">
+      <div class="palette-head">
+        <span>PALETTE // LUT</span>
+        <span id="pal-active-label">01 · SYNAPSE</span>
+      </div>
+      <div class="palette-grid" id="palette-grid">
+        <button class="pal-switch active" data-palette="synapse" type="button">
+          <span class="pal-left">
+            <span class="led orange"></span>
+            <span>SYNAPSE</span>
+          </span>
+          <span class="pal-dots">
+            <i style="background:#144852"></i>
+            <i style="background:#00d4b4"></i>
+            <i style="background:#ff4f17"></i>
+          </span>
+        </button>
+
+        <button class="pal-switch" data-palette="oxide" type="button">
+          <span class="pal-left">
+            <span class="led off-light"></span>
+            <span>OXIDE</span>
+          </span>
+          <span class="pal-dots">
+            <i style="background:#3a1f1d"></i>
+            <i style="background:#d97c2b"></i>
+            <i style="background:#f2d7a0"></i>
+          </span>
+        </button>
+
+        <button class="pal-switch" data-palette="phosphor" type="button">
+          <span class="pal-left">
+            <span class="led off-light"></span>
+            <span>PHOSPHOR</span>
+          </span>
+          <span class="pal-dots">
+            <i style="background:#0f3a36"></i>
+            <i style="background:#00d4b4"></i>
+            <i style="background:#c8ff4a"></i>
+          </span>
+        </button>
+
+        <button class="pal-switch" data-palette="nocturne" type="button">
+          <span class="pal-left">
+            <span class="led off-light"></span>
+            <span>NOCTURNE</span>
+          </span>
+          <span class="pal-dots">
+            <i style="background:#1c2b4a"></i>
+            <i style="background:#4f8ef7"></i>
+            <i style="background:#ff5c39"></i>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div class="patch-footer">
+      <span>BAYER 8×8 · 4PX BLOCK</span>
+      <button class="patch-reset-btn" id="btn-patch-reset" type="button">RESET</button>
+    </div>
+  </aside>
+
+  <!-- Optional Queue Hardware Popover (toggled via QUEUE key) -->
+  <div class="queue-popover" id="queue-popover">
+    <div class="queue-head">
+      <span>UP NEXT // MODAL SOUL</span>
+      <span>14 TRACKS</span>
+    </div>
+    <div class="queue-row playing"><span>01 · Feather</span><span class="q-dur">08:34</span></div>
+    <div class="queue-row"><span>02 · Ordinary Joe</span><span class="q-dur">05:07</span></div>
+    <div class="queue-row"><span>03 · Reflection Eternal</span><span class="q-dur">04:17</span></div>
+    <div class="queue-row"><span>04 · Luv (sic.) Pt. 3</span><span class="q-dur">05:36</span></div>
+    <div class="queue-row"><span>05 · Music Is Mine</span><span class="q-dur">04:20</span></div>
+  </div>
+
+  <!-- Bottom Teenage Engineering Floating Hardware Deck (1360px wide, 20px above bottom) -->
+  <footer class="deck-chassis" id="hardware-deck">
+    <span class="screw dark tl"></span>
+    <span class="screw dark tr"></span>
+    <span class="screw dark bl"></span>
+    <span class="screw dark br"></span>
+
+    <div class="grip-ribs" aria-hidden="true">
+      <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+    </div>
+
+    <!-- 60x60 Recessed Sleeve Window -->
+    <div class="deck-sleeve-well">
+      <img id="deck-cover" alt="Modal Soul album sleeve" />
+    </div>
+
+    <!-- Tactile Transport Keys: SHF, PREV, PAUSE, NEXT, RPT -->
+    <div class="transport-bed">
+      <button class="tr-key" id="btn-shf" type="button">
+        <span class="led off"></span>
+        <svg width="14" height="11" viewBox="0 0 14 11" fill="none">
+          <path d="M1 2.2H4.2L9.3 8.8H12.5M12.5 8.8L10.7 7M12.5 8.8L10.7 10.4M1 8.8H4.2L5.8 6.8M12.5 2.2H9.3L7.8 4.1M12.5 2.2L10.7 0.6M12.5 2.2L10.7 3.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="square"/>
+        </svg>
+        <span class="tr-key-label">SHF</span>
+      </button>
+
+      <button class="tr-key" id="btn-prev" type="button">
+        <svg width="13" height="12" viewBox="0 0 13 12" fill="none">
+          <rect x="1" y="1" width="2" height="10" fill="currentColor"/>
+          <path d="M11.5 1L4.5 6L11.5 11V1Z" fill="currentColor"/>
+        </svg>
+        <span class="tr-key-label">PREV</span>
+      </button>
+
+      <button class="tr-key tr-key-play" id="btn-play" type="button" aria-label="Pause or Play">
+        <svg id="icon-pause" width="14" height="14" viewBox="0 0 14 14" fill="none">
+          <rect x="2.2" y="1.5" width="3.4" height="11" rx="0.8" fill="currentColor"/>
+          <rect x="8.4" y="1.5" width="3.4" height="11" rx="0.8" fill="currentColor"/>
+        </svg>
+        <svg id="icon-play" width="14" height="14" viewBox="0 0 14 14" fill="none" style="display:none;">
+          <path d="M3 1.8L12 7L3 12.2V1.8Z" fill="currentColor"/>
+        </svg>
+        <span class="tr-key-label" id="label-play">PAUSE</span>
+      </button>
+
+      <button class="tr-key" id="btn-next" type="button">
+        <svg width="13" height="12" viewBox="0 0 13 12" fill="none">
+          <path d="M1.5 1L8.5 6L1.5 11V1Z" fill="currentColor"/>
+          <rect x="10" y="1" width="2" height="10" fill="currentColor"/>
+        </svg>
+        <span class="tr-key-label">NEXT</span>
+      </button>
+
+      <button class="tr-key toggled" id="btn-rpt" type="button">
+        <span class="led teal"></span>
+        <svg width="14" height="12" viewBox="0 0 14 12" fill="none">
+          <path d="M10.5 1L12.5 3L10.5 5M12 3H3.5C2.1 3 1 4.1 1 5.5V6M3.5 11L1.5 9L3.5 7M2 9H10.5C11.9 9 13 7.9 13 6.5V6" stroke="currentColor" stroke-width="1.3" stroke-linecap="square"/>
+        </svg>
+        <span class="tr-key-label">RPT</span>
+      </button>
+    </div>
+
+    <!-- Recessed OLED Dot-Matrix Scrub + Mini Spectrum + 03:42 / 08:34 Counter -->
+    <div class="oled-bezel">
+      <div class="oled-top">
+        <div class="oled-track-info">
+          <span class="oled-title" id="oled-title">Feather</span>
+          <span class="oled-artist" id="oled-artist">Nujabes feat. Cise Starr &amp; Akin — Modal Soul</span>
+        </div>
+        <div class="tape-counter">
+          <span id="tc-elapsed">03:42</span><span class="slash">/</span><span class="total" id="tc-total">08:34</span>
+        </div>
+      </div>
+
+      <div class="oled-mid">
+        <div class="mini-spec" id="oled-spec"></div>
+        <div class="oled-fmt-readout">
+          <span class="hi">FLAC 24-BIT</span>
+          <span>96 KHZ</span>
+          <span>STEREO</span>
+          <span class="hi">HYDEOUT</span>
+        </div>
+      </div>
+
+      <div class="oled-scrub-track" id="oled-scrub-track" title="Click to scrub">
+        <div class="oled-scrub-fill" id="oled-scrub-fill"></div>
+        <div class="oled-scrub-ticks"></div>
+      </div>
+    </div>
+
+    <!-- Drawn Rotary Volume Knob -->
+    <div class="rotary-module">
+      <div class="knob-wrap" id="volume-knob-wrap" title="Drag or scroll to adjust volume">
+        <svg class="knob-scale-svg" viewBox="0 0 64 64" id="knob-scale-svg"></svg>
+        <div class="knob-body" id="knob-body">
+          <div class="knob-cap">
+            <span class="knob-notch"></span>
+          </div>
+        </div>
+      </div>
+      <div class="knob-readout">
+        <span class="knob-label">GAIN / VOL</span>
+        <span class="knob-val" id="knob-val">78%</span>
+        <span class="knob-db" id="knob-db">-4.2 dB</span>
+      </div>
+    </div>
+
+    <!-- QUEUE Physical Key -->
+    <div class="queue-key-bank">
+      <button class="queue-key" id="btn-queue" type="button">
+        <span class="queue-led-bar"></span>
+        <span class="queue-key-title">QUEUE</span>
+        <span class="queue-key-sub">Q · 14</span>
+      </button>
+    </div>
+
+    <div class="grip-ribs" aria-hidden="true">
+      <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+    </div>
+  </footer>
+
+  <script src="./shared-kit.js"></script>
+  <script>
+    (function () {
+      const { coverDataUrl } = window.SYNAPSE_ART;
+
+      // 8x8 Bayer ordered dither matrix (0..63)
+      const BAYER8 = new Float32Array([
+         0, 32,  8, 40,  2, 34, 10, 42,
+        48, 16, 56, 24, 50, 18, 58, 26,
+        12, 44,  4, 36, 14, 46,  6, 38,
+        60, 28, 52, 20, 62, 30, 54, 22,
+         3, 35, 11, 43,  1, 33,  9, 41,
+        51, 19, 59, 27, 49, 17, 57, 25,
+        15, 47,  7, 39, 13, 45,  5, 37,
+        63, 31, 55, 23, 61, 29, 53, 21,
+      ]).map((v) => (v + 0.5) / 64.0);
+
+      function hexRgb(hex) {
+        const n = parseInt(hex.replace('#', ''), 16);
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+      }
+
+      // 5-color calibrated palettes: [charcoal, coolMid, coolBright, warmMid, warmBright]
+      const PALETTES = {
+        synapse: {
+          code: '01 · SYNAPSE',
+          colors: ['#0e1013', '#144852', '#00d4b4', '#d97c2b', '#ff4f17'].map(hexRgb),
+        },
+        oxide: {
+          code: '02 · OXIDE',
+          colors: ['#100d0d', '#4c2620', '#d97c2b', '#e8a848', '#f5dec0'].map(hexRgb),
+        },
+        phosphor: {
+          code: '03 · PHOSPHOR',
+          colors: ['#0c1110', '#124942', '#00d4b4', '#7ce054', '#d6ff58'].map(hexRgb),
+        },
+        nocturne: {
+          code: '04 · NOCTURNE',
+          colors: ['#0d1018', '#1d3560', '#4f96ff', '#d96b38', '#ff4f17'].map(hexRgb),
+        },
+      };
+
+      const SHADER_META = {
+        morpho:  { stamp: 'MORPHO FIELD · 8×8 BAYER', code: 'MRP-01' },
+        topo:    { stamp: 'TOPO CONTOUR · 8×8 BAYER', code: 'TOP-02' },
+        fluid:   { stamp: 'CURL FLUID · 8×8 BAYER',   code: 'FLD-03' },
+        lattice: { stamp: 'PHASE LATTICE · 8×8 BAYER', code: 'LAT-04' },
+        strata:  { stamp: 'SHEAR STRATA · 8×8 BAYER',  code: 'STR-05' },
+      };
+
+      const state = {
+        mode: 'lyrics',        // 'lyrics' | 'instrumental'
+        shader: 'fluid',       // 'morpho' | 'topo' | 'fluid' | 'lattice' | 'strata'
+        palette: 'synapse',
+        playing: true,
+        elapsedSec: 222,       // 03:42
+        durationSec: 514,      // 08:34
+        volume: 78,
+        dither: 74,
+        flow: 66,
+        react: 82,
+        grain: 46,
+        time: 1.42,            // Carefully chosen golden initial phase
+      };
+
+      // ==================== 1. FULL-BLEED CURL-NOISE BAYER FLUID ENGINE ====================
+      const canvas = document.getElementById('stage-canvas');
+      const GW = 360; // 1440 / 4px blocks
+      const GH = 225; // 900 / 4px blocks
+      canvas.width = GW;
+      canvas.height = GH;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const imgData = ctx.createImageData(GW, GH);
+      const data = imgData.data;
+
+      // Smooth analytical multi-vortex streamfunction psi(x, y, t) for laminar curl-noise
+      function streamPsi(x, y, t) {
+        const s1 = Math.sin(x * 1.45 + Math.cos(y * 1.25 - t * 0.42) * 1.35 + t * 0.25);
+        const s2 = Math.cos(y * 1.75 - Math.sin(x * 1.35 + t * 0.31) * 1.25 - t * 0.19);
+        const s3 = Math.sin((x * 0.92 + y * 1.18) * 1.65 + Math.sin(x * 2.1 - y * 1.6 + t * 0.38) * 0.72);
+        const s4 = Math.cos((x * 1.4 - y * 0.85) * 1.3 - t * 0.27);
+        // Sculpted dipolar vortex cores for unmistakable swirling fluid eddies
+        const dx1 = x + 0.68, dy1 = y + 0.14;
+        const dx2 = x - 0.78, dy2 = y - 0.18;
+        const dx3 = x + 0.08, dy3 = y - 0.62;
+        const v1 = 1.15 * Math.exp(-(dx1 * dx1 + dy1 * dy1) * 1.05);
+        const v2 = -1.08 * Math.exp(-(dx2 * dx2 + dy2 * dy2) * 1.12);
+        const v3 = 0.72 * Math.exp(-(dx3 * dx3 + dy3 * dy3) * 1.35);
+        return 0.44 * s1 + 0.36 * s2 + 0.24 * s3 + 0.16 * s4 + v1 + v2 + v3;
+      }
+
+      // Compute 2D curl velocity (dPsi/dy, -dPsi/dx)
+      function curlVel(x, y, t, out) {
+        const eps = 0.04;
+        const dPsiDy = (streamPsi(x, y + eps, t) - streamPsi(x, y - eps, t)) / (2 * eps);
+        const dPsiDx = (streamPsi(x + eps, y, t) - streamPsi(x - eps, y, t)) / (2 * eps);
+        out[0] = dPsiDy;
+        out[1] = -dPsiDx;
+      }
+
+      const velA = new Float32Array(2);
+      const velB = new Float32Array(2);
+
+      function renderStageCanvas() {
+        const pal = PALETTES[state.palette].colors;
+        const cChar = pal[0];
+        const cCool1 = pal[1];
+        const cCool2 = pal[2];
+        const cWarm1 = pal[3];
+        const cWarm2 = pal[4];
+
+        const t = state.time;
+        const flowAmt = 0.22 + (state.flow / 100) * 0.56;
+        const reactAmt = 0.55 + (state.react / 100) * 0.75;
+        const ditherSpread = 0.45 + (state.dither / 100) * 0.95;
+        const grainAmt = (state.grain / 100) * 0.14;
+        const shader = state.shader;
+
+        let ptr = 0;
+        for (let py = 0; py < GH; py++) {
+          const ny = (py / GH - 0.5) * 2.55;
+          const by = (py & 7) << 3;
+
+          for (let px = 0; px < GW; px++) {
+            const nx = (px / GW - 0.5) * 4.05;
+            const bRaw = BAYER8[by | (px & 7)];
+            // Dither threshold shaped by DITHER + micro hash GRAIN
+            const micro = (((px * 73856093) ^ (py * 19349663)) & 255) / 255.0 - 0.5;
+            const b = Math.max(0.01, Math.min(0.99, 0.5 + (bRaw - 0.5) * ditherSpread + micro * grainAmt));
+
+            let coolIntensity = 0;
+            let warmIntensity = 0;
+
+            if (shader === 'fluid') {
+              // Two-step RK2 curl advection for sweeping laminar vortex ribbons
+              curlVel(nx, ny, t, velA);
+              const mx = nx - velA[0] * flowAmt * 0.36;
+              const my = ny - velA[1] * flowAmt * 0.36;
+              curlVel(mx, my, t, velB);
+              const ax = nx - velB[0] * flowAmt * 0.52;
+              const ay = ny - velB[1] * flowAmt * 0.52;
+
+              const psi = streamPsi(ax, ay, t);
+              const speed = Math.hypot(velB[0], velB[1]);
+
+              // Laminar teal/mint flow ribbons following streamlines
+              const ribbonWave = Math.sin(psi * 4.2 + ax * 0.55 - ay * 0.35);
+              const laminar = 0.5 + 0.5 * ribbonWave;
+              const shear = Math.min(1.0, speed * 0.36 * reactAmt);
+
+              // Counter-flowing burnt ochre & safety-orange synaptic energy filaments
+              const hotPhase = Math.sin(psi * 3.1 - ax * 0.85 + ay * 1.15 + t * 0.4);
+              const hotRidge = Math.pow(Math.max(0, hotPhase), 2.35);
+              const vortexHalo = Math.exp(-((nx - 0.65) * (nx - 0.65) * 0.32 + (ny + 0.12) * (ny + 0.12) * 0.55)) * 0.65
+                               + Math.exp(-((nx + 1.15) * (nx + 1.15) * 0.38 + (ny - 0.38) * (ny - 0.38) * 0.6)) * 0.55;
+
+              coolIntensity = Math.min(1.0, Math.max(0, (laminar * 0.78 + shear * 0.42 - 0.16) * 1.14));
+              warmIntensity = Math.min(1.0, Math.max(0, (hotRidge * 0.92 + shear * vortexHalo * 0.72 - 0.14) * 1.25));
+
+              // Soft compositional breathing room in dead center for crisp contrast while keeping vivid ribbons sweeping through
+              const centerDist = Math.hypot(nx * 0.55, ny * 0.88);
+              const centerAtten = 0.76 + 0.24 * Math.min(1, centerDist);
+              coolIntensity *= centerAtten;
+              warmIntensity *= (0.72 + 0.28 * Math.min(1, centerDist));
+            } else if (shader === 'morpho') {
+              // Organic Turing / morphogenesis cells
+              const r1 = Math.sin(nx * 3.2 + Math.cos(ny * 2.8 + t) * 1.5);
+              const r2 = Math.cos(ny * 3.4 - Math.sin(nx * 2.6 - t * 0.8) * 1.5);
+              const cell = Math.sin((r1 + r2) * 2.6 * reactAmt);
+              const rings = Math.abs(Math.sin(Math.hypot(nx * 0.9, ny * 1.1) * 4.2 - t * 0.9 + r1));
+              coolIntensity = Math.max(0, Math.min(1, 0.5 + 0.5 * cell));
+              warmIntensity = Math.max(0, Math.min(1, Math.pow(rings, 2.8) * (0.55 + 0.45 * r2)));
+            } else if (shader === 'topo') {
+              // Precision topographic elevation contours
+              const h = streamPsi(nx * 0.85, ny * 0.85, t * 0.5);
+              const bands = Math.abs(Math.sin(h * 7.5 * flowAmt));
+              const ridge = Math.pow(bands, 3.2);
+              coolIntensity = Math.max(0, Math.min(1, (h + 1.2) * 0.42 + ridge * 0.35));
+              warmIntensity = Math.max(0, Math.min(1, ridge * (h > 0.15 ? 1.05 : 0.2)));
+            } else if (shader === 'lattice') {
+              // Harmonic moiré phase lattice
+              const g1 = Math.sin(nx * 6.5 + ny * 2.4 + t * 0.9);
+              const g2 = Math.sin(ny * 6.5 - nx * 2.4 - t * 0.7);
+              const g3 = Math.cos((nx + ny) * 4.2 + Math.sin(nx * 1.5 - ny * 1.5) * 1.4);
+              const node = (g1 * g2 + 1) * 0.5;
+              coolIntensity = Math.max(0, Math.min(1, node * 0.85 + g3 * 0.2));
+              warmIntensity = Math.max(0, Math.min(1, Math.pow(Math.max(0, g1 * g3), 2.1) * reactAmt));
+            } else {
+              // STRATA: geological laminar shear waves
+              const warp = Math.sin(nx * 1.6 + t * 0.5) * 0.55 + Math.cos(nx * 3.1 - ny * 1.2) * 0.25;
+              const yShift = ny * 3.6 + warp * 2.2 * flowAmt;
+              const sA = 0.5 + 0.5 * Math.sin(yShift * 2.4);
+              const sB = Math.pow(Math.max(0, Math.sin(yShift * 1.45 - 0.9)), 2.5);
+              coolIntensity = Math.max(0, Math.min(1, sA * 0.88));
+              warmIntensity = Math.max(0, Math.min(1, sB * 1.05 * reactAmt));
+            }
+
+            // Dual-channel 8x8 Bayer ordered quantization into our strict 5-color hardware palette
+            let col;
+            if (warmIntensity > coolIntensity * 0.92 && warmIntensity > 0.22) {
+              const s = Math.min(0.999, warmIntensity) * 2.0; // 0..2 -> charcoal -> ochre -> safety orange
+              if (s < 1.0) {
+                col = s > b ? cWarm1 : cChar;
+              } else {
+                col = (s - 1.0) > b ? cWarm2 : cWarm1;
+              }
+            } else {
+              const s = Math.min(0.999, coolIntensity) * 2.0; // 0..2 -> charcoal -> deep teal -> mint-cyan
+              if (s < 1.0) {
+                col = s > b ? cCool1 : cChar;
+              } else {
+                col = (s - 1.0) > b ? cCool2 : cCool1;
+              }
+            }
+
+            data[ptr++] = col[0];
+            data[ptr++] = col[1];
+            data[ptr++] = col[2];
+            data[ptr++] = 255;
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+      }
+
+      // ==================== 2. LIVE TINY OLED OSCILLOSCOPE (PATCH MODULE) ====================
+      const scopeCanvas = document.getElementById('patch-scope');
+      const sctx = scopeCanvas.getContext('2d');
+
+      function renderScope(phase) {
+        const w = scopeCanvas.width;
+        const h = scopeCanvas.height;
+        sctx.clearRect(0, 0, w, h);
+
+        // Subtle OLED reticle lines
+        sctx.strokeStyle = 'rgba(130, 150, 170, 0.14)';
+        sctx.lineWidth = 1;
+        sctx.beginPath();
+        sctx.moveTo(0, h * 0.5);
+        sctx.lineTo(w, h * 0.5);
+        for (let gx = 32; gx < w; gx += 32) {
+          sctx.moveTo(gx, 0);
+          sctx.lineTo(gx, h);
+        }
+        sctx.stroke();
+
+        const amp = (0.35 + (state.react / 100) * 0.65) * (state.playing ? 1 : 0.18);
+        const freq = 0.045 + (state.flow / 100) * 0.04;
+
+        // Secondary burnt-orange harmonic trace
+        sctx.strokeStyle = 'rgba(255, 79, 23, 0.82)';
+        sctx.lineWidth = 1.3;
+        sctx.beginPath();
+        for (let x = 0; x < w; x += 2) {
+          const env = Math.sin((x / w) * Math.PI);
+          const y =
+            h * 0.5 +
+            Math.sin(x * freq * 1.45 - phase * 2.2) * 11 * amp * env +
+            Math.cos(x * 0.14 + phase * 3.1) * 4.5 * amp * env;
+          if (x === 0) sctx.moveTo(x, y);
+          else sctx.lineTo(x, y);
+        }
+        sctx.stroke();
+
+        // Primary luminous mint-teal carrier trace
+        sctx.strokeStyle = '#00d4b4';
+        sctx.lineWidth = 1.8;
+        sctx.shadowColor = 'rgba(0, 212, 180, 0.55)';
+        sctx.shadowBlur = 5;
+        sctx.beginPath();
+        for (let x = 0; x < w; x += 2) {
+          const env = Math.sin((x / w) * Math.PI);
+          const y =
+            h * 0.5 +
+            Math.sin(x * freq + phase * 2.7) * 14 * amp * env +
+            Math.sin(x * freq * 2.8 - phase * 4.3) * 5 * amp * env;
+          if (x === 0) sctx.moveTo(x, y);
+          else sctx.lineTo(x, y);
+        }
+        sctx.stroke();
+        sctx.shadowBlur = 0;
+      }
+
+      // ==================== 3. DECK SLEEVE, MINI SPECTRUM, ROTARY KNOBS ====================
+      document.getElementById('deck-cover').src = coverDataUrl('modal', 160);
+
+      // Build 26-band mini OLED spectrum analyzer
+      const specEl = document.getElementById('oled-spec');
+      const baseSpec = [38, 66, 88, 72, 94, 64, 80, 92, 58, 48, 76, 62, 52, 70, 56, 44, 60, 42, 34, 48, 32, 26, 20, 16, 14, 11];
+      const specCols = baseSpec.map((h) => {
+        const col = document.createElement('div');
+        col.className = 'spec-col';
+        col.style.height = Math.max(2, Math.round((h / 100) * 14)) + 'px';
+        specEl.appendChild(col);
+        return col;
+      });
+
+      // Draw SVG radial scale ticks for any rotary knob
+      function drawKnobScale(svgEl, cx, cy, rIn, rOut, pct, darkSurface, accentColor) {
+        const total = 19;
+        const startDeg = -135;
+        const endDeg = 135;
+        let markup = '';
+        for (let i = 0; i < total; i++) {
+          const frac = i / (total - 1);
+          const deg = startDeg + frac * (endDeg - startDeg);
+          const rad = ((deg - 90) * Math.PI) / 180;
+          const x1 = (cx + Math.cos(rad) * rIn).toFixed(2);
+          const y1 = (cy + Math.sin(rad) * rIn).toFixed(2);
+          const x2 = (cx + Math.cos(rad) * rOut).toFixed(2);
+          const y2 = (cy + Math.sin(rad) * rOut).toFixed(2);
+          const active = frac * 100 <= pct + 1;
+          const color = active
+            ? (accentColor || (frac > 0.82 ? '#ff4f17' : '#00d4b4'))
+            : (darkSurface ? '#2e333c' : '#b2ada0');
+          const sw = i === 0 || i === total - 1 || i === Math.floor(total / 2) ? 1.8 : 1.3;
+          markup += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="${sw}" stroke-linecap="round"/>`;
+        }
+        svgEl.innerHTML = markup;
+      }
+
+      // Volume knob in bottom deck
+      const volScaleSvg = document.getElementById('knob-scale-svg');
+      const volBody = document.getElementById('knob-body');
+      const volValEl = document.getElementById('knob-val');
+      const volDbEl = document.getElementById('knob-db');
+      const scopeDbEl = document.getElementById('scope-db');
+
+      function updateVolumeKnob() {
+        const deg = -135 + (state.volume / 100) * 270;
+        volBody.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+        volValEl.textContent = `${state.volume}%`;
+        const db = state.volume === 0 ? '-∞ dB' : `${((-24 * (1 - state.volume / 100)) + 1.08).toFixed(1)} dB`;
+        volDbEl.textContent = db;
+        scopeDbEl.textContent = db.toUpperCase();
+        drawKnobScale(volScaleSvg, 32, 32, 25, 29.5, state.volume, true, null);
+      }
+      updateVolumeKnob();
+
+      // Interactive wheel + drag on Volume Knob
+      const volWrap = document.getElementById('volume-knob-wrap');
+      volWrap.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        state.volume = Math.max(0, Math.min(100, state.volume + (e.deltaY < 0 ? 3 : -3)));
+        updateVolumeKnob();
+      }, { passive: false });
+
+      function bindKnobDrag(el, getVal, setVal) {
+        el.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          const startY = e.clientY;
+          const startV = getVal();
+          const onMove = (ev) => {
+            const delta = Math.round((startY - ev.clientY) * 0.7);
+            setVal(Math.max(0, Math.min(100, startV + delta)));
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        });
+      }
+      bindKnobDrag(volWrap, () => state.volume, (v) => { state.volume = v; updateVolumeKnob(); });
+
+      // 4 Patch Knobs inside Ivory Module
+      const patchAccents = {
+        dither: '#ff4f17',
+        flow: '#00b89c',
+        react: '#d97c2b',
+        grain: '#2d323b',
+      };
+
+      function updatePatchKnobs() {
+        document.querySelectorAll('.patch-knob-cell').forEach((cell) => {
+          const param = cell.dataset.param;
+          const val = state[param];
+          const deg = -135 + (val / 100) * 270;
+          cell.querySelector('.pknob-cap').style.transform = `rotate(${deg.toFixed(1)}deg)`;
+          cell.querySelector('.pknob-val').textContent = `${val}%`;
+          drawKnobScale(cell.querySelector('.pknob-scale'), 36, 36, 28, 33, val, false, patchAccents[param]);
+        });
+      }
+      updatePatchKnobs();
+
+      document.querySelectorAll('.patch-knob-cell').forEach((cell) => {
+        const param = cell.dataset.param;
+        const wrap = cell.querySelector('.pknob-wrap');
+        wrap.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          state[param] = Math.max(0, Math.min(100, state[param] + (e.deltaY < 0 ? 4 : -4)));
+          updatePatchKnobs();
+          renderStageCanvas();
+        }, { passive: false });
+        bindKnobDrag(wrap, () => state[param], (v) => {
+          state[param] = v;
+          updatePatchKnobs();
+          renderStageCanvas();
+        });
+      });
+
+      // ==================== 4. MODE SWITCHING & INTERACTIVE HARDWARE CONTROLS ====================
+      function showMode(mode) {
+        const normalized = mode === 'instrumental' ? 'instrumental' : 'lyrics';
+        state.mode = normalized;
+        document.body.classList.toggle('mode-lyrics', normalized === 'lyrics');
+        document.body.classList.toggle('mode-instrumental', normalized === 'instrumental');
+        document.body.classList.remove('chrome-hidden');
+
+        const btnLyrics = document.getElementById('btn-lyrics');
+        const ledLyrics = document.getElementById('led-lyrics');
+        const btnPatch = document.getElementById('btn-patch');
+        const ledPatch = document.getElementById('led-patch');
+
+        if (normalized === 'lyrics') {
+          btnLyrics.classList.add('active-orange');
+          ledLyrics.className = 'led orange';
+          btnPatch.classList.remove('active-teal');
+          ledPatch.className = 'led off';
+        } else {
+          btnLyrics.classList.remove('active-orange');
+          ledLyrics.className = 'led off';
+          btnPatch.classList.add('active-teal');
+          ledPatch.className = 'led teal';
+          renderScope(state.time);
+        }
+      }
+      window.showMode = showMode;
+
+      // Top bar buttons
+      document.getElementById('btn-lyrics').addEventListener('click', () => showMode('lyrics'));
+      document.getElementById('btn-patch').addEventListener('click', () => showMode('instrumental'));
+      document.getElementById('btn-hide').addEventListener('click', () => {
+        document.body.classList.add('chrome-hidden');
+        document.getElementById('queue-popover').classList.remove('open');
+        document.getElementById('btn-queue').classList.remove('active');
+      });
+      document.getElementById('btn-reveal').addEventListener('click', () => {
+        document.body.classList.remove('chrome-hidden');
+      });
+      document.getElementById('btn-exit').addEventListener('click', () => {
+        showMode(state.mode === 'lyrics' ? 'instrumental' : 'lyrics');
+      });
+
+      // Language toggle (EN / JP vs EN)
+      const btnLang = document.getElementById('btn-lang');
+      btnLang.addEventListener('click', () => {
+        const hidden = document.body.classList.toggle('hide-jp');
+        document.getElementById('lang-label').textContent = hidden ? 'EN' : 'EN / JP';
+        document.getElementById('led-lang').className = hidden ? 'led off' : 'led orange';
+      });
+
+      // Top 5 Shader Selector Keys (MORPHO, TOPO, FLUID, LATTICE, STRATA)
+      document.querySelectorAll('#shader-bank .shader-key').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.shader = btn.dataset.shader;
+          document.querySelectorAll('#shader-bank .shader-key').forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            const led = b.querySelector('.led');
+            led.className = active ? (state.shader === 'fluid' ? 'led orange' : 'led teal') : 'led off';
+          });
+          document.getElementById('top-shader-readout').textContent = SHADER_META[state.shader].stamp;
+          document.getElementById('patch-code').textContent = SHADER_META[state.shader].code;
+          renderStageCanvas();
+        });
+      });
+
+      // Palette Switch Bank inside Ivory Patch Module
+      document.querySelectorAll('#palette-grid .pal-switch').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.palette = btn.dataset.palette;
+          document.querySelectorAll('#palette-grid .pal-switch').forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.querySelector('.led').className = active ? 'led orange' : 'led off-light';
+          });
+          document.getElementById('pal-active-label').textContent = PALETTES[state.palette].code;
+          renderStageCanvas();
+        });
+      });
+
+      // Patch Reset
+      document.getElementById('btn-patch-reset').addEventListener('click', () => {
+        state.dither = 74;
+        state.flow = 66;
+        state.react = 82;
+        state.grain = 46;
+        updatePatchKnobs();
+        renderStageCanvas();
+      });
+
+      // Deck Transport Controls
+      function fmtSec(sec) {
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+      }
+
+      function updateScrubUI() {
+        const pct = Math.max(0, Math.min(100, (state.elapsedSec / state.durationSec) * 100));
+        document.getElementById('oled-scrub-fill').style.width = pct.toFixed(2) + '%';
+        document.getElementById('tc-elapsed').textContent = fmtSec(state.elapsedSec);
+        document.getElementById('tc-total').textContent = fmtSec(state.durationSec);
+      }
+      updateScrubUI();
+
+      document.getElementById('oled-scrub-track').addEventListener('click', (e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        state.elapsedSec = Math.round(ratio * state.durationSec);
+        updateScrubUI();
+      });
+
+      document.getElementById('btn-play').addEventListener('click', () => {
+        state.playing = !state.playing;
+        document.getElementById('icon-pause').style.display = state.playing ? 'block' : 'none';
+        document.getElementById('icon-play').style.display = state.playing ? 'none' : 'block';
+        document.getElementById('label-play').textContent = state.playing ? 'PAUSE' : 'PLAY';
+      });
+
+      ['btn-shf', 'btn-rpt'].forEach((id) => {
+        const el = document.getElementById(id);
+        el.addEventListener('click', () => {
+          const on = el.classList.toggle('toggled');
+          el.querySelector('.led').className = on ? 'led teal' : 'led off';
+        });
+      });
+
+      document.getElementById('btn-queue').addEventListener('click', (e) => {
+        const active = e.currentTarget.classList.toggle('active');
+        document.getElementById('queue-popover').classList.toggle('open', active);
+      });
+
+      // ==================== 5. INITIAL SYNCHRONOUS RENDER + SUBTLE LIVE LOOP ====================
+      showMode('lyrics');
+      renderStageCanvas();
+      renderScope(state.time);
+
+      // Gentle throttled live animation (~15fps) so canvas & scope breathe smoothly without hogging CPU
+      let lastFrame = performance.now();
+      function tick(now) {
+        if (now - lastFrame > 66) {
+          const dt = (now - lastFrame) / 1000;
+          lastFrame = now;
+          if (state.playing) {
+            state.time += dt * (0.28 + (state.flow / 100) * 0.45);
+            renderStageCanvas();
+            if (state.mode === 'instrumental') {
+              renderScope(state.time);
+            }
+            // Subtle organic OLED spectrum flicker
+            for (let i = 0; i < specCols.length; i++) {
+              const mod = Math.sin(state.time * 4.2 + i * 0.65) * 14 + Math.cos(state.time * 2.5 + i * 1.1) * 8;
+              const h = Math.max(10, Math.min(98, baseSpec[i] + mod));
+              specCols[i].style.height = Math.max(2, Math.round((h / 100) * 14)) + 'px';
+            }
+          }
+        }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+
+      window.__READY__ = true;
+    })();
+  </script>
+</body>
+</html>

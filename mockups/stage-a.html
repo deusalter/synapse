@@ -1,0 +1,2172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1440, initial-scale=1.0">
+<title>SYNAPSE — Stage (Direction A: Art-Flood / Nous Tapestry)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./shared-fonts.css">
+<style>
+  :root {
+    --void: #0a0914;
+    --cobalt: #2649d6;
+    --violet: #6c2f88;
+    --terracotta: #e34e32;
+    --gold: #f0b342;
+    --ink: #faf6ee;
+    --ink-88: rgba(250, 246, 238, 0.88);
+    --ink-70: rgba(250, 246, 238, 0.70);
+    --ink-52: rgba(250, 246, 238, 0.52);
+    --ink-34: rgba(250, 246, 238, 0.34);
+    --ink-18: rgba(250, 246, 238, 0.18);
+    --hairline: rgba(250, 246, 238, 0.14);
+    --hairline-strong: rgba(250, 246, 238, 0.28);
+    --font-display: 'Bricolage Grotesque', 'Space Grotesk', sans-serif;
+    --font-ui: 'Space Grotesk', sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --font-serif: 'Instrument Serif', Georgia, serif;
+    --font-pixel: 'Silkscreen', 'Pixelify Sans', monospace;
+  }
+
+  *, *::before, *::after {
+    border-radius: 0 !important;
+    box-sizing: border-box;
+  }
+
+  html, body {
+    width: 1440px;
+    height: 900px;
+    overflow: hidden;
+    background: var(--void);
+    color: var(--ink);
+    font-family: var(--font-ui);
+    user-select: none;
+    position: relative;
+  }
+
+  /* ── FULL-BLEED GENERATIVE BAYER CANVAS ────────────────────────────────── */
+  #stage-canvas {
+    position: fixed;
+    inset: 0;
+    width: 1440px;
+    height: 900px;
+    z-index: 0;
+    display: block;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    cursor: default;
+  }
+
+  /* ── FEATHERED INK SCRIMS (ZERO CARDS, ZERO BOXES) ─────────────────────── */
+  .scrim-base {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Top whisper-thin feathered scrim + bottom transport feathered scrim */
+  .scrim-chrome {
+    background:
+      linear-gradient(
+        180deg,
+        rgba(10, 9, 20, 0.72) 0%,
+        rgba(10, 9, 20, 0.30) 6%,
+        rgba(10, 9, 20, 0.00) 15%,
+        rgba(10, 9, 20, 0.00) 72%,
+        rgba(10, 9, 20, 0.48) 86%,
+        rgba(10, 9, 20, 0.88) 100%
+      );
+  }
+
+  /* Soft left-center feathered vignette ONLY in lyrics mode so poetry floats legibly */
+  .scrim-lyrics {
+    background:
+      radial-gradient(
+        ellipse 66% 72% at 31% 48%,
+        rgba(10, 9, 20, 0.86) 0%,
+        rgba(10, 9, 20, 0.66) 40%,
+        rgba(10, 9, 20, 0.26) 70%,
+        rgba(10, 9, 20, 0.00) 100%
+      );
+    opacity: 1;
+  }
+  body.mode-instrumental .scrim-lyrics {
+    opacity: 0;
+  }
+
+  /* Ultra-subtle lower-left + lower-right feathered edge anchor ONLY in instrumental mode */
+  .scrim-instrumental {
+    background:
+      radial-gradient(
+        ellipse 48% 38% at 17% 84%,
+        rgba(10, 9, 20, 0.80) 0%,
+        rgba(10, 9, 20, 0.42) 55%,
+        rgba(10, 9, 20, 0.00) 100%
+      ),
+      radial-gradient(
+        ellipse 34% 46% at 91% 74%,
+        rgba(10, 9, 20, 0.82) 0%,
+        rgba(10, 9, 20, 0.48) 54%,
+        rgba(10, 9, 20, 0.00) 100%
+      );
+    opacity: 0;
+  }
+  body.mode-instrumental .scrim-instrumental {
+    opacity: 1;
+  }
+
+  body.hud-hidden .scrim-chrome,
+  body.hud-hidden .scrim-lyrics,
+  body.hud-hidden .scrim-instrumental {
+    opacity: 0 !important;
+  }
+
+  /* ── TOP WHISPER-THIN FLOATING STRIP (44px) ────────────────────────────── */
+  .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1440px;
+    height: 44px;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: 20px;
+    padding-right: 0;
+    border-bottom: 1px solid rgba(250, 246, 238, 0.10);
+    transition: opacity 0.35s ease, transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  body.hud-hidden .topbar {
+    opacity: 0;
+    transform: translateY(-10px);
+    pointer-events: none;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    height: 44px;
+  }
+
+  .back-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 44px;
+    padding: 0 20px 0 4px;
+    margin-right: 20px;
+    border: none;
+    border-right: 1px solid var(--hairline);
+    background: transparent;
+    color: var(--ink-88);
+    font-family: var(--font-ui);
+    font-weight: 500;
+    font-size: 12.5px;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    transition: color 0.15s ease;
+  }
+  .back-btn:hover {
+    color: var(--ink);
+  }
+  .back-arrow {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    color: var(--gold);
+    transition: transform 0.15s ease;
+  }
+  .back-btn:hover .back-arrow {
+    transform: translateX(-2px);
+  }
+
+  .viz-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 44px;
+  }
+
+  .viz-tab {
+    position: relative;
+    height: 44px;
+    padding: 0 10px;
+    border: none;
+    background: transparent;
+    color: var(--ink-52);
+    font-family: var(--font-ui);
+    font-weight: 500;
+    font-size: 12.5px;
+    letter-spacing: 0.015em;
+    cursor: pointer;
+    transition: color 0.16s ease;
+    text-shadow: 0 1px 10px rgba(10, 9, 20, 0.8);
+  }
+  .viz-tab:hover {
+    color: var(--ink-88);
+  }
+  .viz-tab.active {
+    color: var(--ink);
+    font-weight: 700;
+  }
+  .viz-tab.active::after {
+    content: '';
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: -1px;
+    height: 2px;
+    background: linear-gradient(90deg, var(--terracotta) 0%, var(--gold) 100%);
+    box-shadow: 0 0 10px rgba(240, 179, 66, 0.55);
+  }
+
+  .viz-sep {
+    color: var(--ink-34);
+    font-size: 10px;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    height: 44px;
+  }
+
+  .top-toggle {
+    position: relative;
+    height: 44px;
+    padding: 0 15px;
+    border: none;
+    background: transparent;
+    color: var(--ink-70);
+    font-family: var(--font-ui);
+    font-weight: 500;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    transition: color 0.15s ease;
+    text-shadow: 0 1px 10px rgba(10, 9, 20, 0.8);
+  }
+  .top-toggle:hover {
+    color: var(--ink);
+  }
+  .top-toggle.active {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .top-toggle.active::after {
+    content: '';
+    position: absolute;
+    left: 15px;
+    right: 15px;
+    bottom: -1px;
+    height: 2px;
+    background: var(--gold);
+  }
+
+  .top-toggle-dot {
+    width: 4px;
+    height: 4px;
+    background: var(--ink-34);
+    transition: background 0.15s ease;
+  }
+  .top-toggle.active .top-toggle-dot {
+    background: var(--gold);
+    box-shadow: 0 0 8px rgba(240, 179, 66, 0.75);
+  }
+
+  .top-vdiv {
+    width: 1px;
+    height: 16px;
+    background: var(--hairline);
+    margin: 0 4px;
+  }
+
+  .win-close {
+    width: 44px;
+    height: 44px;
+    border: none;
+    border-left: 1px solid rgba(250, 246, 238, 0.09);
+    background: transparent;
+    color: var(--ink-70);
+    font-family: var(--font-ui);
+    font-size: 18px;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    margin-left: 8px;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .win-close:hover {
+    background: #c93b2b;
+    color: #ffffff;
+  }
+
+  /* ── MODE 1: KINETIC WORD-BY-WORD LYRICS STAGE ─────────────────────────── */
+  .lyrics-stage {
+    position: fixed;
+    top: 44px;
+    left: 0;
+    right: 0;
+    bottom: 112px;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    padding: 0 84px 12px 92px;
+    pointer-events: none;
+    transition: opacity 0.35s ease, transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  body.mode-instrumental .lyrics-stage {
+    display: none;
+  }
+  body.hud-hidden .lyrics-stage {
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+  }
+
+  .lyrics-column {
+    width: 860px;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    pointer-events: auto;
+  }
+
+  .lyric-line {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 36px;
+    line-height: 1.14;
+    letter-spacing: -0.032em;
+    color: rgba(250, 246, 238, 0.28);
+    cursor: pointer;
+    transition: color 0.25s ease, opacity 0.25s ease, transform 0.25s ease;
+    text-shadow: 0 2px 24px rgba(10, 9, 20, 0.68);
+  }
+
+  .lyric-line:hover:not(.is-active) {
+    color: rgba(250, 246, 238, 0.66);
+  }
+
+  .lyric-line.is-past-far {
+    font-size: 27px;
+    font-weight: 500;
+    color: rgba(250, 246, 238, 0.36);
+  }
+
+  .lyric-line.is-past {
+    font-size: 31px;
+    font-weight: 600;
+    color: rgba(250, 246, 238, 0.56);
+  }
+
+  .lyric-line.is-upcoming-near {
+    font-size: 33px;
+    font-weight: 600;
+    color: rgba(250, 246, 238, 0.58);
+  }
+
+  .lyric-line.is-upcoming {
+    font-size: 29px;
+    font-weight: 500;
+    color: rgba(250, 246, 238, 0.40);
+  }
+
+  .lyric-line.is-upcoming-far {
+    font-size: 26px;
+    font-weight: 500;
+    color: rgba(250, 246, 238, 0.26);
+  }
+
+  .lyric-line.is-active {
+    font-size: 48px;
+    font-weight: 700;
+    line-height: 1.08;
+    letter-spacing: -0.036em;
+    color: rgba(250, 246, 238, 0.42);
+    margin: 4px 0 2px;
+  }
+
+  .lyric-word {
+    display: inline-block;
+    margin-right: 0.22em;
+    transition: color 0.18s ease, text-shadow 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .lyric-word.spoken {
+    color: #faf6ee;
+    text-shadow:
+      0 2px 24px rgba(10, 9, 20, 0.85),
+      0 0 18px rgba(250, 246, 238, 0.18);
+  }
+
+  .lyric-word.current {
+    color: #ffde8a;
+    transform: translateY(-2px);
+    text-shadow:
+      0 0 28px rgba(240, 179, 66, 0.72),
+      0 0 10px rgba(227, 78, 50, 0.45),
+      0 2px 22px rgba(10, 9, 20, 0.90);
+  }
+
+  .lyric-word.pending {
+    color: rgba(250, 246, 238, 0.40);
+    text-shadow: 0 2px 20px rgba(10, 9, 20, 0.72);
+  }
+
+  .lyric-subline {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    margin-top: 10px;
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-weight: 400;
+    font-size: 21px;
+    letter-spacing: 0.01em;
+    color: rgba(250, 246, 238, 0.68);
+    text-shadow: 0 2px 18px rgba(10, 9, 20, 0.90);
+  }
+
+  .lyric-sub-jp {
+    font-family: var(--font-ui);
+    font-style: normal;
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    color: rgba(240, 179, 66, 0.78);
+  }
+
+  .lyric-sub-dash {
+    width: 18px;
+    height: 1px;
+    background: rgba(240, 179, 66, 0.45);
+    display: inline-block;
+    vertical-align: middle;
+    align-self: center;
+  }
+
+  /* ── MODE 2: INSTRUMENTAL MONUMENTAL IDENTITY (BOTTOM-LEFT) ────────────── */
+  .instrumental-monument {
+    position: fixed;
+    left: 44px;
+    bottom: 112px;
+    z-index: 16;
+    display: none;
+    align-items: flex-end;
+    gap: 24px;
+    pointer-events: none;
+    transition: opacity 0.35s ease, transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  body.mode-instrumental .instrumental-monument {
+    display: flex;
+  }
+  body.hud-hidden .instrumental-monument {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+
+  .inst-cover {
+    width: 88px;
+    height: 88px;
+    display: block;
+    object-fit: cover;
+    flex-shrink: 0;
+    outline: 1px solid rgba(250, 246, 238, 0.24);
+    outline-offset: -1px;
+  }
+
+  .inst-meta {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 1px;
+  }
+
+  .inst-title {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 62px;
+    line-height: 0.90;
+    letter-spacing: -0.044em;
+    color: var(--ink);
+    text-shadow:
+      0 4px 36px rgba(10, 9, 20, 0.82),
+      0 1px 12px rgba(10, 9, 20, 0.90);
+  }
+
+  .inst-sub-row {
+    margin-top: 10px;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  .inst-artist {
+    font-family: var(--font-ui);
+    font-weight: 500;
+    font-size: 19px;
+    letter-spacing: -0.015em;
+    color: var(--ink-88);
+    text-shadow: 0 2px 18px rgba(10, 9, 20, 0.90);
+  }
+
+  .inst-album {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    letter-spacing: 0.04em;
+    color: var(--ink-52);
+    text-shadow: 0 2px 14px rgba(10, 9, 20, 0.90);
+  }
+
+  /* ── FLOATING HAIRLINE PARAMETER STRIP (RIGHT) ─────────────────────────── */
+  .param-strip {
+    position: fixed;
+    right: 44px;
+    bottom: 124px;
+    width: 248px;
+    z-index: 20;
+    display: none;
+    flex-direction: column;
+    transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  body.controls-open .param-strip {
+    display: flex;
+  }
+  body.hud-hidden .param-strip {
+    opacity: 0;
+    transform: translateX(12px);
+    pointer-events: none;
+  }
+
+  .param-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 0;
+    border-top: 1px solid rgba(250, 246, 238, 0.24);
+    cursor: pointer;
+    transition: border-color 0.16s ease;
+  }
+  .param-row:last-child {
+    border-bottom: 1px solid rgba(250, 246, 238, 0.24);
+  }
+  .param-row:hover {
+    border-top-color: rgba(250, 246, 238, 0.54);
+  }
+
+  .param-key {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: rgba(250, 246, 238, 0.76);
+    text-shadow: 0 1px 12px rgba(10, 9, 20, 1);
+  }
+
+  .param-val {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink);
+    text-shadow: 0 1px 12px rgba(10, 9, 20, 0.95);
+  }
+
+  .param-row:hover .param-val {
+    color: #ffde8a;
+  }
+
+  .palette-swatches {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .palette-swatches i {
+    display: block;
+    width: 8px;
+    height: 8px;
+    outline: 1px solid rgba(250, 246, 238, 0.22);
+  }
+
+  .motion-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 11px;
+  }
+  .motion-bars i {
+    display: block;
+    width: 3px;
+    background: rgba(250, 246, 238, 0.22);
+  }
+  .motion-bars i.on {
+    background: var(--gold);
+  }
+
+  .pcm-meter {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 11px;
+  }
+  .pcm-meter i {
+    display: block;
+    width: 2px;
+    background: var(--terracotta);
+    animation: pcmBounce 0.82s steps(4, end) infinite;
+  }
+  .pcm-meter i:nth-child(1) { height: 5px; animation-delay: 0.00s; background: var(--gold); }
+  .pcm-meter i:nth-child(2) { height: 11px; animation-delay: 0.18s; background: var(--terracotta); }
+  .pcm-meter i:nth-child(3) { height: 8px; animation-delay: 0.34s; background: var(--gold); }
+  .pcm-meter i:nth-child(4) { height: 6px; animation-delay: 0.52s; background: var(--ink); }
+  @keyframes pcmBounce {
+    0%, 100% { height: 3px; }
+    50% { height: 11px; }
+  }
+  body.paused .pcm-meter i {
+    animation-play-state: paused;
+    height: 3px !important;
+  }
+
+  /* ── BOTTOM BORDERLESS TRANSPORT STRIP ─────────────────────────────────── */
+  .transport-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 108px;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    transition: opacity 0.35s ease, transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  body.mode-instrumental .transport-dock {
+    height: 82px;
+  }
+
+  body.hud-hidden .transport-dock {
+    opacity: 0;
+    transform: translateY(14px);
+    pointer-events: none;
+  }
+
+  /* Full-bleed 2px hairline progress bar across entire 1440px width */
+  .progress-hit {
+    position: relative;
+    width: 1440px;
+    height: 14px;
+    margin-bottom: -6px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    z-index: 4;
+  }
+
+  .progress-rail {
+    position: relative;
+    width: 1440px;
+    height: 2px;
+    background: rgba(250, 246, 238, 0.16);
+    transition: height 0.14s ease;
+  }
+
+  .progress-hit:hover .progress-rail {
+    height: 4px;
+  }
+
+  .progress-fill {
+    position: relative;
+    height: 100%;
+    width: 36.4%;
+    background: linear-gradient(90deg, var(--terracotta) 0%, #ef7336 62%, var(--gold) 100%);
+    box-shadow: 0 0 14px rgba(227, 78, 50, 0.72), 0 0 6px rgba(240, 179, 66, 0.45);
+  }
+
+  .progress-head {
+    position: absolute;
+    right: -3px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 6px;
+    height: 6px;
+    background: var(--ink);
+    box-shadow: 0 0 10px rgba(240, 179, 66, 0.85);
+    transition: transform 0.14s ease;
+  }
+  .progress-hit:hover .progress-head {
+    transform: translateY(-50%) scale(1.35);
+  }
+
+  .transport-row {
+    width: 1440px;
+    height: 100px;
+    padding: 0 36px 0 36px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+  }
+
+  body.mode-instrumental .transport-row {
+    height: 74px;
+    padding: 0 44px;
+  }
+
+  /* Left: 76x76 crisp album art + Bricolage Grotesque 700 title + artist + album */
+  .track-cluster {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .track-art-76 {
+    width: 76px;
+    height: 76px;
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
+    outline: 1px solid rgba(250, 246, 238, 0.22);
+    outline-offset: -1px;
+  }
+
+  .track-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .track-title {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 21px;
+    line-height: 1.12;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 2px 14px rgba(10, 9, 20, 0.85);
+  }
+
+  .track-artist {
+    margin-top: 3px;
+    font-family: var(--font-ui);
+    font-weight: 500;
+    font-size: 13.5px;
+    color: var(--ink-88);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 12px rgba(10, 9, 20, 0.85);
+  }
+
+  .track-album {
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.04em;
+    color: var(--ink-52);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* In instrumental mode, the 88x88 cover + monumental title sit above the rail,
+     so the lower-left transport slot stays whisper-quiet with codec/signal telemetry */
+  .inst-signal-meta {
+    display: none;
+    align-items: center;
+    gap: 14px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: var(--ink-52);
+  }
+  .inst-signal-dot {
+    width: 6px;
+    height: 6px;
+    background: var(--terracotta);
+    box-shadow: 0 0 10px rgba(227, 78, 50, 0.85);
+  }
+  .inst-signal-sep {
+    width: 1px;
+    height: 12px;
+    background: var(--hairline);
+  }
+
+  body.mode-instrumental .track-cluster {
+    display: none;
+  }
+  body.mode-instrumental .inst-signal-meta {
+    display: flex;
+  }
+
+  /* Center: timestamps + minimal transport controls */
+  .transport-center {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .time-readout {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.03em;
+    color: var(--ink-70);
+    width: 44px;
+    text-shadow: 0 1px 10px rgba(10, 9, 20, 0.9);
+  }
+  .time-readout.elapsed {
+    text-align: right;
+  }
+  .time-readout.total {
+    text-align: left;
+    color: var(--ink-52);
+  }
+
+  .t-btn {
+    width: 34px;
+    height: 34px;
+    border: none;
+    background: transparent;
+    color: var(--ink-70);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: color 0.14s ease, background 0.14s ease;
+  }
+  .t-btn:hover {
+    color: var(--ink);
+    background: rgba(250, 246, 238, 0.08);
+  }
+  .t-btn.active {
+    color: var(--gold);
+  }
+
+  .t-play {
+    width: 42px;
+    height: 42px;
+    border: 1px solid rgba(250, 246, 238, 0.85);
+    background: var(--ink);
+    color: var(--void);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.14s ease, transform 0.1s ease;
+  }
+  .t-play:hover {
+    background: #ffffff;
+  }
+  .t-play:active {
+    transform: scale(0.95);
+  }
+
+  /* Right: stepped volume bars + Queue button */
+  .transport-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 20px;
+  }
+
+  .vol-cluster {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .vol-icon-btn {
+    width: 24px;
+    height: 24px;
+    border: none;
+    background: transparent;
+    color: var(--ink-70);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: color 0.14s ease;
+  }
+  .vol-icon-btn:hover {
+    color: var(--ink);
+  }
+
+  .vol-steps {
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 16px;
+    cursor: pointer;
+  }
+
+  .vol-bar {
+    width: 3px;
+    background: rgba(250, 246, 238, 0.22);
+    transition: background 0.12s ease;
+  }
+  .vol-bar.on {
+    background: var(--ink);
+  }
+  .vol-steps:hover .vol-bar.on {
+    background: var(--gold);
+  }
+
+  .queue-btn {
+    height: 34px;
+    padding: 0 13px;
+    border: 1px solid rgba(250, 246, 238, 0.24);
+    background: transparent;
+    color: var(--ink-88);
+    font-family: var(--font-ui);
+    font-weight: 500;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+  }
+  .queue-btn:hover,
+  .queue-btn.active {
+    border-color: var(--gold);
+    color: var(--ink);
+    background: rgba(240, 179, 66, 0.10);
+  }
+
+  /* ── BORDERLESS FEATHERED QUEUE OVERLAY (TOGGLED VIA QUEUE BUTTON) ─────── */
+  .queue-panel {
+    position: fixed;
+    top: 44px;
+    right: 0;
+    bottom: 108px;
+    width: 340px;
+    z-index: 25;
+    display: none;
+    flex-direction: column;
+    padding: 28px 36px 24px 32px;
+    background: linear-gradient(90deg, rgba(10, 9, 20, 0.00) 0%, rgba(10, 9, 20, 0.84) 22%, rgba(10, 9, 20, 0.94) 100%);
+    border-left: 1px solid rgba(250, 246, 238, 0.12);
+  }
+  body.mode-instrumental .queue-panel {
+    bottom: 82px;
+  }
+  .queue-panel.open {
+    display: flex;
+  }
+
+  .queue-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgba(250, 246, 238, 0.18);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--ink-52);
+  }
+
+  .queue-close {
+    border: none;
+    background: transparent;
+    color: var(--ink-52);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .queue-close:hover {
+    color: var(--ink);
+  }
+
+  .queue-items {
+    margin-top: 6px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .q-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 0;
+    border-bottom: 1px solid rgba(250, 246, 238, 0.09);
+    cursor: pointer;
+    transition: border-color 0.14s ease;
+  }
+  .q-row:hover {
+    border-bottom-color: rgba(240, 179, 66, 0.45);
+  }
+  .q-row.is-now .q-title {
+    color: #ffde8a;
+  }
+
+  .q-info {
+    min-width: 0;
+    padding-right: 12px;
+  }
+  .q-title {
+    font-family: var(--font-ui);
+    font-weight: 600;
+    font-size: 13.5px;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .q-artist {
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    color: var(--ink-52);
+    margin-top: 2px;
+  }
+  .q-dur {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-52);
+    flex-shrink: 0;
+  }
+
+  /* ── HUD RESTORE WHISPER (ONLY WHEN HUD IS HIDDEN) ─────────────────────── */
+  .hud-restore-hint {
+    position: fixed;
+    top: 18px;
+    right: 24px;
+    z-index: 40;
+    padding: 6px 12px;
+    border: 1px solid rgba(250, 246, 238, 0.24);
+    background: rgba(10, 9, 20, 0.56);
+    color: var(--ink-70);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  body.hud-hidden .hud-restore-hint {
+    opacity: 0.65;
+    pointer-events: auto;
+  }
+  body.hud-hidden .hud-restore-hint:hover {
+    opacity: 1;
+    color: var(--ink);
+    border-color: var(--gold);
+  }
+
+  /* ── HAIRLINE STATUS WHISPER ───────────────────────────────────────────── */
+  .whisper-toast {
+    position: fixed;
+    left: 50%;
+    top: 58px;
+    transform: translateX(-50%) translateY(-6px);
+    z-index: 45;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--gold);
+    background: rgba(10, 9, 20, 0.78);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .whisper-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+</style>
+</head>
+<body class="mode-lyrics">
+
+  <!-- Full-bleed 1440x900 8x8 Bayer-dithered generative Turing morphogenesis canvas -->
+  <canvas id="stage-canvas"></canvas>
+
+  <!-- Subtle feathered dark ink scrims (zero cards, zero boxes) -->
+  <div class="scrim-base scrim-chrome"></div>
+  <div class="scrim-base scrim-lyrics"></div>
+  <div class="scrim-base scrim-instrumental"></div>
+
+  <!-- Top whisper-thin floating strip (44px) -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="back-btn" id="btn-back" title="Return to Library">
+        <span class="back-arrow">←</span>
+        <span>Back</span>
+      </button>
+
+      <nav class="viz-tabs" id="viz-tabs" aria-label="Visualizer Mode">
+        <button class="viz-tab active" data-viz="morphogenesis">Morphogenesis</button>
+        <span class="viz-sep">·</span>
+        <button class="viz-tab" data-viz="topography">Topography</button>
+        <span class="viz-sep">·</span>
+        <button class="viz-tab" data-viz="fluid">Fluid</button>
+        <span class="viz-sep">·</span>
+        <button class="viz-tab" data-viz="lattice">Lattice</button>
+        <span class="viz-sep">·</span>
+        <button class="viz-tab" data-viz="strata">Strata</button>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <button class="top-toggle active" id="btn-lyrics" title="Toggle Lyrics Stage [L]">
+        <span class="top-toggle-dot"></span>
+        <span>Lyrics</span>
+      </button>
+      <button class="top-toggle" id="btn-controls" title="Toggle Stage Parameters [C]">
+        <span class="top-toggle-dot"></span>
+        <span>Controls</span>
+      </button>
+      <span class="top-vdiv"></span>
+      <button class="top-toggle" id="btn-hide-hud" title="Hide Interface [H]">
+        <span>Hide HUD</span>
+      </button>
+      <button class="win-close" id="btn-close" title="Close Stage">×</button>
+    </div>
+  </header>
+
+  <!-- MODE 1: Kinetic Word-by-Word Lyrics floating directly over generative art -->
+  <main class="lyrics-stage" id="lyrics-stage">
+    <div class="lyrics-column" id="lyrics-column"></div>
+  </main>
+
+  <!-- MODE 2: Pure Instrumental Stage Monumental Bottom-Left Identity -->
+  <section class="instrumental-monument" id="inst-monument" aria-label="Now Playing">
+    <img class="inst-cover" id="inst-cover" alt="Velocity : Design : Comfort cover">
+    <div class="inst-meta">
+      <h1 class="inst-title" id="inst-title">Velocity</h1>
+      <div class="inst-sub-row">
+        <span class="inst-artist" id="inst-artist">Sweet Trip</span>
+        <span class="inst-album" id="inst-album">Velocity : Design : Comfort · 2003</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Floating Hairline Parameter Strip (always visible in instrumental mode, toggleable in lyrics mode) -->
+  <aside class="param-strip" id="param-strip" aria-label="Visualizer Parameters">
+    <div class="param-row" id="param-palette" title="Cycle Chromatic Palette">
+      <span class="param-key">Palette</span>
+      <span class="param-val">
+        <span class="palette-swatches" id="palette-swatches"></span>
+        <span id="palette-name">Nous</span>
+      </span>
+    </div>
+    <div class="param-row" id="param-pixel" title="Cycle Bayer Pixel Grid">
+      <span class="param-key">Pixel</span>
+      <span class="param-val" id="pixel-val">4px</span>
+    </div>
+    <div class="param-row" id="param-motion" title="Cycle Generative Flow Tempo">
+      <span class="param-key">Motion</span>
+      <span class="param-val">
+        <span class="motion-bars" id="motion-bars"></span>
+        <span id="motion-val">1.0×</span>
+      </span>
+    </div>
+    <div class="param-row" id="param-audio" title="Audio Input Tap">
+      <span class="param-key">Audio</span>
+      <span class="param-val">
+        <span class="pcm-meter"><i></i><i></i><i></i><i></i></span>
+        <span>Direct PCM</span>
+      </span>
+    </div>
+  </aside>
+
+  <!-- Borderless Feathered Queue Drawer -->
+  <aside class="queue-panel" id="queue-panel" aria-label="Up Next">
+    <div class="queue-header">
+      <span>Up Next · Session Queue</span>
+      <button class="queue-close" id="btn-queue-close" title="Close Queue">×</button>
+    </div>
+    <div class="queue-items" id="queue-items"></div>
+  </aside>
+
+  <!-- Bottom Borderless Transport Strip -->
+  <footer class="transport-dock">
+    <!-- Full-bleed 2px hairline progress bar across full 1440px width -->
+    <div class="progress-hit" id="progress-hit" title="Seek">
+      <div class="progress-rail">
+        <div class="progress-fill" id="progress-fill">
+          <div class="progress-head"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="transport-row">
+      <!-- Left: 76x76 crisp cover + Bricolage Grotesque 700 track info (lyrics mode) -->
+      <div class="track-cluster">
+        <img class="track-art-76" id="track-cover" alt="Album Cover">
+        <div class="track-text">
+          <div class="track-title" id="track-title">Feather (feat. Cise Starr &amp; Akin)</div>
+          <div class="track-artist" id="track-artist">Nujabes</div>
+          <div class="track-album" id="track-album">Modal Soul · 2005</div>
+        </div>
+      </div>
+
+      <!-- Left (instrumental mode): quiet signal readout since 88x88 cover + monumental title float above -->
+      <div class="inst-signal-meta" id="inst-signal-meta">
+        <span class="inst-signal-dot"></span>
+        <span>FLAC · 24-BIT / 96 KHZ</span>
+        <span class="inst-signal-sep"></span>
+        <span>TRACK 03 / 12</span>
+      </div>
+
+      <!-- Center: Timestamps + Minimal Transport Controls -->
+      <div class="transport-center">
+        <span class="time-readout elapsed" id="time-elapsed">1:06</span>
+
+        <button class="t-btn" id="btn-shuffle" title="Shuffle">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M2 4.5h3l5.5 7H14M14 4.5h-3.5L9 6.5M2 11.5h3l1.7-2.2"/>
+            <path d="M12.2 2.8L14 4.5l-1.8 1.7M12.2 9.8L14 11.5l-1.8 1.7"/>
+          </svg>
+        </button>
+
+        <button class="t-btn" id="btn-prev" title="Previous Track">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+            <rect x="2.5" y="3" width="1.8" height="10"/>
+            <polygon points="13.5,3 5.5,8 13.5,13"/>
+          </svg>
+        </button>
+
+        <button class="t-play" id="btn-play" title="Play / Pause [Space]">
+          <svg id="icon-pause" width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+            <rect x="3.5" y="2.5" width="3.2" height="11"/>
+            <rect x="9.3" y="2.5" width="3.2" height="11"/>
+          </svg>
+          <svg id="icon-play" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" style="display:none">
+            <polygon points="4,2.5 13.5,8 4,13.5"/>
+          </svg>
+        </button>
+
+        <button class="t-btn" id="btn-next" title="Next Track">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+            <polygon points="2.5,3 10.5,8 2.5,13"/>
+            <rect x="11.7" y="3" width="1.8" height="10"/>
+          </svg>
+        </button>
+
+        <button class="t-btn active" id="btn-repeat" title="Repeat">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M12.5 5H4.5a2 2 0 0 0-2 2v1"/>
+            <path d="M3.5 11h8a2 2 0 0 0 2-2V8"/>
+            <path d="M10.8 3.2L12.7 5l-1.9 1.8"/>
+            <path d="M5.2 9.2L3.3 11l1.9 1.8"/>
+          </svg>
+        </button>
+
+        <span class="time-readout total" id="time-total">2:55</span>
+      </div>
+
+      <!-- Right: Stepped Volume Bars + Queue Button -->
+      <div class="transport-right">
+        <div class="vol-cluster">
+          <button class="vol-icon-btn" id="btn-mute" title="Mute / Unmute">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <polygon points="2.5,6 5.5,6 9,3 9,13 5.5,10 2.5,10" fill="currentColor" stroke="none"/>
+              <path d="M11.2 5.4a3.6 3.6 0 0 1 0 5.2M13 3.6a6.2 6.2 0 0 1 0 8.8"/>
+            </svg>
+          </button>
+          <div class="vol-steps" id="vol-steps" title="Volume"></div>
+        </div>
+
+        <button class="queue-btn" id="btn-queue" title="Toggle Session Queue">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M2 4h12M2 8h9M2 12h6"/>
+          </svg>
+          <span>Queue</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Subtle HUD restore trigger when HUD is hidden -->
+  <button class="hud-restore-hint" id="btn-show-hud">Show HUD [H]</button>
+
+  <!-- Subtle hairline notification whisper -->
+  <div class="whisper-toast" id="whisper-toast"></div>
+
+<script src="./shared-kit.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ── 8x8 ORDERED BAYER THRESHOLD MATRIX ──────────────────────────────────
+  const BAYER8 = new Float32Array([
+     0, 32,  8, 40,  2, 34, 10, 42,
+    48, 16, 56, 24, 50, 18, 58, 26,
+    12, 44,  4, 36, 14, 46,  6, 38,
+    60, 28, 52, 20, 62, 30, 54, 22,
+     3, 35, 11, 43,  1, 33,  9, 41,
+    51, 19, 59, 27, 49, 17, 57, 25,
+    15, 47,  7, 39, 13, 45,  5, 37,
+    63, 31, 55, 23, 61, 29, 53, 21,
+  ].map((v) => (v + 0.5) / 64.0));
+
+  // ── CURATED NOUS TAPESTRY PALETTES ──────────────────────────────────────
+  // Primary default palette uses the exact required 5 Direction A pigments.
+  const PALETTES = [
+    {
+      name: 'Nous',
+      hexes: ['#0a0914', '#2649d6', '#6c2f88', '#e34e32', '#f0b342'],
+    },
+    {
+      name: 'Ember',
+      hexes: ['#0a0914', '#38246e', '#9c2b52', '#e34e32', '#f6cf68'],
+    },
+    {
+      name: 'Cobalt',
+      hexes: ['#080b18', '#1b3bb5', '#4c6bf0', '#b84b82', '#f0b342'],
+    },
+    {
+      name: 'Solstice',
+      hexes: ['#0b0d14', '#1b5e66', '#6c2f88', '#e34e32', '#f5dca0'],
+    },
+  ];
+
+  function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  // ── TRACK & LYRICS DATA ─────────────────────────────────────────────────
+  const TRACKS = {
+    lyrics: {
+      albumId: 'modal',
+      title: 'Feather (feat. Cise Starr & Akin)',
+      artist: 'Nujabes',
+      album: 'Modal Soul · 2005',
+      durationSec: 175,
+      initialElapsedSec: 67.2,
+      signal: 'FLAC · 16-BIT / 44.1 KHZ',
+      indexLabel: 'TRACK 01 / 14',
+    },
+    instrumental: {
+      albumId: 'vdc',
+      title: 'Velocity',
+      artist: 'Sweet Trip',
+      album: 'Velocity : Design : Comfort · 2003',
+      durationSec: 514,
+      initialElapsedSec: 198.0,
+      signal: 'FLAC · 24-BIT / 96 KHZ',
+      indexLabel: 'TRACK 03 / 12',
+    },
+  };
+
+  // Poetic timed word-by-word lyrics for Feather (Nujabes feat. Cise Starr & Akin)
+  const LYRIC_LINES = [
+    {
+      start: 51.0,
+      end: 57.5,
+      words: ['Light', 'as', 'a', 'feather', 'when', "I'm", 'floating', 'through'],
+      subJp: '羽のように軽く、漂いながら',
+      subRomaji: 'hane no yō ni karuku, tadayoinagara',
+    },
+    {
+      start: 57.5,
+      end: 63.5,
+      words: ['Reading', 'through', 'the', 'daily', 'news,', 'measuring', 'the', 'view'],
+      subJp: '日々の知らせを読み、景色を測る',
+      subRomaji: 'hibi no shirase o yomi, keshiki o hakaru',
+    },
+    {
+      start: 63.5,
+      end: 70.5,
+      words: ['Drifting', 'away', 'like', 'a', 'feather', 'in', 'air'],
+      subJp: '風に乗る羽のように、遠く漂う',
+      subRomaji: 'kaze ni noru hane no yō ni, tōku tadayou',
+    },
+    {
+      start: 70.5,
+      end: 77.5,
+      words: ['Letting', 'the', 'words', 'take', 'me', 'far', 'from', 'the', 'glare'],
+      subJp: '言葉に委ねて、喧騒の彼方へ',
+      subRomaji: 'kotoba ni yudanete, kensō no kanata e',
+    },
+    {
+      start: 77.5,
+      end: 84.5,
+      words: ['I', 'treat', 'you', 'better', 'than', 'me,', "that's", 'the', 'heavenly', 'key'],
+      subJp: '自分以上にあなたを想う、それが天の鍵',
+      subRomaji: 'jibun ijō ni anata o omou, sore ga ten no kagi',
+    },
+    {
+      start: 84.5,
+      end: 92.0,
+      words: ['Unlock', 'the', 'rhythm', 'of', 'the', 'soul', 'and', 'let', 'the', 'melody', 'breathe'],
+      subJp: '魂の律動を解き放ち、旋律を息づかせる',
+      subRomaji: 'tamashii no ritsudō o tokihanachi, senritsu o ikizukaseru',
+    },
+  ];
+
+  const QUEUE_TRACKS = {
+    lyrics: [
+      { title: 'Feather (feat. Cise Starr & Akin)', artist: 'Nujabes', dur: '2:55', now: true },
+      { title: 'ordinary joe (feat. Terry Callier)', artist: 'Nujabes', dur: '5:07' },
+      { title: 'reflection eternal', artist: 'Nujabes', dur: '4:17' },
+      { title: 'Luv(sic.) pt3 (feat. Shing02)', artist: 'Nujabes', dur: '5:36' },
+      { title: 'Music is Mine', artist: 'Nujabes', dur: '4:20' },
+      { title: 'Eclipse (feat. Substantial)', artist: 'Nujabes', dur: '3:34' },
+      { title: 'Horizon', artist: 'Nujabes', dur: '7:20' },
+    ],
+    instrumental: [
+      { title: 'Velocity', artist: 'Sweet Trip', dur: '8:34', now: true },
+      { title: 'Fruitcake and Cookies', artist: 'Sweet Trip', dur: '7:58' },
+      { title: 'Sept', artist: 'Sweet Trip', dur: '8:26' },
+      { title: 'Pro : Lov : Ad', artist: 'Sweet Trip', dur: '5:46' },
+      { title: 'Design : 1', artist: 'Sweet Trip', dur: '3:32' },
+      { title: 'International', artist: 'Sweet Trip', dur: '10:21' },
+      { title: 'Chocolate Matter', artist: 'Sweet Trip', dur: '4:03' },
+    ],
+  };
+
+  // ── APP STATE ───────────────────────────────────────────────────────────
+  const state = {
+    mode: 'lyrics',          // 'lyrics' | 'instrumental'
+    viz: 'morphogenesis',    // 'morphogenesis' | 'topography' | 'fluid' | 'lattice' | 'strata'
+    paletteIdx: 0,
+    pixelSize: 4,            // 2 | 4 | 6 | 8
+    motionIdx: 2,            // 0: 0.4x, 1: 0.7x, 2: 1.0x, 3: 1.4x
+    playing: true,
+    elapsedSec: TRACKS.lyrics.initialElapsedSec,
+    volumeSteps: 8,          // 0..10
+    muted: false,
+    controlsOpen: false,
+    hudHidden: false,
+    queueOpen: false,
+    shuffle: false,
+    repeat: true,
+    time: 0,
+  };
+
+  const MOTION_PRESETS = [
+    { label: '0.4×', speed: 0.4, bars: 1 },
+    { label: '0.7×', speed: 0.7, bars: 2 },
+    { label: '1.0×', speed: 1.0, bars: 3 },
+    { label: '1.4×', speed: 1.4, bars: 4 },
+  ];
+  const PIXEL_SIZES = [2, 4, 6, 8];
+
+  // ── SMOOTH VALUE NOISE & FBM FOR POLYCHROME FLOW & OTHER VISUALIZERS ────
+  function hash2(ix, iy) {
+    let n = Math.sin(ix * 127.1 + iy * 311.7) * 43758.5453123;
+    return n - Math.floor(n);
+  }
+
+  function vnoise(x, y) {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy);
+    const b = hash2(ix + 1, iy);
+    const c = hash2(ix, iy + 1);
+    const d = hash2(ix + 1, iy + 1);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  }
+
+  function fbm3(x, y) {
+    let v = 0;
+    let amp = 0.52;
+    for (let i = 0; i < 3; i++) {
+      v += amp * vnoise(x, y);
+      x = x * 2.03 + 11.7;
+      y = y * 2.01 - 7.3;
+      amp *= 0.5;
+    }
+    return v;
+  }
+
+  // ── REAL GRAY-SCOTT TURING REACTION-DIFFUSION SIMULATION ────────────────
+  // 180 x 113 matches exact 1440:900 (16:10) aspect ratio and upsamples
+  // cleanly to the 360 x 225 (4px Bayer pixel) stage canvas.
+  const RD_W = 180;
+  const RD_H = 113;
+  const RD_N = RD_W * RD_H;
+  let rdU = new Float32Array(RD_N);
+  let rdV = new Float32Array(RD_N);
+  let rdU2 = new Float32Array(RD_N);
+  let rdV2 = new Float32Array(RD_N);
+  const rdFeedMap = new Float32Array(RD_N);
+  const rdKillMap = new Float32Array(RD_N);
+
+  function initReactionDiffusion() {
+    rdU.fill(1.0);
+    rdV.fill(0.0);
+
+    // Spatially varying Pearson coral/labyrinth Turing field (f ~ 0.030-0.042, k ~ 0.058-0.062)
+    // Produces organic sinuous biological waves & branching coral veins with zero boxy artifacts
+    for (let y = 0; y < RD_H; y++) {
+      const ny = y / RD_H;
+      for (let x = 0; x < RD_W; x++) {
+        const nx = x / RD_W;
+        const idx = y * RD_W + x;
+        const n1 = fbm3(nx * 2.8 + 1.4, ny * 2.1 - 0.8);
+        const n2 = fbm3(nx * 3.4 - 2.3, ny * 2.5 + 3.1);
+        rdFeedMap[idx] = 0.032 + 0.012 * n1;
+        rdKillMap[idx] = 0.0585 + 0.0032 * n2;
+
+        // Seed dense isotropic organic noise clusters across the entire canvas
+        // so Turing meanders form organically everywhere with no square/grid-aligned fronts
+        const cloud = fbm3(nx * 6.2 + 4.7, ny * 4.4 + 2.3);
+        const grain = hash2(x * 1.7 + 13.1, y * 1.7 + 7.9);
+        if (cloud > 0.48 && grain > 0.42) {
+          rdU[idx] = 0.50 + 0.08 * (grain - 0.5);
+          rdV[idx] = 0.25 + 0.09 * hash2(x + 91, y + 43);
+        }
+      }
+    }
+
+    // Evolve 780 steps so organic coral meanders & Turing labyrinths fully self-organize
+    stepReactionDiffusion(780, 0);
+  }
+
+  function stepReactionDiffusion(steps, phase) {
+    const Du = 0.16;
+    const Dv = 0.08;
+    const W = RD_W;
+    const H = RD_H;
+    const pulse = Math.sin(phase * 1.3) * 0.0008;
+
+    for (let s = 0; s < steps; s++) {
+      for (let y = 0; y < H; y++) {
+        const ym = (y === 0 ? H - 1 : y - 1) * W;
+        const y0 = y * W;
+        const yp = (y === H - 1 ? 0 : y + 1) * W;
+
+        for (let x = 0; x < W; x++) {
+          const xm = x === 0 ? W - 1 : x - 1;
+          const xp = x === W - 1 ? 0 : x + 1;
+          const idx = y0 + x;
+
+          const u = rdU[idx];
+          const v = rdV[idx];
+
+          // 9-point isotropic Laplacian
+          const lapU =
+            (rdU[y0 + xm] + rdU[y0 + xp] + rdU[ym + x] + rdU[yp + x]) * 0.2 +
+            (rdU[ym + xm] + rdU[ym + xp] + rdU[yp + xm] + rdU[yp + xp]) * 0.05 -
+            u;
+          const lapV =
+            (rdV[y0 + xm] + rdV[y0 + xp] + rdV[ym + x] + rdV[yp + x]) * 0.2 +
+            (rdV[ym + xm] + rdV[ym + xp] + rdV[yp + xm] + rdV[yp + xp]) * 0.05 -
+            v;
+
+          const uvv = u * v * v;
+          const f = rdFeedMap[idx] + pulse;
+          const k = rdKillMap[idx];
+
+          let nu = u + (Du * lapU - uvv + f * (1.0 - u));
+          let nv = v + (Dv * lapV + uvv - (f + k) * v);
+
+          if (nu < 0) nu = 0; else if (nu > 1) nu = 1;
+          if (nv < 0) nv = 0; else if (nv > 1) nv = 1;
+
+          rdU2[idx] = nu;
+          rdV2[idx] = nv;
+        }
+      }
+
+      // Swap ping-pong buffers
+      const tmpU = rdU; rdU = rdU2; rdU2 = tmpU;
+      const tmpV = rdV; rdV = rdV2; rdV2 = tmpV;
+    }
+  }
+
+  // Bilinear sample of Reaction-Diffusion V field with subtle organic flow warp
+  function sampleRD(u, v) {
+    let fx = u * RD_W;
+    let fy = v * RD_H;
+    fx = ((fx % RD_W) + RD_W) % RD_W;
+    fy = ((fy % RD_H) + RD_H) % RD_H;
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const x1 = (x0 + 1) % RD_W;
+    const y1 = (y0 + 1) % RD_H;
+    const tx = fx - x0;
+    const ty = fy - y0;
+
+    const r0 = y0 * RD_W;
+    const r1 = y1 * RD_W;
+    const a = rdV[r0 + x0];
+    const b = rdV[r0 + x1];
+    const c = rdV[r1 + x0];
+    const d = rdV[r1 + x1];
+    return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty;
+  }
+
+  // ── BAYER-DITHERED RENDERER (ALL 5 VISUALIZER MODES) ────────────────────
+  const canvas = document.getElementById('stage-canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let gw = 360;
+  let gh = 225;
+  let imgData = null;
+
+  function resizePixelBuffer() {
+    gw = Math.ceil(1440 / state.pixelSize);
+    gh = Math.ceil(900 / state.pixelSize);
+    canvas.width = gw;
+    canvas.height = gh;
+    imgData = ctx.createImageData(gw, gh);
+  }
+
+  function renderFrame(t) {
+    const palHexes = PALETTES[state.paletteIdx].hexes;
+    const pal = palHexes.map(hexToRgb);
+    const nSeg = pal.length - 1;
+    const data = imgData.data;
+    const viz = state.viz;
+    const invW = 1 / gw;
+    const invH = 1 / gh;
+
+    // Gentle audio-reactive energy envelope (richer pulse in instrumental mode)
+    const beatPulse =
+      0.5 +
+      0.32 * Math.sin(t * 2.4) +
+      0.18 * Math.sin(t * 4.8 + 1.1);
+    const modeBoost = state.mode === 'instrumental' ? 0.065 : 0.0;
+
+    for (let y = 0; y < gh; y++) {
+      const ny = y * invH;
+      const bRow = (y & 7) << 3;
+
+      for (let x = 0; x < gw; x++) {
+        const nx = x * invW;
+        let val = 0;
+
+        if (viz === 'morphogenesis') {
+          // Multi-octave organic fluid domain warp bends the Turing coral labyrinth
+          // into sweeping, biological museum-grade polychrome currents
+          const wx0 = fbm3(nx * 2.5 + 1.2 + t * 0.055, ny * 1.8 - 0.6 - t * 0.04) - 0.5;
+          const wy0 = fbm3(nx * 2.4 - 2.3 - t * 0.045, ny * 1.9 + 1.7 + t * 0.05) - 0.5;
+          const warpX = wx0 * 0.24 + Math.sin(ny * 4.6 + t * 0.24) * 0.025;
+          const warpY = wy0 * 0.24 + Math.cos(nx * 4.2 - t * 0.20) * 0.025;
+
+          const su = nx + warpX;
+          const sv = ny + warpY;
+          const vCell = sampleRD(su, sv);
+          const vOffset = sampleRD(su + 0.011, sv - 0.009);
+
+          // Organic coral ridge & luminous diffusion halo
+          const ridge = Math.min(1.0, Math.pow(Math.max(0, vCell * 3.1), 0.88));
+          const halo = Math.min(1.0, Math.abs(vCell - vOffset) * 5.8);
+
+          // Broad polychrome flow field spanning deep midnight indigo -> cobalt -> violet
+          // so every color stop across the 5-pigment tapestry breathes with velvety depth
+          const macro = fbm3(nx * 2.6 + wx0 * 1.5 + t * 0.04, ny * 1.9 + wy0 * 1.5 - t * 0.035);
+          const swell = 0.5 + 0.5 * Math.sin((nx * 2.4 - ny * 1.6 + macro * 2.6) * Math.PI + t * 0.18);
+
+          // Sculpted compositional light: deeper midnight indigo anchor behind left lyrics,
+          // sweeping polychrome violet/terracotta/gold bloom across center-right
+          const focusX = state.mode === 'lyrics' ? 0.66 : 0.54;
+          const focusY = state.mode === 'lyrics' ? 0.46 : 0.44;
+          const dFocus = Math.hypot((nx - focusX) * 1.12, (ny - focusY) * 1.05);
+          const bloom = Math.max(0, 1.0 - dFocus * 0.92);
+
+          // Map cleanly across all 5 stops:
+          // 0.00-0.25: #0a0914 (midnight indigo) <-> #2649d6 (cobalt)
+          // 0.25-0.50: #2649d6 (cobalt) <-> #6c2f88 (violet)
+          // 0.50-0.75: #6c2f88 (violet) <-> #e34e32 (terracotta)
+          // 0.75-1.00: #e34e32 (terracotta) <-> #f0b342 (warm gold)
+          const baseTone = macro * 0.36 + swell * 0.24 - 0.14;
+          val =
+            baseTone +
+            ridge * (0.44 + 0.20 * bloom + 0.05 * beatPulse) +
+            halo * 0.12 +
+            bloom * 0.10 +
+            modeBoost;
+        } else if (viz === 'topography') {
+          const sx = nx * 3.4;
+          const sy = ny * 2.2;
+          const wx = fbm3(sx + t * 0.12, sy - t * 0.08) * 1.25;
+          const wy = fbm3(sx - 2.4 - t * 0.09, sy + 1.9 + t * 0.11) * 1.25;
+          const h = fbm3(sx + wx, sy + wy);
+          const bands = Math.abs(Math.sin((h * 11.5 + t * 0.25) * Math.PI));
+          const contour = bands > 0.92 ? 0.28 : 0.0;
+          val = (h - 0.12) * 1.22 + contour + beatPulse * 0.05;
+        } else if (viz === 'fluid') {
+          const sx = nx * 3.1;
+          const sy = ny * 2.0;
+          const qx = fbm3(sx + t * 0.18, sy + 1.2);
+          const qy = fbm3(sx + 4.3, sy - t * 0.16);
+          const rx = fbm3(sx + 2.4 * qx + t * 0.14, sy + 2.4 * qy - 1.7);
+          const ry = fbm3(sx + 2.4 * qy - 2.1, sy + 2.4 * qx + t * 0.12);
+          val = fbm3(sx + 2.1 * rx, sy + 2.1 * ry) * 1.32 - 0.14 + 0.06 * Math.sin((rx - ry) * 8 + t);
+        } else if (viz === 'lattice') {
+          const cx = (nx - 0.5) * 10.0;
+          const cy = (ny - 0.5) * 6.25;
+          let sum = 0;
+          const angles = [0, 1.0472, 2.0944, 0.5236, 1.5708];
+          for (let a = 0; a < angles.length; a++) {
+            const ang = angles[a] + t * 0.07 * (a % 2 === 0 ? 1 : -1);
+            sum += Math.cos((cx * Math.cos(ang) + cy * Math.sin(ang)) * 1.65 + t * 0.65);
+          }
+          const rdMod = sampleRD(nx, ny) * 1.4;
+          val = 0.5 + sum * 0.115 + rdMod * 0.22 + beatPulse * 0.05;
+        } else {
+          // Strata: sweeping spectrographic geological ribbons
+          const warp = fbm3(nx * 2.6 + t * 0.18, ny * 1.8) * 0.26;
+          const yw = ny + warp + Math.sin(nx * 7.5 + t * 0.85) * 0.045;
+          const strata = Math.sin(yw * 26.0 - t * 0.9) * 0.5 + 0.5;
+          const ridge = Math.pow(strata, 1.5);
+          const env = 0.25 + 0.75 * Math.sin(ny * Math.PI);
+          val = ridge * 0.68 * env + fbm3(nx * 3.8 - t * 0.15, ny * 2.2) * 0.42 + beatPulse * 0.05;
+        }
+
+        // Clamp and quantize through 8x8 ordered Bayer threshold matrix
+        if (val < 0) val = 0;
+        else if (val > 0.999) val = 0.999;
+
+        const scaled = val * nSeg;
+        const lo = scaled | 0;
+        const hi = lo < nSeg ? lo + 1 : nSeg;
+        const frac = scaled - lo;
+        const bayer = BAYER8[bRow | (x & 7)];
+        const col = frac > bayer ? pal[hi] : pal[lo];
+
+        const p = (y * gw + x) << 2;
+        data[p] = col[0];
+        data[p + 1] = col[1];
+        data[p + 2] = col[2];
+        data[p + 3] = 255;
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  // ── UI RENDERING HELPERS ────────────────────────────────────────────────
+  function formatTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r < 10 ? '0' : ''}${r}`;
+  }
+
+  let toastTimer = null;
+  function showToast(text) {
+    const el = document.getElementById('whisper-toast');
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+  }
+
+  function renderPaletteControl() {
+    const pal = PALETTES[state.paletteIdx];
+    const sw = document.getElementById('palette-swatches');
+    sw.innerHTML = pal.hexes.map((h) => `<i style="background:${h}"></i>`).join('');
+    document.getElementById('palette-name').textContent = pal.name;
+  }
+
+  function renderMotionControl() {
+    const preset = MOTION_PRESETS[state.motionIdx];
+    const container = document.getElementById('motion-bars');
+    container.innerHTML = [5, 7, 9, 11]
+      .map((h, i) => `<i class="${i < preset.bars ? 'on' : ''}" style="height:${h}px"></i>`)
+      .join('');
+    document.getElementById('motion-val').textContent = preset.label;
+  }
+
+  function renderVolumeSteps() {
+    const container = document.getElementById('vol-steps');
+    const active = state.muted ? 0 : state.volumeSteps;
+    let html = '';
+    for (let i = 1; i <= 10; i++) {
+      const h = 4 + Math.round((i / 10) * 12);
+      html += `<span class="vol-bar${i <= active ? ' on' : ''}" data-step="${i}" style="height:${h}px"></span>`;
+    }
+    container.innerHTML = html;
+  }
+
+  function renderQueue() {
+    const list = QUEUE_TRACKS[state.mode];
+    const container = document.getElementById('queue-items');
+    container.innerHTML = list
+      .map(
+        (item, idx) => `
+        <div class="q-row${item.now ? ' is-now' : ''}" data-qidx="${idx}">
+          <div class="q-info">
+            <div class="q-title">${item.title}</div>
+            <div class="q-artist">${item.artist}</div>
+          </div>
+          <div class="q-dur">${item.dur}</div>
+        </div>`
+      )
+      .join('');
+  }
+
+  function updateTransportUI() {
+    const tr = TRACKS[state.mode];
+    const pct = Math.max(0, Math.min(100, (state.elapsedSec / tr.durationSec) * 100));
+    document.getElementById('progress-fill').style.width = `${pct.toFixed(2)}%`;
+    document.getElementById('time-elapsed').textContent = formatTime(state.elapsedSec);
+    document.getElementById('time-total').textContent = formatTime(tr.durationSec);
+  }
+
+  function renderLyrics() {
+    if (state.mode !== 'lyrics') return;
+    const t = state.elapsedSec;
+    const container = document.getElementById('lyrics-column');
+
+    // Determine active line index
+    let activeIdx = 2;
+    for (let i = 0; i < LYRIC_LINES.length; i++) {
+      if (t >= LYRIC_LINES[i].start && t < LYRIC_LINES[i].end) {
+        activeIdx = i;
+        break;
+      } else if (t >= LYRIC_LINES[LYRIC_LINES.length - 1].end) {
+        activeIdx = LYRIC_LINES.length - 1;
+      } else if (t < LYRIC_LINES[0].start) {
+        activeIdx = 0;
+      }
+    }
+
+    let html = '';
+    for (let i = 0; i < LYRIC_LINES.length; i++) {
+      const line = LYRIC_LINES[i];
+      const delta = i - activeIdx;
+
+      if (delta === 0) {
+        const lineDur = Math.max(0.1, line.end - line.start);
+        const rawProg = (t - line.start) / lineDur;
+        const prog = Math.max(0, Math.min(0.999, rawProg));
+        const wordPos = prog * line.words.length;
+        const curWord = Math.min(line.words.length - 1, Math.floor(wordPos));
+
+        const wordsHtml = line.words
+          .map((w, wi) => {
+            const cls = wi < curWord ? 'spoken' : wi === curWord ? 'current' : 'pending';
+            return `<span class="lyric-word ${cls}">${w}</span>`;
+          })
+          .join('');
+
+        html += `
+          <div class="lyric-line is-active" data-line="${i}">
+            <div>${wordsHtml}</div>
+            <div class="lyric-subline">
+              <span class="lyric-sub-jp">${line.subJp}</span>
+              <span class="lyric-sub-dash"></span>
+              <span>${line.subRomaji}</span>
+            </div>
+          </div>`;
+      } else {
+        let cls = 'is-upcoming';
+        if (delta <= -2) cls = 'is-past-far';
+        else if (delta === -1) cls = 'is-past';
+        else if (delta === 1) cls = 'is-upcoming-near';
+        else if (delta === 2) cls = 'is-upcoming';
+        else cls = 'is-upcoming-far';
+
+        html += `<div class="lyric-line ${cls}" data-line="${i}">${line.words.join(' ')}</div>`;
+      }
+    }
+
+    container.innerHTML = html;
+  }
+
+  function applyTrackMetadata() {
+    const tr = TRACKS[state.mode];
+    const coverUrl = window.SYNAPSE_ART.coverDataUrl(tr.albumId, 180);
+
+    document.getElementById('track-cover').src = coverUrl;
+    document.getElementById('track-title').textContent = tr.title;
+    document.getElementById('track-artist').textContent = tr.artist;
+    document.getElementById('track-album').textContent = tr.album;
+
+    if (state.mode === 'instrumental') {
+      document.getElementById('inst-cover').src = coverUrl;
+      document.getElementById('inst-title').textContent = tr.title;
+      document.getElementById('inst-artist').textContent = tr.artist;
+      document.getElementById('inst-album').textContent = tr.album;
+      document.getElementById('inst-signal-meta').innerHTML = `
+        <span class="inst-signal-dot"></span>
+        <span>${tr.signal}</span>
+        <span class="inst-signal-sep"></span>
+        <span>${tr.indexLabel}</span>
+      `;
+    }
+  }
+
+  function syncBodyClasses() {
+    document.body.classList.toggle('mode-lyrics', state.mode === 'lyrics');
+    document.body.classList.toggle('mode-instrumental', state.mode === 'instrumental');
+    document.body.classList.toggle('controls-open', state.controlsOpen);
+    document.body.classList.toggle('hud-hidden', state.hudHidden);
+    document.body.classList.toggle('paused', !state.playing);
+
+    document.getElementById('btn-lyrics').classList.toggle('active', state.mode === 'lyrics');
+    document.getElementById('btn-controls').classList.toggle('active', state.controlsOpen);
+    document.getElementById('btn-queue').classList.toggle('active', state.queueOpen);
+    document.getElementById('queue-panel').classList.toggle('open', state.queueOpen);
+
+    document.getElementById('icon-pause').style.display = state.playing ? '' : 'none';
+    document.getElementById('icon-play').style.display = state.playing ? 'none' : '';
+  }
+
+  // ── PUBLIC MODE SWITCHER API ────────────────────────────────────────────
+  window.showMode = function (mode) {
+    const nextMode = mode === 'instrumental' ? 'instrumental' : 'lyrics';
+    state.mode = nextMode;
+    state.elapsedSec = TRACKS[nextMode].initialElapsedSec;
+    // In instrumental mode, showcase the floating hairline parameter strip by default;
+    // in lyrics mode keep the right field open and uncluttered unless toggled.
+    state.controlsOpen = nextMode === 'instrumental';
+    state.hudHidden = false;
+    state.queueOpen = false;
+
+    applyTrackMetadata();
+    syncBodyClasses();
+    updateTransportUI();
+    renderQueue();
+    if (nextMode === 'lyrics') renderLyrics();
+    renderFrame(state.time);
+  };
+
+  // ── INTERACTIONS ────────────────────────────────────────────────────────
+  document.getElementById('viz-tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.viz-tab');
+    if (!btn) return;
+    state.viz = btn.dataset.viz;
+    document.querySelectorAll('.viz-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    renderFrame(state.time);
+    showToast(`Visualizer · ${btn.textContent}`);
+  });
+
+  document.getElementById('btn-lyrics').addEventListener('click', () => {
+    window.showMode(state.mode === 'lyrics' ? 'instrumental' : 'lyrics');
+  });
+
+  document.getElementById('btn-controls').addEventListener('click', () => {
+    state.controlsOpen = !state.controlsOpen;
+    if (state.controlsOpen) state.queueOpen = false;
+    syncBodyClasses();
+  });
+
+  document.getElementById('btn-hide-hud').addEventListener('click', () => {
+    state.hudHidden = true;
+    state.queueOpen = false;
+    syncBodyClasses();
+  });
+
+  document.getElementById('btn-show-hud').addEventListener('click', () => {
+    state.hudHidden = false;
+    syncBodyClasses();
+  });
+
+  canvas.addEventListener('click', () => {
+    if (state.hudHidden) {
+      state.hudHidden = false;
+      syncBodyClasses();
+    }
+  });
+
+  document.getElementById('btn-back').addEventListener('click', () => {
+    showToast('Returning to Library');
+  });
+
+  document.getElementById('btn-close').addEventListener('click', () => {
+    showToast('Exiting Fullscreen Stage');
+  });
+
+  // Clicking a lyric line seeks directly to that poetic line
+  document.getElementById('lyrics-column').addEventListener('click', (e) => {
+    const row = e.target.closest('.lyric-line');
+    if (!row) return;
+    const idx = parseInt(row.dataset.line, 10);
+    if (!Number.isNaN(idx) && LYRIC_LINES[idx]) {
+      state.elapsedSec = LYRIC_LINES[idx].start + 1.2;
+      updateTransportUI();
+      renderLyrics();
+    }
+  });
+
+  // Floating hairline parameter strip controls
+  document.getElementById('param-palette').addEventListener('click', () => {
+    state.paletteIdx = (state.paletteIdx + 1) % PALETTES.length;
+    renderPaletteControl();
+    renderFrame(state.time);
+  });
+
+  document.getElementById('param-pixel').addEventListener('click', () => {
+    const cur = PIXEL_SIZES.indexOf(state.pixelSize);
+    state.pixelSize = PIXEL_SIZES[(cur + 1) % PIXEL_SIZES.length];
+    document.getElementById('pixel-val').textContent = `${state.pixelSize}px`;
+    resizePixelBuffer();
+    renderFrame(state.time);
+  });
+
+  document.getElementById('param-motion').addEventListener('click', () => {
+    state.motionIdx = (state.motionIdx + 1) % MOTION_PRESETS.length;
+    renderMotionControl();
+  });
+
+  document.getElementById('param-audio').addEventListener('click', () => {
+    showToast('Audio Tap · Direct PCM 32-bit Float');
+  });
+
+  // Transport controls
+  document.getElementById('btn-play').addEventListener('click', () => {
+    state.playing = !state.playing;
+    syncBodyClasses();
+  });
+
+  document.getElementById('btn-prev').addEventListener('click', () => {
+    state.elapsedSec = TRACKS[state.mode].initialElapsedSec;
+    updateTransportUI();
+    renderLyrics();
+  });
+
+  document.getElementById('btn-next').addEventListener('click', () => {
+    window.showMode(state.mode === 'lyrics' ? 'instrumental' : 'lyrics');
+  });
+
+  document.getElementById('btn-shuffle').addEventListener('click', (e) => {
+    state.shuffle = !state.shuffle;
+    e.currentTarget.classList.toggle('active', state.shuffle);
+  });
+
+  document.getElementById('btn-repeat').addEventListener('click', (e) => {
+    state.repeat = !state.repeat;
+    e.currentTarget.classList.toggle('active', state.repeat);
+  });
+
+  // Full-bleed hairline progress scrubber
+  document.getElementById('progress-hit').addEventListener('click', (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    state.elapsedSec = frac * TRACKS[state.mode].durationSec;
+    updateTransportUI();
+    renderLyrics();
+  });
+
+  // Stepped volume bars
+  document.getElementById('vol-steps').addEventListener('click', (e) => {
+    const bar = e.target.closest('.vol-bar');
+    if (!bar) return;
+    state.volumeSteps = parseInt(bar.dataset.step, 10);
+    state.muted = false;
+    renderVolumeSteps();
+  });
+
+  document.getElementById('btn-mute').addEventListener('click', () => {
+    state.muted = !state.muted;
+    renderVolumeSteps();
+  });
+
+  // Queue drawer
+  document.getElementById('btn-queue').addEventListener('click', () => {
+    state.queueOpen = !state.queueOpen;
+    if (state.queueOpen && state.mode === 'lyrics') state.controlsOpen = false;
+    syncBodyClasses();
+  });
+
+  document.getElementById('btn-queue-close').addEventListener('click', () => {
+    state.queueOpen = false;
+    syncBodyClasses();
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      state.playing = !state.playing;
+      syncBodyClasses();
+    } else if (e.key === 'l' || e.key === 'L') {
+      window.showMode(state.mode === 'lyrics' ? 'instrumental' : 'lyrics');
+    } else if (e.key === 'c' || e.key === 'C') {
+      state.controlsOpen = !state.controlsOpen;
+      syncBodyClasses();
+    } else if (e.key === 'h' || e.key === 'H' || e.key === 'Escape') {
+      state.hudHidden = e.key === 'Escape' ? false : !state.hudHidden;
+      syncBodyClasses();
+    } else if (e.key >= '1' && e.key <= '5') {
+      const modes = ['morphogenesis', 'topography', 'fluid', 'lattice', 'strata'];
+      const chosen = modes[parseInt(e.key, 10) - 1];
+      state.viz = chosen;
+      document.querySelectorAll('.viz-tab').forEach((b) =>
+        b.classList.toggle('active', b.dataset.viz === chosen)
+      );
+      renderFrame(state.time);
+    }
+  });
+
+  // ── ANIMATION LOOP ──────────────────────────────────────────────────────
+  let lastTs = performance.now();
+  let frameCount = 0;
+
+  function tick(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+
+    const motionSpeed = MOTION_PRESETS[state.motionIdx].speed;
+    const effectiveSpeed = state.playing ? motionSpeed : motionSpeed * 0.16;
+    state.time += dt * effectiveSpeed;
+
+    // Continuously evolve Turing reaction-diffusion in morphogenesis mode
+    if (state.viz === 'morphogenesis' && frameCount % 2 === 0) {
+      stepReactionDiffusion(state.playing ? 2 : 1, state.time);
+    }
+
+    // Advance playback clock & kinetic lyrics smoothly
+    if (state.playing) {
+      const tr = TRACKS[state.mode];
+      state.elapsedSec += dt;
+      if (state.mode === 'lyrics') {
+        // Loop gently through the poetic chorus excerpt so kinetic words stay alive
+        if (state.elapsedSec >= 91.5) state.elapsedSec = 51.5;
+        if (frameCount % 3 === 0) renderLyrics();
+      } else if (state.elapsedSec >= tr.durationSec) {
+        state.elapsedSec = 0;
+      }
+      if (frameCount % 6 === 0) updateTransportUI();
+    }
+
+    // Render Bayer-dithered generative art at steady smooth framerate
+    if (frameCount % 2 === 0) {
+      renderFrame(state.time);
+    }
+
+    frameCount++;
+    requestAnimationFrame(tick);
+  }
+
+  // ── BOOTSTRAP ───────────────────────────────────────────────────────────
+  resizePixelBuffer();
+  initReactionDiffusion();
+  renderPaletteControl();
+  renderMotionControl();
+  renderVolumeSteps();
+  window.showMode('lyrics');
+
+  window.__READY__ = true;
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,861 @@
+import { create } from 'zustand';
+import type {
+  AlbumSummary,
+  AppSettings,
+  LyricsDocument,
+  PlaybackSnapshot,
+  Playlist,
+  ProviderStatus,
+  RepeatMode,
+  SpotifySyncReport,
+  Track,
+} from '../types/synapse';
+import {
+  bridge,
+  onSettingsChanged,
+  type ScanProgressEvent,
+  type ToastEvent,
+} from '../services/bridge';
+import { extractAlbumPalette } from '../services/artPipeline';
+import { audioStreamBridge } from '../services/audioStream';
+import { useThemeStore } from './themeStore';
+import { useVisualizerStore } from './visualizerStore';
+import { useNavigationStore } from './navigationStore';
+
+export interface ToastItem extends ToastEvent {
+  id: string;
+  createdAt: number;
+}
+
+const EMPTY_SNAPSHOT: PlaybackSnapshot = {
+  isPlaying: false,
+  isBuffering: false,
+  currentTrack: null,
+  positionMs: 0,
+  durationMs: 0,
+  volume: 0.78,
+  muted: false,
+  shuffle: false,
+  repeatMode: 'off',
+  queue: [],
+  queueIndex: -1,
+  audioCaptureActive: 'Idle',
+  error: null,
+};
+
+let initPromise: Promise<void> | null = null;
+let unsubscribers: Array<() => void> = [];
+let trackChangeSeq = 0;
+let lastResolvedTrackId: string | null = null;
+let toastSeq = 0;
+
+function sameIdSequence<T extends { id: string }>(prev: T[], next: T[]): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    if (prev[i].id !== next[i].id) return false;
+  }
+  return true;
+}
+
+function samePlaylists(prev: Playlist[], next: Playlist[]): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.trackCount !== b.trackCount ||
+      a.name !== b.name ||
+      a.updatedAt !== b.updatedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface PlayerStoreState {
+  // Full PlaybackSnapshot + top-level flat accessors kept in atomic sync
+  snapshot: PlaybackSnapshot;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  currentTrack: Track | null;
+  positionMs: number;
+  durationMs: number;
+  volume: number;
+  muted: boolean;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  queue: Track[];
+  queueIndex: number;
+  priorityCount: number;
+  audioCaptureActive: string;
+  error: string | null;
+
+  // Lyrics, providers, library, settings, toasts
+  lyrics: LyricsDocument | null;
+  lyricsLoading: boolean;
+  providerStatus: ProviderStatus | null;
+  settings: AppSettings | null;
+  savedAlbumIds: Set<string>;
+  savedAlbums: AlbumSummary[];
+  favoriteTrackIds: Set<string>;
+  favoriteTracks: Track[];
+  playlists: Playlist[];
+  scanProgress: ScanProgressEvent | null;
+  toasts: ToastItem[];
+  initialized: boolean;
+
+  // Lifecycle
+  init: () => Promise<void>;
+  dispose: () => void;
+
+  // Playback & Queue actions
+  playTrack: (track: Track, queue?: Track[], startIndex?: number) => Promise<void>;
+  playAlbum: (albumId: string, startIndex?: number) => Promise<void>;
+  togglePlayPause: () => Promise<void>;
+  next: () => Promise<void>;
+  prev: () => Promise<void>;
+  seek: (positionMs: number) => Promise<void>;
+  setVolume: (volume: number) => Promise<void>;
+  toggleMute: () => Promise<void>;
+  toggleShuffle: () => Promise<void>;
+  cycleRepeat: () => Promise<void>;
+  queueAddNext: (track: Track) => Promise<void>;
+  queueAddEnd: (track: Track) => Promise<void>;
+  queueAddTracksNext: (tracks: Track[], label?: string) => Promise<void>;
+  queueAddTracksEnd: (tracks: Track[], label?: string) => Promise<void>;
+  queueClearPriority: () => Promise<void>;
+  queueRemove: (index: number) => Promise<void>;
+  queueMove: (fromIndex: number, toIndex: number) => Promise<void>;
+  queueJump: (index: number) => Promise<void>;
+  queueClear: () => Promise<void>;
+
+  // Library & Playlist actions
+  toggleSaveAlbum: (album: AlbumSummary) => Promise<boolean>;
+  toggleFavoriteTrack: (track: Track) => Promise<boolean>;
+  createPlaylist: (name: string, description?: string) => Promise<Playlist>;
+  renamePlaylist: (playlistId: string, name: string, description?: string) => Promise<Playlist>;
+  deletePlaylist: (playlistId: string) => Promise<void>;
+  addTrackToPlaylist: (playlistId: string, track: Track) => Promise<Playlist>;
+  removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<Playlist>;
+  refreshLibrary: () => Promise<void>;
+  refreshProviderStatus: () => Promise<void>;
+  syncSpotifyLibrary: () => Promise<SpotifySyncReport | null>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+
+  // Notifications
+  pushToast: (level: ToastEvent['level'], message: string) => void;
+  dismissToast: (id: string) => void;
+}
+
+export const usePlayerStore = create<PlayerStoreState>((set, get) => {
+  const handleTrackChanged = (track: Track | null) => {
+    const nextId = track?.id ?? null;
+    if (nextId === lastResolvedTrackId) return;
+    lastResolvedTrackId = nextId;
+
+    const seq = ++trackChangeSeq;
+
+    if (!track) {
+      set({ lyrics: null, lyricsLoading: false });
+      useThemeStore.getState().resetSpotInks();
+      return;
+    }
+
+    // 1. Extract OKLab album spot inks & 5-tone palette
+    if (track.artworkUrl) {
+      void extractAlbumPalette(track.artworkUrl)
+        .then((palette) => {
+          if (seq !== trackChangeSeq) return;
+          useThemeStore.getState().setAlbumPalette(palette);
+        })
+        .catch(() => {});
+    } else {
+      useThemeStore.getState().resetSpotInks();
+    }
+
+    // 2. Immediately clear previous track's lyrics so stale lyrics NEVER flash or overlay!
+    set({ lyrics: null, lyricsLoading: true });
+    void bridge
+      .getLyrics(track)
+      .then((doc) => {
+        if (seq !== trackChangeSeq) return;
+        set({ lyrics: doc, lyricsLoading: false });
+      })
+      .catch(() => {
+        if (seq !== trackChangeSeq) return;
+        set({
+          lyrics: {
+            trackId: track.id,
+            source: 'none',
+            hasWordSync: false,
+            hasLineSync: false,
+            isInstrumental: false,
+            language: null,
+            lines: [],
+            plainText: null,
+          },
+          lyricsLoading: false,
+        });
+      });
+  };
+
+  const applySnapshot = (snap: PlaybackSnapshot, nextPriorityOverride?: number) => {
+    const normalized: PlaybackSnapshot = {
+      ...EMPTY_SNAPSHOT,
+      ...snap,
+      queue: Array.isArray(snap.queue) ? snap.queue : [],
+      error: snap.error ?? null,
+    };
+
+    const prevState = get();
+    const maxRemaining = Math.max(
+      0,
+      normalized.queue.length - (normalized.queueIndex >= 0 ? normalized.queueIndex + 1 : 0)
+    );
+    let nextPriority =
+      nextPriorityOverride !== undefined ? nextPriorityOverride : prevState.priorityCount;
+    if (nextPriorityOverride === undefined) {
+      if (normalized.queue.length === 0) {
+        nextPriority = 0;
+      } else if (
+        prevState.queueIndex >= 0 &&
+        normalized.queueIndex > prevState.queueIndex &&
+        prevState.queue.length === normalized.queue.length
+      ) {
+        nextPriority = Math.max(0, nextPriority - (normalized.queueIndex - prevState.queueIndex));
+      }
+    }
+    nextPriority = Math.max(0, Math.min(nextPriority, maxRemaining));
+
+    set({
+      snapshot: normalized,
+      isPlaying: normalized.isPlaying,
+      isBuffering: normalized.isBuffering,
+      currentTrack: normalized.currentTrack,
+      positionMs: normalized.positionMs,
+      durationMs: normalized.durationMs,
+      volume: normalized.volume,
+      muted: normalized.muted,
+      shuffle: normalized.shuffle,
+      repeatMode: normalized.repeatMode,
+      queue: normalized.queue,
+      queueIndex: normalized.queueIndex,
+      priorityCount: nextPriority,
+      audioCaptureActive: normalized.audioCaptureActive,
+      error: normalized.error ?? null,
+    });
+
+    audioStreamBridge.setPreviewPlaybackState({
+      isPlaying: normalized.isPlaying,
+      trackId: normalized.currentTrack?.id ?? null,
+      positionMs: normalized.positionMs,
+      durationMs: normalized.durationMs,
+      captureModeLabel: normalized.audioCaptureActive,
+    });
+
+    handleTrackChanged(normalized.currentTrack);
+  };
+
+  return {
+    snapshot: EMPTY_SNAPSHOT,
+    isPlaying: EMPTY_SNAPSHOT.isPlaying,
+    isBuffering: EMPTY_SNAPSHOT.isBuffering,
+    currentTrack: EMPTY_SNAPSHOT.currentTrack,
+    positionMs: EMPTY_SNAPSHOT.positionMs,
+    durationMs: EMPTY_SNAPSHOT.durationMs,
+    volume: EMPTY_SNAPSHOT.volume,
+    muted: EMPTY_SNAPSHOT.muted,
+    shuffle: EMPTY_SNAPSHOT.shuffle,
+    repeatMode: EMPTY_SNAPSHOT.repeatMode,
+    queue: EMPTY_SNAPSHOT.queue,
+    queueIndex: EMPTY_SNAPSHOT.queueIndex,
+    priorityCount: 0,
+    audioCaptureActive: EMPTY_SNAPSHOT.audioCaptureActive,
+    error: null,
+
+    lyrics: null,
+    lyricsLoading: false,
+    providerStatus: null,
+    settings: null,
+    savedAlbumIds: new Set<string>(),
+    savedAlbums: [],
+    favoriteTrackIds: new Set<string>(),
+    favoriteTracks: [],
+    playlists: [],
+    scanProgress: null,
+    toasts: [],
+    initialized: false,
+
+    init: async () => {
+      if (get().initialized) return;
+      if (initPromise) return initPromise;
+
+      initPromise = (async () => {
+        try {
+          // 1. Hydrate settings into theme & visualizer stores first
+          const settings = await bridge.getSettings();
+          set({ settings });
+          useThemeStore.getState().hydrateFromSettings(settings);
+          useVisualizerStore.getState().hydrateFromSettings(settings);
+
+          // 2. Keep playerStore.settings synced whenever themeStore/visualizerStore patch settings
+          const unsubSettings = onSettingsChanged((nextSettings) => {
+            set({ settings: nextSettings });
+          });
+
+          // 3. Subscribe to backend events (Tauri events or preview emitter)
+          const [unsubPlayback, unsubProvider, unsubScan, unsubToast, unsubLibrary] =
+            await Promise.all([
+              bridge.onPlaybackState((snap) => applySnapshot(snap)),
+              bridge.onProviderStatus((status) => set({ providerStatus: status })),
+              bridge.onScanProgress((progress) => {
+                set({ scanProgress: progress });
+                if (progress.total > 0 && progress.scanned >= progress.total) {
+                  setTimeout(() => {
+                    const cur = get().scanProgress;
+                    if (cur && cur.scanned >= cur.total) {
+                      set({ scanProgress: null });
+                    }
+                  }, 2200);
+                }
+              }),
+              bridge.onToast((toast) => get().pushToast(toast.level, toast.message)),
+              bridge.onLibraryUpdated(() => void get().refreshLibrary()),
+            ]);
+
+          unsubscribers = [
+            unsubSettings,
+            unsubPlayback,
+            unsubProvider,
+            unsubScan,
+            unsubToast,
+            unsubLibrary,
+          ];
+
+          // 4. Start 60Hz binary audio stream bridge
+          await audioStreamBridge.start();
+
+          // 5. Fetch initial playback snapshot, library state & provider status in parallel
+          const [snapshot] = await Promise.all([
+            bridge.getPlaybackState(),
+            get().refreshLibrary(),
+            get().refreshProviderStatus(),
+          ]);
+
+          applySnapshot(snapshot);
+          set({ initialized: true });
+        } catch (err) {
+          console.error('[SYNAPSE playerStore] Initialization error:', err);
+          set({ initialized: true });
+        } finally {
+          initPromise = null;
+        }
+      })();
+
+      return initPromise;
+    },
+
+    dispose: () => {
+      for (const fn of unsubscribers) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
+      unsubscribers = [];
+      audioStreamBridge.stop();
+      set({ initialized: false });
+    },
+
+    playTrack: async (track, queue, startIndex) => {
+      try {
+        const autoOpen = get().settings?.autoOpenVisualizer ?? true;
+        if (autoOpen) {
+          useNavigationStore.getState().setFullscreen(true);
+        }
+        const snap = await bridge.playTrack(track, queue ?? null, startIndex ?? null);
+        applySnapshot(snap, 0);
+      } catch (err) {
+        get().pushToast('error', `Playback failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    playAlbum: async (albumId, startIndex) => {
+      try {
+        const autoOpen = get().settings?.autoOpenVisualizer ?? true;
+        if (autoOpen) {
+          useNavigationStore.getState().setFullscreen(true);
+        }
+        const snap = await bridge.playAlbum(albumId, startIndex ?? 0);
+        applySnapshot(snap, 0);
+      } catch (err) {
+        get().pushToast('error', `Failed to play album: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    togglePlayPause: async () => {
+      try {
+        const snap = await bridge.togglePlayPause();
+        applySnapshot(snap);
+      } catch (err) {
+        get().pushToast('error', `Toggle play failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    next: async () => {
+      try {
+        const snap = await bridge.nextTrack();
+        applySnapshot(snap);
+      } catch (err) {
+        get().pushToast('error', `Next track failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    prev: async () => {
+      try {
+        const snap = await bridge.prevTrack();
+        applySnapshot(snap);
+      } catch (err) {
+        get().pushToast('error', `Previous track failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    seek: async (positionMs) => {
+      // Optimistically update slider position for zero-lag scrubbing
+      set((s) => ({
+        positionMs,
+        snapshot: { ...s.snapshot, positionMs },
+      }));
+      try {
+        const snap = await bridge.seekTo(positionMs);
+        applySnapshot(snap);
+      } catch {
+        // revert will arrive on next state snapshot
+      }
+    },
+
+    setVolume: async (volume) => {
+      const clamped = Math.max(0, Math.min(1, volume));
+      set((s) => ({
+        volume: clamped,
+        muted: clamped > 0 ? false : s.muted,
+        snapshot: { ...s.snapshot, volume: clamped, muted: clamped > 0 ? false : s.muted },
+      }));
+      try {
+        const snap = await bridge.setVolume(clamped);
+        applySnapshot(snap);
+      } catch {
+        // ignore transient errors while dragging volume slider
+      }
+    },
+
+    toggleMute: async () => {
+      try {
+        const snap = await bridge.toggleMute();
+        applySnapshot(snap);
+      } catch {
+        // ignore
+      }
+    },
+
+    toggleShuffle: async () => {
+      try {
+        const snap = await bridge.toggleShuffle();
+        applySnapshot(snap);
+      } catch {
+        // ignore
+      }
+    },
+
+    cycleRepeat: async () => {
+      try {
+        const snap = await bridge.cycleRepeat();
+        applySnapshot(snap);
+      } catch {
+        // ignore
+      }
+    },
+
+    queueAddNext: async (track) => {
+      try {
+        const prevPriority = get().priorityCount;
+        const snap = await bridge.queueAddNext(track);
+        applySnapshot(snap, prevPriority + 1);
+        get().pushToast('info', `Playing next: ${track.title}`);
+      } catch (err) {
+        get().pushToast('error', `Queue error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    queueAddEnd: async (track) => {
+      try {
+        const prevPriority = get().priorityCount;
+        const snap = await bridge.queueAddEnd(track);
+        applySnapshot(snap, prevPriority);
+        get().pushToast('info', `Queued at end: ${track.title}`);
+      } catch (err) {
+        get().pushToast('error', `Queue error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    queueAddTracksNext: async (tracks, label) => {
+      if (tracks.length === 0) return;
+      try {
+        const prevPriority = get().priorityCount;
+        let latestSnap: PlaybackSnapshot | null = null;
+        // Insert in reverse order at queueIndex+1 so track 1..N stay in original album order
+        for (let i = tracks.length - 1; i >= 0; i--) {
+          latestSnap = await bridge.queueAddNext(tracks[i]);
+        }
+        if (latestSnap) {
+          applySnapshot(latestSnap, prevPriority + tracks.length);
+        }
+        get().pushToast(
+          'success',
+          label
+            ? `Playing next: ${label} (${tracks.length} tracks)`
+            : `Playing next: ${tracks.length} tracks`
+        );
+      } catch (err) {
+        get().pushToast('error', `Queue error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    queueAddTracksEnd: async (tracks, label) => {
+      if (tracks.length === 0) return;
+      try {
+        const prevPriority = get().priorityCount;
+        let latestSnap: PlaybackSnapshot | null = null;
+        for (const track of tracks) {
+          latestSnap = await bridge.queueAddEnd(track);
+        }
+        if (latestSnap) {
+          applySnapshot(latestSnap, prevPriority);
+        }
+        get().pushToast(
+          'success',
+          label
+            ? `Queued after current: ${label} (${tracks.length} tracks)`
+            : `Added ${tracks.length} tracks to end of queue`
+        );
+      } catch (err) {
+        get().pushToast('error', `Queue error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    queueClearPriority: async () => {
+      try {
+        const { queueIndex, priorityCount } = get();
+        if (priorityCount <= 0) return;
+        let latestSnap: PlaybackSnapshot | null = null;
+        const targetIdx = Math.max(0, queueIndex + 1);
+        for (let i = 0; i < priorityCount; i++) {
+          latestSnap = await bridge.queueRemove(targetIdx);
+        }
+        if (latestSnap) {
+          applySnapshot(latestSnap, 0);
+        }
+      } catch {
+        // ignore
+      }
+    },
+
+    queueRemove: async (index) => {
+      try {
+        const { queueIndex, priorityCount } = get();
+        const inPriority = index > queueIndex && index <= queueIndex + priorityCount;
+        const snap = await bridge.queueRemove(index);
+        applySnapshot(snap, inPriority ? Math.max(0, priorityCount - 1) : priorityCount);
+      } catch {
+        // ignore
+      }
+    },
+
+    queueMove: async (fromIndex, toIndex) => {
+      try {
+        const { queueIndex, priorityCount } = get();
+        const priorityEnd = queueIndex + priorityCount;
+        let nextPriority = priorityCount;
+        if (fromIndex > priorityEnd && toIndex > queueIndex && toIndex <= priorityEnd) {
+          nextPriority = priorityCount + 1;
+        } else if (fromIndex > queueIndex && fromIndex <= priorityEnd && toIndex > priorityEnd) {
+          nextPriority = Math.max(0, priorityCount - 1);
+        }
+        const snap = await bridge.queueMove(fromIndex, toIndex);
+        applySnapshot(snap, nextPriority);
+      } catch {
+        // ignore
+      }
+    },
+
+    queueJump: async (index) => {
+      try {
+        const snap = await bridge.queueJump(index);
+        applySnapshot(snap);
+      } catch {
+        // ignore
+      }
+    },
+
+    queueClear: async () => {
+      try {
+        const snap = await bridge.queueClear();
+        applySnapshot(snap, 0);
+      } catch {
+        // ignore
+      }
+    },
+
+    toggleSaveAlbum: async (album) => {
+      const saved = await bridge.toggleSaveAlbum(album);
+      set((s) => {
+        const nextIds = new Set(s.savedAlbumIds);
+        let nextAlbums = [...s.savedAlbums];
+        if (saved) {
+          nextIds.add(album.id);
+          if (!nextAlbums.some((a) => a.id === album.id)) {
+            nextAlbums = [{ ...album, isSaved: true }, ...nextAlbums];
+          }
+        } else {
+          nextIds.delete(album.id);
+          nextAlbums = nextAlbums.filter((a) => a.id !== album.id);
+        }
+        return { savedAlbumIds: nextIds, savedAlbums: nextAlbums };
+      });
+      get().pushToast('success', saved ? `Saved to vault: ${album.title}` : `Removed: ${album.title}`);
+      return saved;
+    },
+
+    toggleFavoriteTrack: async (track) => {
+      const isFav = await bridge.toggleFavoriteTrack(track);
+      set((s) => {
+        const nextIds = new Set(s.favoriteTrackIds);
+        let nextTracks = [...s.favoriteTracks];
+        if (isFav) {
+          nextIds.add(track.id);
+          if (!nextTracks.some((t) => t.id === track.id)) {
+            nextTracks = [{ ...track, isFavorite: true }, ...nextTracks];
+          }
+        } else {
+          nextIds.delete(track.id);
+          nextTracks = nextTracks.filter((t) => t.id !== track.id);
+        }
+        return { favoriteTrackIds: nextIds, favoriteTracks: nextTracks };
+      });
+      return isFav;
+    },
+
+    createPlaylist: async (name, description) => {
+      try {
+        const playlist = await bridge.createPlaylist(name, description ?? null);
+        set((s) => ({ playlists: [playlist, ...s.playlists] }));
+        const isSpotifySynced =
+          playlist.provider === 'spotify' ||
+          playlist.id.startsWith('spotify:playlist:') ||
+          Boolean(get().providerStatus?.spotifyConnected);
+        get().pushToast(
+          'success',
+          isSpotifySynced
+            ? `Created "${playlist.name}" (synced to Spotify)`
+            : `Created playlist: ${playlist.name}`
+        );
+        return playlist;
+      } catch (err) {
+        get().pushToast(
+          'error',
+          `Could not create playlist: ${err instanceof Error ? err.message : String(err)}`
+        );
+        throw err;
+      }
+    },
+
+    renamePlaylist: async (playlistId, name, description) => {
+      try {
+        const updated = await bridge.renamePlaylist(playlistId, name, description ?? null);
+        set((s) => ({
+          playlists: s.playlists.map((p) =>
+            p.id === playlistId
+              ? { ...updated, tracks: updated.tracks ?? p.tracks }
+              : p
+          ),
+        }));
+        const isSpotifySynced =
+          updated.provider === 'spotify' ||
+          updated.id.startsWith('spotify:playlist:') ||
+          playlistId.startsWith('spotify:playlist:');
+        get().pushToast(
+          'success',
+          isSpotifySynced
+            ? `Renamed to "${updated.name}" (synced to Spotify)`
+            : `Renamed playlist to "${updated.name}"`
+        );
+        return updated;
+      } catch (err) {
+        get().pushToast(
+          'error',
+          `Could not rename playlist: ${err instanceof Error ? err.message : String(err)}`
+        );
+        throw err;
+      }
+    },
+
+    deletePlaylist: async (playlistId) => {
+      try {
+        const existing = get().playlists.find((p) => p.id === playlistId);
+        const isSpotifySynced =
+          existing?.provider === 'spotify' || playlistId.startsWith('spotify:playlist:');
+        await bridge.deletePlaylist(playlistId);
+        set((s) => ({ playlists: s.playlists.filter((p) => p.id !== playlistId) }));
+        get().pushToast(
+          'info',
+          isSpotifySynced
+            ? existing
+              ? `Removed "${existing.name}" (synced to Spotify)`
+              : 'Playlist removed (synced to Spotify)'
+            : existing
+              ? `Deleted "${existing.name}"`
+              : 'Playlist deleted'
+        );
+      } catch (err) {
+        get().pushToast(
+          'error',
+          `Could not delete playlist: ${err instanceof Error ? err.message : String(err)}`
+        );
+        throw err;
+      }
+    },
+
+    addTrackToPlaylist: async (playlistId, track) => {
+      try {
+        const updated = await bridge.addTrackToPlaylist(playlistId, track);
+        set((s) => ({
+          playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
+        }));
+        const isSpotifySynced =
+          updated.provider === 'spotify' ||
+          updated.id.startsWith('spotify:playlist:') ||
+          playlistId.startsWith('spotify:playlist:');
+        get().pushToast(
+          'success',
+          isSpotifySynced
+            ? `Added to "${updated.name}" (synced to Spotify)`
+            : `Added "${track.title}" to "${updated.name}"`
+        );
+        return updated;
+      } catch (err) {
+        get().pushToast(
+          'error',
+          `Could not add track to playlist: ${err instanceof Error ? err.message : String(err)}`
+        );
+        throw err;
+      }
+    },
+
+    removeTrackFromPlaylist: async (playlistId, trackId) => {
+      try {
+        const updated = await bridge.removeTrackFromPlaylist(playlistId, trackId);
+        set((s) => ({
+          playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
+        }));
+        const isSpotifySynced =
+          updated.provider === 'spotify' ||
+          updated.id.startsWith('spotify:playlist:') ||
+          playlistId.startsWith('spotify:playlist:');
+        get().pushToast(
+          'info',
+          isSpotifySynced
+            ? `Removed from "${updated.name}" (synced to Spotify)`
+            : `Removed track from "${updated.name}"`
+        );
+        return updated;
+      } catch (err) {
+        get().pushToast(
+          'error',
+          `Could not remove track from playlist: ${err instanceof Error ? err.message : String(err)}`
+        );
+        throw err;
+      }
+    },
+
+    refreshLibrary: async () => {
+      try {
+        const [savedAlbums, favoriteTracks, playlists] = await Promise.all([
+          bridge.getSavedAlbums(),
+          bridge.getFavoriteTracks(),
+          bridge.getPlaylists(),
+        ]);
+        const current = get();
+        const patch: Partial<PlayerStoreState> = {};
+
+        if (!sameIdSequence(current.savedAlbums, savedAlbums)) {
+          patch.savedAlbums = savedAlbums;
+          patch.savedAlbumIds = new Set(savedAlbums.map((a) => a.id));
+        }
+        if (!sameIdSequence(current.favoriteTracks, favoriteTracks)) {
+          patch.favoriteTracks = favoriteTracks;
+          patch.favoriteTrackIds = new Set(favoriteTracks.map((t) => t.id));
+        }
+        if (!samePlaylists(current.playlists, playlists)) {
+          patch.playlists = playlists;
+        }
+
+        if (Object.keys(patch).length > 0) {
+          set(patch);
+        }
+      } catch (err) {
+        console.warn('[SYNAPSE playerStore] Failed to refresh library:', err);
+      }
+    },
+
+    refreshProviderStatus: async () => {
+      try {
+        const providerStatus = await bridge.getProviderStatus();
+        set({ providerStatus });
+      } catch (err) {
+        console.warn('[SYNAPSE playerStore] Failed to refresh provider status:', err);
+      }
+    },
+
+    syncSpotifyLibrary: async () => {
+      try {
+        const report = await bridge.syncSpotifyLibrary();
+        await Promise.all([get().refreshLibrary(), get().refreshProviderStatus()]);
+        get().pushToast(
+          'success',
+          `Synced ${report.albumsSynced} albums, ${report.tracksSynced} liked tracks, ${report.playlistsSynced} playlists from Spotify`
+        );
+        return report;
+      } catch (err) {
+        get().pushToast(
+          'error',
+          `Spotify sync failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+        return null;
+      }
+    },
+
+    updateSettings: async (patch) => {
+      const saved = await bridge.patchSettings(patch);
+      set({ settings: saved });
+      useThemeStore.getState().hydrateFromSettings(saved);
+      useVisualizerStore.getState().hydrateFromSettings(saved);
+      return saved;
+    },
+
+    pushToast: (level, message) => {
+      const id = `toast-${++toastSeq}-${Date.now()}`;
+      const item: ToastItem = { id, level, message, createdAt: Date.now() };
+      set((s) => ({ toasts: [...s.toasts.slice(-4), item] }));
+      setTimeout(() => {
+        get().dismissToast(id);
+      }, 4200);
+    },
+
+    dismissToast: (id) => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    },
+  };
+});

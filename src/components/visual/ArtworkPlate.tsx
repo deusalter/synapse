@@ -1,0 +1,424 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Disc3, Play } from 'lucide-react';
+import type { ArtworkMode } from '../../types/synapse';
+import { renderDitheredArtwork } from '../../services/artPipeline';
+import { useThemeStore } from '../../stores/themeStore';
+
+export interface ArtworkPlateProps {
+  url?: string | null;
+  alt: string;
+  size?: number | 'full';
+  mode?: ArtworkMode;
+  eager?: boolean;
+  catalogTag?: string;
+  showRegistration?: boolean;
+  hasTopRightOverlay?: boolean;
+  onQuickPlay?: (e: React.MouseEvent) => void;
+  className?: string;
+}
+
+const FILTER_LABELS: Record<Exclude<ArtworkMode, 'raw'>, string> = {
+  bayer: 'Bayer',
+  xerox: 'Xerox',
+  riso_2p: 'Riso',
+};
+
+const SPOTIFY_640_PREFIX = 'https://i.scdn.co/image/ab67616d0000b273';
+const SPOTIFY_300_PREFIX = 'https://i.scdn.co/image/ab67616d00001e02';
+const LOCAL_ART_PROXY_BASE = 'http://synapse.localhost/art/proxy';
+
+const MAX_LOADED_ART_URLS = 600;
+const PREWARM_CONCURRENCY = 6;
+const PREWARM_IDLE_DELAY_MS = 80;
+
+const prewarmedArtUrls = new Set<string>();
+const loadedArtUrls = new Set<string>();
+const prewarmQueue: string[] = [];
+let activePrewarms = 0;
+let prewarmScheduled = false;
+
+function markArtUrlLoaded(url: string): void {
+  if (!url) return;
+  if (loadedArtUrls.has(url)) {
+    loadedArtUrls.delete(url);
+  }
+  loadedArtUrls.add(url);
+  if (loadedArtUrls.size > MAX_LOADED_ART_URLS) {
+    const oldest = loadedArtUrls.values().next().value;
+    if (oldest !== undefined) {
+      loadedArtUrls.delete(oldest);
+    }
+  }
+}
+
+function drainPrewarmQueue(): void {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') {
+    prewarmQueue.length = 0;
+    return;
+  }
+
+  while (activePrewarms < PREWARM_CONCURRENCY && prewarmQueue.length > 0) {
+    const resolved = prewarmQueue.shift()!;
+    if (loadedArtUrls.has(resolved)) continue;
+
+    activePrewarms += 1;
+    const img = new Image();
+    img.decoding = 'async';
+
+    const done = (loaded: boolean) => {
+      if (loaded) {
+        markArtUrlLoaded(resolved);
+      }
+      activePrewarms = Math.max(0, activePrewarms - 1);
+      drainPrewarmQueue();
+    };
+
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        void img.decode().then(
+          () => done(true),
+          () => done(true)
+        );
+      } else {
+        done(true);
+      }
+    };
+    img.onerror = () => done(false);
+    img.src = resolved;
+  }
+}
+
+function schedulePrewarmDrain(): void {
+  if (prewarmScheduled || prewarmQueue.length === 0) return;
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+
+  prewarmScheduled = true;
+  window.setTimeout(() => {
+    const run = () => {
+      prewarmScheduled = false;
+      drainPrewarmQueue();
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(run, { timeout: 240 });
+    } else {
+      run();
+    }
+  }, PREWARM_IDLE_DELAY_MS);
+}
+
+export function resolveOptimizedArtUrl(
+  rawUrl: string,
+  size: number | 'full',
+  preferHiRes: boolean
+): string {
+  let optimizedUrl = rawUrl;
+  const useThumbnail = !preferHiRes && (typeof size === 'number' ? size <= 240 : true);
+  if (useThumbnail && optimizedUrl.startsWith(SPOTIFY_640_PREFIX)) {
+    optimizedUrl = SPOTIFY_300_PREFIX + optimizedUrl.slice(SPOTIFY_640_PREFIX.length);
+  }
+  if (
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in window &&
+    optimizedUrl.startsWith('https://')
+  ) {
+    return `${LOCAL_ART_PROXY_BASE}?url=${encodeURIComponent(optimizedUrl)}`;
+  }
+  return optimizedUrl;
+}
+
+export function prewarmArtworkUrls(
+  rawUrls: Array<string | null | undefined>,
+  size: number | 'full' = 200,
+  limit = 36
+): void {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+  if (!rawUrls.length || limit <= 0) return;
+
+  let enqueued = 0;
+  for (const raw of rawUrls) {
+    if (enqueued >= limit) break;
+    if (!raw) continue;
+    const resolved = resolveOptimizedArtUrl(raw, size, false);
+    if (!resolved || prewarmedArtUrls.has(resolved) || loadedArtUrls.has(resolved)) {
+      continue;
+    }
+    prewarmedArtUrls.add(resolved);
+    prewarmQueue.push(resolved);
+    enqueued += 1;
+  }
+
+  if (enqueued > 0) {
+    schedulePrewarmDrain();
+  }
+}
+
+const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
+  url,
+  alt,
+  size = 'full',
+  mode,
+  eager = false,
+  catalogTag: _catalogTag,
+  showRegistration,
+  hasTopRightOverlay: _hasTopRightOverlay = false,
+  onQuickPlay,
+  className = '',
+}) => {
+  const effectiveMode: ArtworkMode = useThemeStore((s) =>
+    mode !== undefined ? mode : s.artworkMode
+  );
+  const ditherTheme = useThemeStore((s) => (effectiveMode === 'raw' ? null : s.theme));
+
+  const isNumericSize = typeof size === 'number';
+  const preferHiRes = isNumericSize && size >= 250;
+  const optimizedUrl = url ? resolveOptimizedArtUrl(url, size, preferHiRes) : null;
+
+  const [failedOptimizedUrl, setFailedOptimizedUrl] = useState<string | null>(null);
+  const useRawFallback = Boolean(optimizedUrl && failedOptimizedUrl === optimizedUrl);
+  const activeSourceUrl = url ? (useRawFallback ? url : optimizedUrl!) : null;
+
+  const [rendered, setRendered] = useState<{ sourceUrl: string; src: string } | null>(
+    activeSourceUrl ? { sourceUrl: activeSourceUrl, src: activeSourceUrl } : null
+  );
+  const [imgError, setImgError] = useState(false);
+  const [hovered, setHovered] = useState(false);
+
+  const showInsetFrame = showRegistration ?? (isNumericSize ? size >= 110 : true);
+  const showFilterPill = effectiveMode !== 'raw' && (!isNumericSize || size >= 110);
+
+  useEffect(() => {
+    setImgError(false);
+
+    if (!activeSourceUrl) {
+      setRendered(null);
+      return;
+    }
+
+    if (effectiveMode === 'raw') {
+      setRendered((prev) =>
+        prev && prev.sourceUrl === activeSourceUrl && prev.src === activeSourceUrl
+          ? prev
+          : { sourceUrl: activeSourceUrl, src: activeSourceUrl }
+      );
+      return;
+    }
+
+    let cancelled = false;
+    const ditherSize = isNumericSize
+      ? Math.max(64, Math.min(320, Math.round(size * 1.25)))
+      : 240;
+
+    // Immediately reset to the new source URL so old album art never lingers
+    setRendered((prev) =>
+      prev && prev.sourceUrl === activeSourceUrl
+        ? prev
+        : { sourceUrl: activeSourceUrl, src: activeSourceUrl }
+    );
+
+    void renderDitheredArtwork(activeSourceUrl, effectiveMode, {
+      theme: ditherTheme ?? 'nous_os',
+      size: ditherSize,
+    }).then((resultUrl) => {
+      if (!cancelled) {
+        setRendered({ sourceUrl: activeSourceUrl, src: resultUrl });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSourceUrl, effectiveMode, ditherTheme, isNumericSize, size]);
+
+  const handleMouseEnter = useCallback(() => setHovered(true), []);
+  const handleMouseLeave = useCallback(() => setHovered(false), []);
+  const handleImgError = useCallback(() => {
+    if (optimizedUrl && url && optimizedUrl !== url && failedOptimizedUrl !== optimizedUrl) {
+      setFailedOptimizedUrl(optimizedUrl);
+      return;
+    }
+    setImgError(true);
+  }, [optimizedUrl, url, failedOptimizedUrl]);
+
+  // Synchronously guarantee stale art from a previous `url` is never painted
+  const displaySrc = !activeSourceUrl
+    ? null
+    : rendered && rendered.sourceUrl === activeSourceUrl
+      ? rendered.src
+      : activeSourceUrl;
+
+  const isAlreadyLoaded = Boolean(displaySrc && loadedArtUrls.has(displaySrc));
+  const handleImgLoad = useCallback(() => {
+    if (displaySrc) {
+      markArtUrlLoaded(displaySrc);
+    }
+  }, [displaySrc]);
+
+  const isLocalProxied = Boolean(
+    displaySrc && displaySrc.startsWith('http://synapse.localhost/')
+  );
+
+  const containerStyle: React.CSSProperties = isNumericSize
+    ? {
+        width: size,
+        height: size,
+        minWidth: size,
+        minHeight: size,
+        flexShrink: 0,
+      }
+    : {
+        width: '100%',
+        aspectRatio: '1 / 1',
+      };
+
+  const hasValidImage = Boolean(displaySrc) && !imgError;
+  const playBtnSize = isNumericSize && size < 96 ? 28 : 40;
+
+  return (
+    <div
+      className={className}
+      onMouseEnter={onQuickPlay ? handleMouseEnter : undefined}
+      onMouseLeave={onQuickPlay ? handleMouseLeave : undefined}
+      style={{
+        ...containerStyle,
+        position: 'relative',
+        overflow: 'hidden',
+        background: 'var(--bg-elevated)',
+        border: '1px solid var(--border-hairline)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {hasValidImage ? (
+        <img
+          src={displaySrc!}
+          alt={alt}
+          draggable={false}
+          decoding={isAlreadyLoaded ? 'sync' : 'async'}
+          loading={eager || isLocalProxied || isAlreadyLoaded ? 'eager' : 'lazy'}
+          onLoad={handleImgLoad}
+          onError={handleImgError}
+          className={effectiveMode !== 'raw' ? 'pixelated' : undefined}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+            transition: onQuickPlay ? 'transform 220ms ease' : undefined,
+            transform: onQuickPlay && hovered ? 'scale(1.025)' : 'scale(1)',
+          }}
+        />
+      ) : (
+        <div
+          aria-label={alt}
+          style={{
+            width: '100%',
+            height: '100%',
+            position: 'relative',
+            background:
+              'linear-gradient(135deg, color-mix(in srgb, var(--accent-secondary) 22%, var(--bg-surface-solid)) 0%, color-mix(in srgb, var(--accent-primary) 16%, var(--bg-elevated)) 100%)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: 'var(--ink-muted)',
+          }}
+        >
+          <Disc3
+            size={isNumericSize ? Math.max(16, Math.min(36, Math.round(size * 0.36))) : 34}
+            strokeWidth={1.5}
+            style={{ opacity: 0.6 }}
+          />
+        </div>
+      )}
+
+      {/* Subtle fine-art inner print border */}
+      <span
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--ink-primary) 12%, transparent)',
+          pointerEvents: 'none',
+        }}
+      />
+
+      {/* Ultra-subtle inset fine-art passe-partout hairline when showRegistration is active */}
+      {showInsetFrame && (
+        <span
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 5,
+            border: '1px solid color-mix(in srgb, var(--ink-primary) 16%, transparent)',
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+
+      {/* Discreet pixel-art filter pill only when a non-raw print filter is active */}
+      {showFilterPill && (
+        <span
+          className="font-pixel"
+          style={{
+            position: 'absolute',
+            left: 8,
+            bottom: 8,
+            padding: '3px 7px',
+            fontSize: 10,
+            lineHeight: 1,
+            fontWeight: 600,
+            background: 'var(--bg-paper-plate)',
+            backdropFilter: 'blur(8px)',
+            border: '1px solid var(--border-strong)',
+            color: 'var(--ink-primary)',
+            pointerEvents: 'none',
+            zIndex: 2,
+          }}
+        >
+          {FILTER_LABELS[effectiveMode]}
+        </span>
+      )}
+
+      {/* Tactile Quick Play button on hover */}
+      {onQuickPlay && (
+        <button
+          type="button"
+          aria-label={`Play ${alt}`}
+          title={`Play ${alt}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickPlay(e);
+          }}
+          style={{
+            position: 'absolute',
+            right: 10,
+            bottom: 10,
+            width: playBtnSize,
+            height: playBtnSize,
+            borderRadius: '50%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'var(--accent-primary)',
+            color: 'var(--ink-on-primary)',
+            border: '1.5px solid var(--ink-primary)',
+            boxShadow: '3px 3px 0 0 color-mix(in srgb, var(--plate-shadow) 82%, transparent)',
+            opacity: hovered ? 1 : 0,
+            transform: hovered ? 'translateY(0) scale(1)' : 'translateY(6px) scale(0.92)',
+            transition: 'opacity 140ms ease, transform 160ms ease',
+            zIndex: 3,
+          }}
+        >
+          <Play
+            size={isNumericSize && size < 96 ? 12 : 17}
+            fill="currentColor"
+            strokeWidth={2}
+            style={{ marginLeft: 2 }}
+          />
+        </button>
+      )}
+    </div>
+  );
+};
+
+export const ArtworkPlate = React.memo(ArtworkPlateInner);

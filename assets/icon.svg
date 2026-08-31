@@ -1,4 +1,97 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#d97706"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">S</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <title>SYNAPSE — Concept 2 App Icon (Cybernetic Pixel Resonance / Nous Spark)</title>
+  <defs>
+    <!-- Deep Indigo Optical Plate Depth -->
+    <radialGradient id="nousPlateGrad" cx="48%" cy="44%" r="68%">
+      <stop offset="0%" stop-color="#23204B" />
+      <stop offset="56%" stop-color="#131126" />
+      <stop offset="100%" stop-color="#090715" />
+    </radialGradient>
+
+    <!-- Luminous Synaptic Core Resonance Bloom -->
+    <radialGradient id="synapseBloom" cx="50%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#F2B84B" stop-opacity="0.32" />
+      <stop offset="42%" stop-color="#415FD6" stop-opacity="0.16" />
+      <stop offset="72%" stop-color="#E85838" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#131126" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Stepped-Pixel Nous Tile Silhouette (16px chamfer cutouts = exact 1px corner step at 16px) -->
+    <clipPath id="nousTileClip">
+      <path d="M16 0 H240 V16 H256 V240 H240 V256 H16 V240 H0 V16 H16 Z" />
+    </clipPath>
+
+    <!-- Architectural 16px Micro-Grid -->
+    <pattern id="nousGrid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M16 0 H0 V16" stroke="#415FD6" stroke-opacity="0.14" stroke-width="1" />
+    </pattern>
+
+    <!-- Fine Risograph Optical Halftone Stipple -->
+    <pattern id="risoDither" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="2" height="2" fill="#F4F1EA" fill-opacity="0.045" />
+      <rect x="4" y="4" width="2" height="2" fill="#415FD6" fill-opacity="0.08" />
+    </pattern>
+  </defs>
+
+  <!-- Main Layered Nous Optical-Print App Icon Badge -->
+  <g clip-path="url(#nousTileClip)">
+    <!-- 1. Deep Indigo Optical Base Plate -->
+    <rect x="0" y="0" width="256" height="256" fill="url(#nousPlateGrad)" />
+    <rect x="0" y="0" width="256" height="256" fill="url(#nousGrid)" />
+    <rect x="16" y="16" width="224" height="224" fill="url(#risoDither)" />
+
+    <!-- 2. Subtle Diagonal Synaptic Phase Field (Risograph Overprint Depth) -->
+    <g opacity="0.08" shape-rendering="crispEdges">
+      <path fill="#415FD6" d="M0 16 H16 V0 H128 V16 H96 V32 H64 V64 H32 V96 H16 V128 H0 Z" />
+      <path fill="#E85838" d="M256 240 H240 V256 H128 V240 H160 V224 H192 V192 H224 V160 H240 V128 H256 Z" />
+    </g>
+
+    <!-- 3. Soft Acoustic Resonance Halo behind S-Spark -->
+    <circle cx="128" cy="128" r="102" fill="url(#synapseBloom)" />
+
+    <!-- 4. Surgical Architectural Outer Rim & Specular Hardware Bevel -->
+    <path d="M18 2 H238 V18 H254 V238 H238 V254 H18 V238 H2 V18 H18 Z" stroke="#415FD6" stroke-opacity="0.68" stroke-width="4" shape-rendering="crispEdges" />
+    <!-- Top & Left Crisp Specular Ivory Edge -->
+    <path d="M18 3 H238 M3 18 V238" stroke="#F4F1EA" stroke-opacity="0.32" stroke-width="2" shape-rendering="crispEdges" />
+    <!-- Bottom & Right Deep Hardware Shadow Edge -->
+    <path d="M18 253 H238 M253 18 V238" stroke="#05040D" stroke-opacity="0.92" stroke-width="2" shape-rendering="crispEdges" />
+
+    <!-- 5. Corner Optical Print Registration Brackets -->
+    <g shape-rendering="crispEdges">
+      <!-- Top-Left Cobalt Registration Corner -->
+      <path fill="#415FD6" fill-opacity="0.88" d="M20 20 H38 V24 H24 V38 H20 Z" />
+      <!-- Top-Right Gold Registration Corner -->
+      <path fill="#F2B84B" fill-opacity="0.82" d="M236 20 H218 V24 H232 V38 H236 Z" />
+      <!-- Bottom-Left Gold Registration Corner -->
+      <path fill="#F2B84B" fill-opacity="0.82" d="M20 236 H38 V232 H24 V218 H20 Z" />
+      <!-- Bottom-Right Vermilion Registration Corner -->
+      <path fill="#E85838" fill-opacity="0.88" d="M236 236 H218 V232 H232 V218 H236 Z" />
+    </g>
+
+    <!-- 6. HERO SYNAPSE EMBLEM: Scaled 3.5x (224x224, exact 7px architectural pixel units!) centered at (16, 16) -->
+    <!-- Layer A: Hard Risograph / Print-Plate Offset Shadow (+7, +7) -->
+    <g transform="translate(23, 23) scale(3.5)" shape-rendering="crispEdges" opacity="0.68">
+      <path fill="#05040D" d="M30 0H34V4H36V8H40V12H34V14H28V16H24V18H22V20H20V22H18V24H16V28H14V34H12V40H8V36H4V34H0V30H4V28H8V24H10V20H12V16H14V14H16V12H20V10H24V8H28V4H30Z" />
+      <path fill="#05040D" d="M52 24H56V28H60V30H64V34H60V36H56V40H54V44H52V48H50V50H48V52H44V54H40V56H36V60H34V64H30V60H28V56H24V52H30V50H36V48H40V46H42V44H44V42H46V40H48V36H50V30H52Z" />
+      <path fill="#05040D" d="M44 12H52V16H50V18H46V20H34V22H32V26H34V28H38V30H40V32H42V34H44V40H42V42H40V44H38V46H36V48H32V50H20V52H12V48H14V46H18V44H30V42H32V38H30V36H26V34H24V32H22V30H20V24H22V22H24V20H26V18H28V16H32V14H44Z" />
+    </g>
+
+    <!-- Layer B: Subtle Chromatic Risograph Micro-Echo (-3.5, -3.5) for High-Craft Print Tension -->
+    <g transform="translate(12.5, 12.5) scale(3.5)" shape-rendering="crispEdges" opacity="0.16">
+      <path fill="#F4F1EA" d="M30 0H34V4H36V8H40V12H34V14H28V16H24V18H22V20H20V22H18V24H16V28H14V34H12V40H8V36H4V34H0V30H4V28H8V24H10V20H12V16H14V14H16V12H20V10H24V8H28V4H30Z" />
+      <path fill="#F2B84B" d="M52 24H56V28H60V30H64V34H60V36H56V40H54V44H52V48H50V50H48V52H44V54H40V56H36V60H34V64H30V60H28V56H24V52H30V50H36V48H40V46H42V44H44V42H46V40H48V36H50V30H52Z" />
+    </g>
+
+    <!-- Layer C: Razor-Flat Sculptural Flagship Nous Emblem -->
+    <g transform="translate(16, 16) scale(3.5)" shape-rendering="crispEdges">
+      <!-- North-West 4-Axis Resonance Wing (Electric Cobalt) -->
+      <path fill="#415FD6" d="M30 0H34V4H36V8H40V12H34V14H28V16H24V18H22V20H20V22H18V24H16V28H14V34H12V40H8V36H4V34H0V30H4V28H8V24H10V20H12V16H14V14H16V12H20V10H24V8H28V4H30Z" />
+      <!-- South-East 4-Axis Resonance Wing (Vermilion Flare) -->
+      <path fill="#E85838" d="M52 24H56V28H60V30H64V34H60V36H56V40H54V44H52V48H50V50H48V52H44V54H40V56H36V60H34V64H30V60H28V56H24V52H30V50H36V48H40V46H42V44H44V42H46V40H48V36H50V30H52Z" />
+      <!-- Central Stepped S-Spark Impulse (Alchemical Gold) -->
+      <path fill="#F2B84B" d="M44 12H52V16H50V18H46V20H34V22H32V26H34V28H38V30H40V32H42V34H44V40H42V42H40V44H38V46H36V48H32V50H20V52H12V48H14V46H18V44H30V42H32V38H30V36H26V34H24V32H22V30H20V24H22V22H24V20H26V18H28V16H32V14H44Z" />
+      <!-- Incandescent Ivory Synaptic Core Diamond -->
+      <path fill="#F4F1EA" d="M30 28H34V30H36V34H34V36H30V34H28V30H30Z" />
+    </g>
+  </g>
 </svg>

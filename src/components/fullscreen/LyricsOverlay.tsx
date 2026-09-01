@@ -582,6 +582,8 @@ const BreathDots: React.FC<{ color: string }> = ({ color }) => (
 
 /** Active line rests ~36% from the top of the lyrics viewport. */
 const FOCAL_RATIO = 0.36;
+/** Exported so the stage can anchor its layout glide on the active line's resting point. */
+export const LYRICS_FOCAL_RATIO = FOCAL_RATIO;
 const EASE_OUT_EXPO = 'cubic-bezier(0.16, 1, 0.3, 1)';
 
 type ScrollMode = 'instant' | 'follow' | 'jump' | 'manual';
@@ -805,17 +807,21 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     const list = listRef.current;
     if (!viewport || !list || typeof ResizeObserver === 'undefined') return;
     let raf = 0;
+    const realignNow = () => {
+      cancelAnimationFrame(raf);
+      const st = scrollStateRef.current;
+      rebuildActiveLine();
+      if (st.manualOffset !== null) return;
+      st.offset = followOffsetFor(activeLineIdxRef.current);
+      applyOffset(st.offset, 'instant', activeLineIdxRef.current);
+    };
     const realign = () => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const st = scrollStateRef.current;
-        rebuildActiveLine();
-        if (st.manualOffset !== null) return;
-        st.offset = followOffsetFor(activeLineIdxRef.current);
-        applyOffset(st.offset, 'instant', activeLineIdxRef.current);
-      });
+      raf = requestAnimationFrame(realignNow);
     };
-    const ro = new ResizeObserver(realign);
+    // Resize observations land after layout but before paint: re-pin in the same frame, so a
+    // box resize (the stage's settle/restore glide) never shows the focal line a frame off.
+    const ro = new ResizeObserver(realignNow);
     ro.observe(viewport);
     ro.observe(list);
     void document.fonts?.ready.then(realign);
@@ -1043,6 +1049,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
         /* Kinetic lyric stage: lines glide on compositor transforms (no native scroll) */
         <div
           ref={viewportRef}
+          data-lyr-viewport="synced"
           onWheel={handleWheel}
           style={{
             flex: 1,
@@ -1054,12 +1061,15 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
           <div
             ref={listRef}
             className="lyr-list"
+            data-lyr-col=""
             style={{
               position: 'relative',
               display: 'flex',
               flexDirection: 'column',
               gap: 26,
-              maxWidth: centered ? 860 : 820,
+              // Same measure in both layouts, so lines keep their wrap when the stage glides
+              // the column between centered and side.
+              maxWidth: 820,
               margin: centered ? '0 auto' : undefined,
               paddingBottom: Math.max(120, paddingBottom),
             }}
@@ -1126,6 +1136,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
         /* Clean Plain-Text Lyric Sheet Fallback */
         <div
           className="synapse-lyrics-scroll"
+          data-lyr-viewport="plain"
           style={{
             flex: 1,
             overflowY: 'auto',
@@ -1138,6 +1149,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
           }}
         >
           <div
+            data-lyr-col=""
             style={{
               display: 'flex',
               flexDirection: 'column',

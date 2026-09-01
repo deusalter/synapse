@@ -1,7 +1,7 @@
 import { backdropAmount, useAlbumBackdropStore, useBackdropAmount } from '../../services/albumBackdrop';
 import { usePresence } from '../../hooks/usePresence';
 import { beginWindowDrag, isWindowDragTarget } from '../../services/windowDrag';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -41,7 +41,12 @@ import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { AddToPlaylistButton } from '../views/_shared';
 import { useTranslatedLyrics } from './lyrics/lyricTranslate';
-import { LyricsOverlay, getLyricsVeilBackground, type LyricsVeilLayout } from './LyricsOverlay';
+import {
+  LyricsOverlay,
+  LYRICS_FOCAL_RATIO,
+  getLyricsVeilBackground,
+  type LyricsVeilLayout,
+} from './LyricsOverlay';
 import { useLyricsPrefs } from './lyrics/lyricsPrefs';
 import { formatSeekTime, hideSeekHover, showSeekHover, wheelSeek } from '../chrome/SeekAssist';
 import {
@@ -168,7 +173,57 @@ function isEditableTextInput(target: EventTarget | null): boolean {
 
 const STAGE_EXIT_MS = 340;
 const LYRICS_EXIT_MS = 260;
-const LYRICS_DIP_MS = 150;
+
+/*
+ * Settle / restore choreography. Every piece of the switch between the full-controls look and
+ * the settled (hidden-controls) look runs on one easing and one timeline, so it reads as a
+ * single move instead of several things snapping at slightly different moments.
+ *
+ * Settle (~740ms):  chrome fades out 0-260 · lyrics glide to the spread 60-740 · veil crossfades
+ *                   60-680 · identity slides in 220-740 (lands with the lyrics) · seek strip 320-640
+ * Restore (~700ms): identity + seek strip leave 0-200 · lyrics glide back 90-690 · veil crossfades
+ *                   90-690 · chrome fades in 140-560
+ */
+const STAGE_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const SETTLE_T = {
+  chromeOutMs: 260,
+  glideDelayMs: 60,
+  glideMs: 680,
+  identityDelayMs: 220,
+  identityMs: 520,
+  stripDelayMs: 320,
+  stripMs: 320,
+} as const;
+const RESTORE_T = {
+  identityOutMs: 200,
+  glideDelayMs: 90,
+  glideMs: 600,
+  chromeDelayMs: 140,
+  chromeInMs: 420,
+} as const;
+/** Reduced motion: plain short fades, nothing travels. */
+const REDUCED_FADE_MS = 180;
+
+/** Fade timing shared by every deck, bar and plaque that follows `showChrome`. */
+function chromeFade(visible: boolean, reduceMotion: boolean): string {
+  if (reduceMotion) return `opacity ${REDUCED_FADE_MS}ms linear`;
+  return visible
+    ? `opacity ${RESTORE_T.chromeInMs}ms ${STAGE_EASE} ${RESTORE_T.chromeDelayMs}ms, transform ${RESTORE_T.chromeInMs}ms ${STAGE_EASE} ${RESTORE_T.chromeDelayMs}ms`
+    : `opacity ${SETTLE_T.chromeOutMs}ms ${STAGE_EASE}, transform ${SETTLE_T.chromeOutMs}ms ${STAGE_EASE}`;
+}
+
+/** Where the lyric column's focal point sits on screen: the column's left edge and the
+ *  height the active line rests at. FLIP anchors on this so the active line glides
+ *  without jumping when the box resizes. */
+function readLyricsAnchor(box: HTMLElement): { x: number; y: number } | null {
+  const col = box.querySelector<HTMLElement>('[data-lyr-col]');
+  const viewport = box.querySelector<HTMLElement>('[data-lyr-viewport]');
+  if (!col || !viewport) return null;
+  const c = col.getBoundingClientRect();
+  const v = viewport.getBoundingClientRect();
+  const focal = viewport.dataset.lyrViewport === 'synced' ? LYRICS_FOCAL_RATIO : 0;
+  return { x: c.left, y: v.top + v.height * focal };
+}
 
 export const FullscreenStage: React.FC = () => {
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
@@ -853,29 +908,52 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   }, [isLyricsMode, lyricsVeilLayout]);
 
   // Compute safe Lyrics Stage bounds per world & viewport orientation
-  // When the HUD hides or shows, the lyrics column moves to a different box. Fade it
-  // out, move it while invisible, then fade it back in, instead of teleporting.
+  // When the HUD hides or shows, the lyrics column moves to a different box. FLIP it: read
+  // where the column's focal point is, switch the layout, then play a transform from the old
+  // spot to the new one, so the lyrics glide (active line readable throughout) instead of
+  // blinking out and teleporting. Both steps run in layout effects, before paint.
   // Idling out is the same as pressing Hide: the layout follows whether chrome is showing.
   const [lyricsLayoutHud, setLyricsLayoutHud] = useState<boolean>(showChrome);
-  const [lyricsDipping, setLyricsDipping] = useState<boolean>(false);
-  useEffect(() => {
-    if (showChrome === lyricsLayoutHud) {
-      setLyricsDipping(false);
+  const lyricsBoxRef = useRef<HTMLDivElement | null>(null);
+  const lyricsFirstRef = useRef<{ x: number; y: number } | null>(null);
+  const lyricsGlideRef = useRef<Animation | null>(null);
+  useLayoutEffect(() => {
+    if (showChrome === lyricsLayoutHud) return;
+    const box = lyricsBoxRef.current;
+    // Read mid-glide positions too (getBoundingClientRect includes a running animation), so
+    // reversing halfway starts from where the lyrics actually are. Layouts where the column
+    // doesn't actually move come out as a zero delta and skip the glide.
+    lyricsFirstRef.current = box && showLyricsStage ? readLyricsAnchor(box) : null;
+    setLyricsLayoutHud(showChrome);
+  }, [showChrome, lyricsLayoutHud, showLyricsStage]);
+  useLayoutEffect(() => {
+    const first = lyricsFirstRef.current;
+    lyricsFirstRef.current = null;
+    const box = lyricsBoxRef.current;
+    if (!first || !box || typeof box.animate !== 'function') return;
+    lyricsGlideRef.current?.cancel();
+    lyricsGlideRef.current = null;
+    const last = readLyricsAnchor(box);
+    if (!last) return;
+    const dx = first.x - last.x;
+    const dy = first.y - last.y;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+    if (reduceMotion) {
+      lyricsGlideRef.current = box.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: REDUCED_FADE_MS,
+        easing: 'linear',
+      });
       return;
     }
-    // Side-deck worlds with no top bar keep the same box either way: nothing to hide.
-    const boxMoves = isCompactOrPortrait || !isSideDeckWorld || topBarHeight !== 0;
-    if (reduceMotion || !showLyricsStage || !boxMoves) {
-      setLyricsLayoutHud(showChrome);
-      return;
-    }
-    setLyricsDipping(true);
-    const timer = setTimeout(() => {
-      setLyricsLayoutHud(showChrome);
-      setLyricsDipping(false);
-    }, LYRICS_DIP_MS);
-    return () => clearTimeout(timer);
-  }, [showChrome, isCompactOrPortrait, isSideDeckWorld, lyricsLayoutHud, reduceMotion, showLyricsStage, topBarHeight]);
+    const t = lyricsLayoutHud ? RESTORE_T : SETTLE_T;
+    lyricsGlideRef.current = box.animate(
+      [
+        { transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)` },
+        { transform: 'translate3d(0, 0, 0)' },
+      ],
+      { duration: t.glideMs, delay: t.glideDelayMs, easing: STAGE_EASE, fill: 'backwards' }
+    );
+  }, [lyricsLayoutHud, reduceMotion]);
 
   const lyricsPresence = usePresence(showLyricsStage, LYRICS_EXIT_MS);
 
@@ -883,7 +961,10 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const peekShown = !closing && (!hudVisible || hudIdle) && (hudAwake || hudHovered);
   // Whenever the controls are out of sight (Hide pressed, or idled out) the song identity
   // takes the left column, exactly like hide mode.
-  const monetPresence = usePresence(Boolean(currentTrack) && !closing && !showChrome, 200);
+  const monetPresence = usePresence(
+    Boolean(currentTrack) && !closing && !showChrome,
+    RESTORE_T.identityOutMs
+  );
   const usesTopBar = stageLayoutMode !== 'plaque';
   const captionShown =
     !closing && (nearTop || captionFocused || peekShown || (usesTopBar && showChrome));
@@ -899,6 +980,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const lyricsStageStyle: React.CSSProperties = useMemo(() => {
     const layoutHud = lyricsLayoutHud;
     const rightPad = controlsOpen && layoutHud ? STUDIO_INSPECTOR_CLEARANCE : 0;
+    // Only the inspector clearance animates here; the HUD switch glides via the FLIP above.
+    const boxTransition = reduceMotion ? 'none' : `right 200ms ${STAGE_EASE}`;
 
     // On narrow windows or vertical monitors, stack cleanly vertically so identity/plaque & lyrics NEVER collide!
     if (isCompactOrPortrait) {
@@ -919,10 +1002,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         zIndex: 210,
         pointerEvents: 'auto',
         overflow: 'hidden',
-        opacity: lyricsDipping ? 0 : 1,
-        transition: reduceMotion
-          ? 'none'
-          : `right 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${lyricsDipping ? LYRICS_DIP_MS : 260}ms ease`,
+        transition: boxTransition,
       };
     }
 
@@ -938,10 +1018,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         zIndex: 210,
         pointerEvents: 'auto',
         overflow: 'hidden',
-        opacity: lyricsDipping ? 0 : 1,
-        transition: reduceMotion
-          ? 'none'
-          : `right 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${lyricsDipping ? LYRICS_DIP_MS : 260}ms ease`,
+        transition: boxTransition,
       };
     }
     const bottomReserve =
@@ -955,12 +1032,9 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       zIndex: 210,
       pointerEvents: 'auto',
       overflow: 'hidden',
-      opacity: lyricsDipping ? 0 : 1,
-        transition: reduceMotion
-          ? 'none'
-          : `right 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${lyricsDipping ? LYRICS_DIP_MS : 260}ms ease`,
+      transition: boxTransition,
     };
-  }, [controlsOpen, lyricsLayoutHud, lyricsDipping, isCompactOrPortrait, isSideDeckWorld, reduceMotion, sideSpread, stageLayoutMode, theme, topBarHeight]);
+  }, [controlsOpen, lyricsLayoutHud, isCompactOrPortrait, isSideDeckWorld, reduceMotion, sideSpread, stageLayoutMode, theme, topBarHeight]);
 
   const commonControls = {
     theme,
@@ -1071,6 +1145,20 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             transform: translate3d(0, 0, 0);
           }
         }
+        /* Settle: the identity column trails the lyrics as they glide right to make room. */
+        @keyframes synapse-monet-glide-in {
+          from { opacity: 0; transform: translate3d(-28px, 0, 0); }
+          to { opacity: 1; transform: translate3d(0, 0, 0); }
+        }
+        @keyframes synapse-monet-rise-in {
+          from { opacity: 0; transform: translate3d(0, 8px, 0); }
+          to { opacity: 1; transform: translate3d(0, 0, 0); }
+        }
+        /* Restore: it steps back out of the lyrics' way before they glide over its column. */
+        @keyframes synapse-monet-glide-out {
+          from { opacity: 1; transform: translate3d(0, 0, 0); }
+          to { opacity: 0; transform: translate3d(-16px, 0, 0); }
+        }
         @media (prefers-reduced-motion: reduce) {
           .synapse-fullscreen-stage,
           .synapse-monet-plate {
@@ -1100,7 +1188,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         <StagePeekDock
           shown={peekShown}
           reduceMotion={reduceMotion}
-          accent={stageLayoutMode === 'plaque' ? '#FF4D2A' : STAGE_SEEK_ACCENT[theme]}
+          world={stageLayoutMode === 'plaque' ? 'plaque' : theme}
           isPlaying={isPlaying}
           volume={volume}
           muted={isEffectivelyMuted}
@@ -1174,18 +1262,45 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             inset: 0,
             zIndex: 205,
             pointerEvents: 'none',
-            background: getLyricsVeilBackground(theme, lyricsVeilLayout),
             animation: reduceMotion
               ? undefined
               : lyricsPresence.closing
                 ? `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
                 : 'synapse-veil-in 600ms ease both',
           }}
-        />
+        >
+          {/* Gradients can't transition, so the centered and side veils are two stacked layers
+              that crossfade in step with the lyrics glide. The incoming layer leads and the
+              outgoing one trails, so the art never flashes brighter mid-switch. */}
+          {lyricsVeilLayout === 'stacked' ? (
+            <div style={{ position: 'absolute', inset: 0, background: getLyricsVeilBackground(theme, 'stacked') }} />
+          ) : (
+            (['centered', 'side'] as const).map((layout) => {
+              const on = lyricsVeilLayout === layout;
+              const t = lyricsVeilLayout === 'side' ? SETTLE_T : RESTORE_T;
+              return (
+                <div
+                  key={layout}
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: getLyricsVeilBackground(theme, layout),
+                    opacity: on ? 1 : 0,
+                    transition: reduceMotion
+                      ? `opacity ${REDUCED_FADE_MS}ms linear`
+                      : on
+                        ? `opacity ${t.glideMs}ms ${STAGE_EASE} ${t.glideDelayMs}ms`
+                        : `opacity ${t.glideMs - 80}ms ease ${t.glideDelayMs + 100}ms`,
+                  }}
+                />
+              );
+            })
+          )}
+        </div>
       )}
 
       {lyricsPresence.mounted && renderedLyrics && (
-        <div style={lyricsStageStyle}>
+        <div ref={lyricsBoxRef} style={lyricsStageStyle}>
           <div
             style={{
               position: 'absolute',
@@ -1215,8 +1330,16 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       {/* FOLIA MONET-INSPIRED ALWAYS-VISIBLE SONG IDENTITY (Shown whenever HUD controls are hidden so you ALWAYS know what song is playing!) */}
       {monetPresence.mounted && monetTrack && (
         <div
-          className={monetPresence.closing ? 'synapse-fade-out' : undefined}
-          style={{ position: 'absolute', inset: 0, zIndex: 215, pointerEvents: 'none' }}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 215,
+            pointerEvents: 'none',
+            animation:
+              monetPresence.closing && !reduceMotion
+                ? `${showLyricsStage && !isCompactOrPortrait ? 'synapse-monet-glide-out' : 'synapse-veil-out'} ${RESTORE_T.identityOutMs}ms ${STAGE_EASE} both`
+                : undefined,
+          }}
         >
         <MonetIdentityOverlay
           currentTrack={monetTrack}
@@ -1260,8 +1383,18 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       {/* FULL-WIDTH BOTTOM-EDGE SEEK STRIP: always reachable, even with the HUD hidden */}
       {seekStripPresence.mounted && (
         <div
-          className={seekStripPresence.closing ? 'synapse-fade-out' : 'synapse-fade-in'}
-          style={{ position: 'absolute', inset: 0, zIndex: 232, pointerEvents: 'none' }}
+          className={seekStripPresence.closing ? 'synapse-fade-out' : undefined}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 232,
+            pointerEvents: 'none',
+            // Last in on settle: it arrives once the lyrics have mostly landed.
+            animation:
+              seekStripPresence.closing || reduceMotion
+                ? undefined
+                : `synapse-veil-in ${SETTLE_T.stripMs}ms ${STAGE_EASE} ${SETTLE_T.stripDelayMs}ms both`,
+          }}
         >
         <StageSeekStrip
           accent={stageLayoutMode === 'plaque' ? '#FF4D2A' : STAGE_SEEK_ACCENT[theme]}
@@ -1662,9 +1795,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
         transform:
           visible || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, -6px, 0)',
         pointerEvents: visible ? 'auto' : 'none',
-        transition: reduceMotion
-          ? 'none'
-          : 'opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: chromeFade(visible, reduceMotion),
       }}
     >
       <button
@@ -2518,10 +2649,151 @@ const StageScrubber: React.FC<StageScrubberProps> = ({
 };
 
 /**
- * Volume: speaker (mute toggle, glyph follows the level) + a slim continuous track.
- * The track thickens and grows a handle on hover, shows the level while dragging,
- * and follows the scroll wheel.
+ * Volume: speaker (mute toggle, glyph follows the level) + a level track drawn in the
+ * world's own deck language (see VOLUME_SKINS). The track thickens on hover, shows the
+ * level while dragging, and follows the scroll wheel and arrow keys.
  */
+type StageWorld = ThemeId | 'plaque';
+
+interface VolumeSkin {
+  /** line: continuous track · segments: LED blocks · fader: recessed groove with a cap */
+  kind: 'line' | 'segments' | 'fader';
+  trackH: number;
+  trackHActive: number;
+  radius: number;
+  /** dot: round handle shown on hover · tick: print registration mark · block: square cap */
+  thumb: 'dot' | 'tick' | 'block' | 'none';
+  thumbColor?: string;
+  thumbBorder?: string;
+  /** Overrides the flat fill (e.g. a gradient). */
+  fill?: string;
+  glow?: string;
+  trackInset?: string;
+  segments?: number;
+  readoutBg: string;
+  readoutInk: string;
+  readoutBorder?: string;
+  readoutShadow?: string;
+  readoutRadius: number;
+  readoutFont: string;
+}
+
+const VOLUME_SKINS: Record<StageWorld, VolumeSkin> = {
+  // Editorial print: a hairline rule with a registration tick.
+  art_flood: {
+    kind: 'line',
+    trackH: 2,
+    trackHActive: 3,
+    radius: 0,
+    thumb: 'tick',
+    thumbColor: '#FAF5EC',
+    readoutBg: '#FAF5EC',
+    readoutInk: '#120F0D',
+    readoutRadius: 0,
+    readoutFont: 'var(--font-mono)',
+  },
+  // Retro OS: a sunken LED meter.
+  nous_os: {
+    kind: 'segments',
+    trackH: 7,
+    trackHActive: 9,
+    radius: 0,
+    thumb: 'none',
+    segments: 10,
+    trackInset: 'inset 1px 1px 0 #07060F, inset -1px -1px 0 rgba(244, 241, 234, 0.18)',
+    readoutBg: '#F2B84B',
+    readoutInk: '#121122',
+    readoutBorder: '1px solid #FFE09E',
+    readoutRadius: 0,
+    readoutFont: 'var(--font-pixel-micro)',
+  },
+  // Wipeout telemetry: thin lime bars.
+  tdr_y2k: {
+    kind: 'segments',
+    trackH: 6,
+    trackHActive: 9,
+    radius: 0,
+    thumb: 'none',
+    segments: 12,
+    readoutBg: '#CCFF00',
+    readoutInk: '#08090E',
+    readoutRadius: 0,
+    readoutFont: 'var(--font-pixel-micro)',
+  },
+  // Hardware: a recessed fader groove with a machined cap.
+  te_deck: {
+    kind: 'fader',
+    trackH: 4,
+    trackHActive: 4,
+    radius: 1,
+    thumb: 'block',
+    thumbColor: '#D4D0C5',
+    trackInset: 'inset 0 1px 1px rgba(0, 0, 0, 0.7), 0 1px 0 rgba(255, 255, 255, 0.08)',
+    readoutBg: '#121210',
+    readoutInk: '#FF4F17',
+    readoutBorder: '1px solid #42403B',
+    readoutRadius: 2,
+    readoutFont: 'var(--font-mono)',
+  },
+  // Riso print: a thick flat ink bar with a square, outlined cap.
+  acid_riso: {
+    kind: 'line',
+    trackH: 5,
+    trackHActive: 7,
+    radius: 0,
+    thumb: 'block',
+    thumbColor: '#F5E628',
+    thumbBorder: '1px solid #111014',
+    readoutBg: '#F5E628',
+    readoutInk: '#111014',
+    readoutShadow: '2px 2px 0 #FF2A85',
+    readoutRadius: 0,
+    readoutFont: 'var(--font-mono)',
+  },
+  // Prismatic: a neon spectrum line.
+  prismatic: {
+    kind: 'line',
+    trackH: 3,
+    trackHActive: 4,
+    radius: 0,
+    thumb: 'block',
+    thumbColor: '#FAF7FF',
+    fill: 'linear-gradient(90deg, #00F0FF 0%, #9B5CFF 55%, #FF2E88 100%)',
+    glow: '0 0 8px rgba(0, 240, 255, 0.45)',
+    readoutBg: 'rgba(10, 6, 22, 0.94)',
+    readoutInk: '#00F0FF',
+    readoutBorder: '1px solid #00F0FF',
+    readoutRadius: 0,
+    readoutFont: 'var(--font-mono)',
+  },
+  // Editorial matte plaque: hairline rule, accent tick.
+  plaque: {
+    kind: 'line',
+    trackH: 2,
+    trackHActive: 3,
+    radius: 0,
+    thumb: 'tick',
+    thumbColor: '#F2ECE0',
+    readoutBg: '#F2ECE0',
+    readoutInk: '#12101A',
+    readoutRadius: 0,
+    readoutFont: 'var(--font-mono)',
+  },
+};
+
+/** Plain rounded fallback for callers that don't name a world. */
+const DEFAULT_VOLUME_SKIN: VolumeSkin = {
+  kind: 'line',
+  trackH: 3,
+  trackHActive: 5,
+  radius: 999,
+  thumb: 'dot',
+  readoutBg: 'rgba(10, 9, 20, 0.86)',
+  readoutInk: '#F4F1EA',
+  readoutRadius: 4,
+  readoutFont: 'var(--font-mono)',
+};
+
 interface SteppedVolumeProps {
   volume: number;
   muted: boolean;
@@ -2530,13 +2802,15 @@ interface SteppedVolumeProps {
   activeColor: string;
   inactiveColor: string;
   iconColor: string;
-  radius?: number;
+  /** World look; defaults to a plain rounded track. */
+  skin?: VolumeSkin;
   width?: number;
   /** Slider only (the caller already shows a speaker button). */
   hideIcon?: boolean;
 }
 
 const VOLUME_KEY_STEP = 0.05;
+const VOLUME_EASE = 'cubic-bezier(0.16, 1, 0.3, 1)';
 
 const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
   volume,
@@ -2546,7 +2820,7 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
   activeColor,
   inactiveColor,
   iconColor,
-  radius = 0,
+  skin = DEFAULT_VOLUME_SKIN,
   width = 92,
   hideIcon = false,
 }) => {
@@ -2560,7 +2834,7 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
   const setRef = useRef(onSetVolume);
   setRef.current = onSetVolume;
   const active = hovered || dragging;
-  const rounded = radius > 0;
+  const roundedTrack = skin.radius >= 999;
 
   const SpeakerIcon = level <= 0.001 ? VolumeX : level < 0.34 ? Volume : level < 0.67 ? Volume1 : Volume2;
 
@@ -2587,14 +2861,175 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  const trackH = active ? 5 : 3;
+  const trackH = active ? skin.trackHActive : skin.trackH;
   const pct = level * 100;
+  const levelTransition = dragging ? 'none' : 'width 90ms linear';
+  const fillBg = skin.fill ?? activeColor;
+  const thumbColor = skin.thumbColor ?? activeColor;
+
+  let track: React.ReactNode;
+  if (skin.kind === 'segments') {
+    const count = skin.segments ?? VOLUME_STEPS;
+    track = (
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: '50%',
+          height: trackH,
+          transform: 'translateY(-50%)',
+          display: 'flex',
+          gap: 2,
+          padding: skin.trackInset ? 1 : 0,
+          boxShadow: skin.trackInset,
+          transition: `height 160ms ${VOLUME_EASE}`,
+        }}
+      >
+        {Array.from({ length: count }, (_, i) => {
+          // The block the level ends in lights partially, so the meter still reads 1% steps.
+          const lit = Math.min(1, Math.max(0, level * count - i));
+          return (
+            <span
+              key={i}
+              style={{
+                position: 'relative',
+                flex: 1,
+                background: inactiveColor,
+                overflow: 'hidden',
+              }}
+            >
+              <span
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  background: activeColor,
+                  opacity: lit,
+                  boxShadow: lit > 0.5 && active ? `0 0 6px ${activeColor}` : undefined,
+                  transition: dragging ? 'none' : 'opacity 90ms linear',
+                }}
+              />
+            </span>
+          );
+        })}
+      </div>
+    );
+  } else {
+    track = (
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: '50%',
+          height: trackH,
+          transform: 'translateY(-50%)',
+          borderRadius: roundedTrack ? 999 : skin.radius,
+          background: inactiveColor,
+          boxShadow: skin.trackInset,
+          overflow: 'hidden',
+          transition: `height 160ms ${VOLUME_EASE}`,
+        }}
+      >
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: `${pct}%`,
+            background: fillBg,
+            backgroundSize: skin.fill ? `${width}px 100%` : undefined,
+            boxShadow: skin.glow,
+            borderRadius: roundedTrack ? 999 : 0,
+            transition: levelTransition,
+          }}
+        />
+      </div>
+    );
+  }
+
+  let thumb: React.ReactNode = null;
+  if (skin.kind !== 'segments' && skin.thumb !== 'none') {
+    const leftTransition = dragging ? '' : ', left 90ms linear';
+    if (skin.thumb === 'dot') {
+      thumb = (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: '50%',
+            left: `${pct}%`,
+            width: 11,
+            height: 11,
+            marginLeft: -5.5,
+            marginTop: -5.5,
+            borderRadius: '50%',
+            background: thumbColor,
+            boxShadow: '0 1px 6px rgba(0, 0, 0, 0.55)',
+            transform: active ? 'scale(1)' : 'scale(0)',
+            transition: `transform 160ms ${VOLUME_EASE}${leftTransition}`,
+          }}
+        />
+      );
+    } else if (skin.thumb === 'tick') {
+      // Always present: a thin upright mark, like a print registration tick.
+      const h = active ? 14 : 10;
+      thumb = (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: '50%',
+            left: `${pct}%`,
+            width: 2,
+            height: h,
+            marginLeft: -1,
+            marginTop: -h / 2,
+            background: thumbColor,
+            boxShadow: '0 0 0 1px rgba(0, 0, 0, 0.35)',
+            transition: `height 160ms ${VOLUME_EASE}, margin-top 160ms ${VOLUME_EASE}${leftTransition}`,
+          }}
+        />
+      );
+    } else {
+      // Square cap (riso / prism) or a fader cap (hardware): always present.
+      const fader = skin.kind === 'fader';
+      const w = fader ? 8 : active ? 10 : 8;
+      const h = fader ? 14 : active ? 10 : 8;
+      thumb = (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: '50%',
+            left: `${pct}%`,
+            width: w,
+            height: h,
+            marginLeft: -w / 2,
+            marginTop: -h / 2,
+            borderRadius: fader ? 1 : 0,
+            background: fader
+              ? `linear-gradient(180deg, ${thumbColor} 0%, ${thumbColor} 44%, #8E8A80 46%, #8E8A80 54%, ${thumbColor} 56%)`
+              : thumbColor,
+            border: skin.thumbBorder,
+            boxShadow: fader
+              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 2px 0 #141412, 0 2px 4px rgba(0, 0, 0, 0.5)'
+              : skin.glow ?? '1px 1px 0 rgba(0, 0, 0, 0.45)',
+            transition: `width 160ms ${VOLUME_EASE}, height 160ms ${VOLUME_EASE}, margin 160ms ${VOLUME_EASE}${leftTransition}`,
+          }}
+        />
+      );
+    }
+  }
 
   return (
     <div
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
-      style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexShrink: 0 }}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
     >
       {!hideIcon && (
       <button
@@ -2612,7 +3047,7 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
           alignItems: 'center',
           justifyContent: 'center',
           color: muted ? activeColor : iconColor,
-          borderRadius: rounded ? 999 : radius,
+          borderRadius: roundedTrack ? 999 : skin.radius,
           cursor: 'pointer',
           flexShrink: 0,
         }}
@@ -2675,53 +3110,8 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
           outline: 'none',
         }}
       >
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            top: '50%',
-            height: trackH,
-            transform: 'translateY(-50%)',
-            borderRadius: rounded ? 999 : 1,
-            background: inactiveColor,
-            overflow: 'hidden',
-            transition: 'height 160ms cubic-bezier(0.16, 1, 0.3, 1)',
-          }}
-        >
-          <div
-            style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: `${pct}%`,
-              background: activeColor,
-              borderRadius: rounded ? 999 : 0,
-              transition: dragging ? 'none' : 'width 90ms linear',
-            }}
-          />
-        </div>
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            top: '50%',
-            left: `${pct}%`,
-            width: 11,
-            height: 11,
-            marginLeft: -5.5,
-            marginTop: -5.5,
-            borderRadius: rounded ? '50%' : 1,
-            background: activeColor,
-            boxShadow: '0 1px 6px rgba(0, 0, 0, 0.55)',
-            transform: active ? 'scale(1)' : 'scale(0)',
-            transition: dragging
-              ? 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1)'
-              : 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1), left 90ms linear',
-          }}
-        />
+        {track}
+        {thumb}
         <div
           aria-hidden="true"
           style={{
@@ -2729,19 +3119,22 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
             bottom: '100%',
             left: `${pct}%`,
             transform: `translate(-50%, ${dragging ? -2 : 2}px)`,
-            marginBottom: 4,
+            marginBottom: 5,
             padding: '2px 6px',
-            fontFamily: 'var(--font-mono)',
-            fontSize: 10,
+            fontFamily: skin.readoutFont,
+            fontSize: skin.readoutFont === 'var(--font-pixel-micro)' ? 9 : 10,
             fontWeight: 700,
+            letterSpacing: '0.04em',
             fontVariantNumeric: 'tabular-nums',
-            color: '#F4F1EA',
-            background: 'rgba(10, 9, 20, 0.86)',
-            borderRadius: rounded ? 4 : 0,
+            color: skin.readoutInk,
+            background: skin.readoutBg,
+            border: skin.readoutBorder,
+            boxShadow: skin.readoutShadow,
+            borderRadius: skin.readoutRadius,
             whiteSpace: 'nowrap',
             pointerEvents: 'none',
             opacity: dragging ? 1 : 0,
-            transition: 'opacity 140ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+            transition: `opacity 140ms ease, transform 160ms ${VOLUME_EASE}`,
           }}
         >
           {Math.round(pct)}%
@@ -2763,7 +3156,24 @@ const PopoverVolumeButton: React.FC<{
   buttonStyle: React.CSSProperties;
   accent: string;
   iconSize?: number;
-}> = ({ volume, muted, onToggleMute, onSetVolume, buttonStyle, accent, iconSize = 12 }) => {
+  skin?: VolumeSkin;
+  /** The popover card, so it reads as part of the deck it opens from. */
+  panelStyle?: React.CSSProperties;
+  inactiveColor?: string;
+  labelColor?: string;
+}> = ({
+  volume,
+  muted,
+  onToggleMute,
+  onSetVolume,
+  buttonStyle,
+  accent,
+  iconSize = 12,
+  skin,
+  panelStyle,
+  inactiveColor = 'rgba(244, 241, 234, 0.2)',
+  labelColor = '#F4F1EA',
+}) => {
   const [open, setOpen] = useState(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const level = muted ? 0 : volume;
@@ -2826,6 +3236,7 @@ const PopoverVolumeButton: React.FC<{
             background: 'rgba(12, 11, 22, 0.94)',
             border: '1px solid rgba(244, 241, 234, 0.2)',
             boxShadow: '0 10px 30px rgba(0, 0, 0, 0.5)',
+            ...panelStyle,
           }}
         >
           <SteppedVolumeControl
@@ -2834,8 +3245,9 @@ const PopoverVolumeButton: React.FC<{
             onToggleMute={onToggleMute}
             onSetVolume={onSetVolume}
             activeColor={accent}
-            inactiveColor="rgba(244, 241, 234, 0.2)"
-            iconColor="rgba(244, 241, 234, 0.86)"
+            inactiveColor={inactiveColor}
+            iconColor={labelColor}
+            skin={skin}
             width={120}
             hideIcon
           />
@@ -2847,7 +3259,7 @@ const PopoverVolumeButton: React.FC<{
               fontSize: 10.5,
               fontWeight: 700,
               fontVariantNumeric: 'tabular-nums',
-              color: '#F4F1EA',
+              color: labelColor,
             }}
           >
             {Math.round(level * 100)}%
@@ -2861,12 +3273,13 @@ const PopoverVolumeButton: React.FC<{
 /**
  * Peek dock: while the stage is settled (idled out or hidden), movement fades this in over
  * the art. Playback, volume, queue and a way back to the full controls, all without
- * changing the layout underneath.
+ * changing the layout underneath. It is drawn as a small piece of the current world's deck
+ * (DOCK_SKINS): flat print fills, bevels, hardware keys or neon, never generic glass.
  */
 interface StagePeekDockProps {
   shown: boolean;
   reduceMotion: boolean;
-  accent: string;
+  world: StageWorld;
   isPlaying: boolean;
   volume: number;
   muted: boolean;
@@ -2881,14 +3294,369 @@ interface StagePeekDockProps {
   onActivity: () => void;
 }
 
+interface DockKeySkin {
+  size: number;
+  radius: number;
+  color: string;
+  bg: string;
+  border: string;
+  shadow?: string;
+  hoverBg: string;
+  hoverColor: string;
+  hoverBorder?: string;
+  hoverShadow?: string;
+}
+
+interface DockSkin {
+  shell: React.CSSProperties;
+  gap: number;
+  key: DockKeySkin;
+  primary: DockKeySkin;
+  divider: string;
+  label: React.CSSProperties;
+  labelHover: React.CSSProperties;
+  volume: { active: string; inactive: string; icon: string; width: number };
+}
+
+const bevel = (light: string, dark: string) => ({
+  borderTop: `1px solid ${light}`,
+  borderLeft: `1px solid ${light}`,
+  borderRight: `1px solid ${dark}`,
+  borderBottom: `1px solid ${dark}`,
+});
+
+const DOCK_SKINS: Record<StageWorld, DockSkin> = {
+  art_flood: {
+    shell: {
+      padding: '6px 8px 8px',
+      background: 'rgba(18, 15, 13, 0.9)',
+      border: '1px solid rgba(250, 245, 236, 0.16)',
+      // The deck's terracotta hairline, carried over as the dock's bottom rule.
+      boxShadow: 'inset 0 -2px 0 #D64C34, 0 18px 44px rgba(0, 0, 0, 0.4)',
+    },
+    gap: 2,
+    key: {
+      size: 32,
+      radius: 0,
+      color: '#FAF5EC',
+      bg: 'transparent',
+      border: '1px solid transparent',
+      hoverBg: 'rgba(250, 245, 236, 0.08)',
+      hoverColor: '#E8A23C',
+    },
+    primary: {
+      size: 36,
+      radius: 0,
+      color: '#FAF5EC',
+      bg: '#D64C34',
+      border: '1px solid #D64C34',
+      hoverBg: '#E25A41',
+      hoverColor: '#FAF5EC',
+    },
+    divider: 'rgba(250, 245, 236, 0.16)',
+    label: {
+      height: 28,
+      padding: '0 11px 0 8px',
+      fontFamily: 'var(--font-mono)',
+      fontSize: 10,
+      fontWeight: 600,
+      letterSpacing: '0.14em',
+      textTransform: 'uppercase',
+      color: 'rgba(250, 245, 236, 0.82)',
+      background: 'transparent',
+      border: '1px solid rgba(250, 245, 236, 0.22)',
+    },
+    labelHover: { color: '#FAF5EC', border: '1px solid rgba(250, 245, 236, 0.5)' },
+    volume: { active: '#D64C34', inactive: 'rgba(250, 245, 236, 0.22)', icon: 'rgba(250, 245, 236, 0.72)', width: 96 },
+  },
+  nous_os: {
+    shell: {
+      padding: 5,
+      background: '#151428',
+      ...bevel('rgba(244, 241, 234, 0.36)', '#07060F'),
+      boxShadow:
+        'inset 1px 1px 0 rgba(244, 241, 234, 0.10), inset -1px -1px 0 rgba(0, 0, 0, 0.65), 4px 4px 0 rgba(5, 4, 12, 0.80)',
+    },
+    gap: 3,
+    key: {
+      size: 28,
+      radius: 0,
+      color: '#F4F1EA',
+      bg: '#1E1C38',
+      border: '',
+      hoverBg: '#2A2750',
+      hoverColor: '#F2B84B',
+    },
+    primary: {
+      size: 30,
+      radius: 0,
+      color: '#121122',
+      bg: '#F2B84B',
+      border: '',
+      hoverBg: '#FFC965',
+      hoverColor: '#121122',
+    },
+    divider: 'rgba(244, 241, 234, 0.18)',
+    label: {
+      height: 28,
+      padding: '0 9px 0 6px',
+      fontFamily: 'var(--font-pixel-micro)',
+      fontSize: 9,
+      fontWeight: 700,
+      letterSpacing: '0.05em',
+      textTransform: 'uppercase',
+      color: '#F4F1EA',
+      background: '#1E1C38',
+      ...bevel('rgba(244, 241, 234, 0.28)', '#07060F'),
+    },
+    labelHover: { background: '#2A2750', color: '#F2B84B' },
+    volume: { active: '#F2B84B', inactive: '#2C294A', icon: '#C8C4DC', width: 92 },
+  },
+  tdr_y2k: {
+    shell: {
+      padding: '6px 12px',
+      background: '#08090E',
+      border: '1px solid rgba(0, 229, 255, 0.48)',
+      clipPath:
+        'polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)',
+    },
+    gap: 4,
+    key: {
+      size: 28,
+      radius: 0,
+      color: '#E8F7FF',
+      bg: '#111624',
+      border: '1px solid rgba(0, 229, 255, 0.32)',
+      hoverBg: '#111624',
+      hoverColor: '#00E5FF',
+      hoverBorder: '1px solid #00E5FF',
+    },
+    primary: {
+      size: 30,
+      radius: 0,
+      color: '#08090E',
+      bg: '#CCFF00',
+      border: '1px solid #CCFF00',
+      hoverBg: '#DBFF4D',
+      hoverColor: '#08090E',
+    },
+    divider: 'rgba(0, 229, 255, 0.28)',
+    label: {
+      height: 28,
+      padding: '0 10px 0 7px',
+      fontFamily: 'var(--font-pixel-micro)',
+      fontSize: 9,
+      fontWeight: 700,
+      letterSpacing: '0.07em',
+      textTransform: 'uppercase',
+      color: '#CCFF00',
+      background: 'transparent',
+      border: '1px solid rgba(204, 255, 0, 0.45)',
+    },
+    labelHover: { background: '#CCFF00', color: '#08090E', border: '1px solid #CCFF00' },
+    volume: { active: '#CCFF00', inactive: 'rgba(0, 229, 255, 0.18)', icon: '#00E5FF', width: 96 },
+  },
+  te_deck: {
+    shell: {
+      padding: '7px 9px',
+      background: '#252522',
+      border: '1px solid #42403B',
+      borderRadius: 3,
+      boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 0 rgba(10, 10, 9, 0.58), 0 16px 36px rgba(0, 0, 0, 0.35)',
+    },
+    gap: 4,
+    key: {
+      size: 30,
+      radius: 2,
+      color: '#F5F2EA',
+      bg: '#32312D',
+      border: '1px solid #484640',
+      shadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 0 #141412',
+      hoverBg: '#3B3A35',
+      hoverColor: '#FFFFFF',
+    },
+    primary: {
+      size: 32,
+      radius: 2,
+      color: '#121210',
+      bg: '#FF4F17',
+      border: '1px solid #FF7345',
+      shadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 0 #141412',
+      hoverBg: '#FF6633',
+      hoverColor: '#121210',
+    },
+    divider: '#3D3C37',
+    label: {
+      height: 30,
+      padding: '0 10px 0 7px',
+      fontFamily: 'var(--font-mono)',
+      fontSize: 10,
+      fontWeight: 700,
+      letterSpacing: '0.08em',
+      textTransform: 'uppercase',
+      color: '#F5F2EA',
+      background: '#32312D',
+      border: '1px solid #484640',
+      borderRadius: 2,
+      boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 0 #141412',
+    },
+    labelHover: { background: '#3B3A35' },
+    volume: { active: '#FF4F17', inactive: '#141412', icon: '#D4D0C5', width: 100 },
+  },
+  acid_riso: {
+    shell: {
+      padding: '6px 8px',
+      background: '#111014',
+      border: '1px solid #F5E628',
+      boxShadow: '3px 3px 0 #FF2A85',
+    },
+    gap: 4,
+    key: {
+      size: 30,
+      radius: 0,
+      color: '#F7F4EC',
+      bg: '#1A1820',
+      border: '1px solid rgba(247, 244, 236, 0.24)',
+      hoverBg: '#F5E628',
+      hoverColor: '#111014',
+      hoverBorder: '1px solid #F5E628',
+    },
+    primary: {
+      size: 32,
+      radius: 0,
+      color: '#111014',
+      bg: '#FF2A85',
+      border: '1px solid #FF2A85',
+      shadow: '2px 2px 0 #F5E628',
+      hoverBg: '#FF4F9B',
+      hoverColor: '#111014',
+    },
+    divider: 'rgba(247, 244, 236, 0.22)',
+    label: {
+      height: 30,
+      padding: '0 10px 0 7px',
+      fontFamily: 'var(--font-mono)',
+      fontSize: 10,
+      fontWeight: 700,
+      letterSpacing: '0.08em',
+      textTransform: 'uppercase',
+      color: '#F5E628',
+      background: 'transparent',
+      border: '1px solid #F5E628',
+    },
+    labelHover: { background: '#F5E628', color: '#111014' },
+    volume: { active: '#FF2A85', inactive: 'rgba(247, 244, 236, 0.18)', icon: '#F5E628', width: 96 },
+  },
+  prismatic: {
+    shell: {
+      padding: '6px 9px',
+      background: 'rgba(10, 6, 22, 0.86)',
+      backdropFilter: 'blur(14px) saturate(150%)',
+      WebkitBackdropFilter: 'blur(14px) saturate(150%)',
+      border: '1px solid transparent',
+      borderImage: 'linear-gradient(90deg, #00F0FF 0%, #9B5CFF 50%, #FF2E88 100%) 1',
+      boxShadow: '0 0 28px rgba(155, 92, 255, 0.22), 0 16px 40px rgba(0, 0, 0, 0.4)',
+    },
+    gap: 4,
+    key: {
+      size: 30,
+      radius: 0,
+      color: '#FAF7FF',
+      bg: 'rgba(255, 255, 255, 0.06)',
+      border: '1px solid rgba(0, 240, 255, 0.28)',
+      hoverBg: 'rgba(0, 240, 255, 0.12)',
+      hoverColor: '#00F0FF',
+      hoverBorder: '1px solid #00F0FF',
+      hoverShadow: '0 0 10px rgba(0, 240, 255, 0.45)',
+    },
+    primary: {
+      size: 32,
+      radius: 0,
+      color: '#FAF7FF',
+      bg: '#FF2E88',
+      border: '1px solid #FF2E88',
+      shadow: '0 0 14px rgba(255, 46, 136, 0.45)',
+      hoverBg: '#FF4D9C',
+      hoverColor: '#FAF7FF',
+      hoverShadow: '0 0 20px rgba(255, 46, 136, 0.65)',
+    },
+    divider: 'rgba(0, 240, 255, 0.24)',
+    label: {
+      height: 30,
+      padding: '0 10px 0 7px',
+      fontFamily: 'var(--font-mono)',
+      fontSize: 10,
+      fontWeight: 700,
+      letterSpacing: '0.08em',
+      textTransform: 'uppercase',
+      color: '#00F0FF',
+      background: 'rgba(0, 240, 255, 0.06)',
+      border: '1px solid rgba(0, 240, 255, 0.4)',
+    },
+    labelHover: { background: 'rgba(0, 240, 255, 0.16)', boxShadow: '0 0 12px rgba(0, 240, 255, 0.4)' },
+    volume: { active: '#00F0FF', inactive: 'rgba(255, 255, 255, 0.16)', icon: '#FF2E88', width: 100 },
+  },
+  plaque: {
+    shell: {
+      padding: 7,
+      background: 'rgba(13, 12, 22, 0.94)',
+      border: '1px solid rgba(245, 239, 228, 0.28)',
+      boxShadow: '3px 3px 0 0 rgba(0, 0, 0, 0.65)',
+    },
+    gap: 4,
+    key: {
+      size: 30,
+      radius: 0,
+      color: '#F2ECE0',
+      bg: '#151321',
+      border: '1px solid rgba(245, 239, 228, 0.22)',
+      hoverBg: '#1E1B2E',
+      hoverColor: '#FFFFFF',
+      hoverBorder: '1px solid rgba(245, 239, 228, 0.5)',
+    },
+    primary: {
+      size: 32,
+      radius: 0,
+      color: '#12101A',
+      bg: '#FF4D2A',
+      border: '1px solid #FF4D2A',
+      hoverBg: '#FF6847',
+      hoverColor: '#12101A',
+    },
+    divider: 'rgba(245, 239, 228, 0.2)',
+    label: {
+      height: 30,
+      padding: '0 10px 0 7px',
+      fontFamily: 'var(--font-body)',
+      fontSize: 11,
+      fontWeight: 600,
+      color: '#F2ECE0',
+      background: '#151321',
+      border: '1px solid rgba(245, 239, 228, 0.22)',
+    },
+    labelHover: { border: '1px solid #FF4D2A', color: '#FFFFFF' },
+    volume: { active: '#FF4D2A', inactive: 'rgba(245, 239, 228, 0.2)', icon: 'rgba(242, 236, 224, 0.86)', width: 100 },
+  },
+};
+
+/** Bevelled worlds (nous_os) get light/dark edges instead of a flat border. */
+function dockKeyBorder(world: StageWorld, k: DockKeySkin, primary: boolean, hover: boolean): React.CSSProperties {
+  if (world === 'nous_os') {
+    return primary ? bevel('#FFE09E', '#07060F') : bevel('rgba(244, 241, 234, 0.28)', '#07060F');
+  }
+  return { border: hover && k.hoverBorder ? k.hoverBorder : k.border };
+}
+
 const PeekIconButton: React.FC<{
   label: string;
   onClick: () => void;
   children: React.ReactNode;
-  size?: number;
-  filled?: boolean;
-}> = ({ label, onClick, children, size = 34, filled = false }) => {
+  world: StageWorld;
+  primary?: boolean;
+}> = ({ label, onClick, children, world, primary = false }) => {
   const [hover, setHover] = useState(false);
+  const skin = DOCK_SKINS[world];
+  const k = primary ? skin.primary : skin.key;
   return (
     <button
       type="button"
@@ -2902,24 +3670,19 @@ const PeekIconButton: React.FC<{
         onClick();
       }}
       style={{
-        width: size,
-        height: size,
+        width: k.size,
+        height: k.size,
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
-        borderRadius: 999,
+        borderRadius: k.radius,
         flexShrink: 0,
         cursor: 'pointer',
-        color: filled ? '#14121F' : '#F4F1EA',
-        background: filled
-          ? hover
-            ? '#FFFFFF'
-            : '#F4F1EA'
-          : hover
-            ? 'rgba(244, 241, 234, 0.12)'
-            : 'transparent',
-        transform: hover ? 'scale(1.04)' : 'scale(1)',
-        transition: 'background 140ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+        color: hover ? k.hoverColor : k.color,
+        background: hover ? k.hoverBg : k.bg,
+        ...dockKeyBorder(world, k, primary, hover),
+        boxShadow: hover && k.hoverShadow ? k.hoverShadow : k.shadow,
+        transition: 'background 140ms ease, color 140ms ease, box-shadow 160ms ease, border-color 140ms ease',
       }}
     >
       {children}
@@ -2930,7 +3693,7 @@ const PeekIconButton: React.FC<{
 const StagePeekDock: React.FC<StagePeekDockProps> = ({
   shown,
   reduceMotion,
-  accent,
+  world,
   isPlaying,
   volume,
   muted,
@@ -2944,12 +3707,15 @@ const StagePeekDock: React.FC<StagePeekDockProps> = ({
   onHoverChange,
   onActivity,
 }) => {
+  const skin = DOCK_SKINS[world];
+  const [labelHover, setLabelHover] = useState(false);
   const divider = (
     <span
       aria-hidden="true"
-      style={{ width: 1, height: 20, background: 'rgba(244, 241, 234, 0.16)', margin: '0 6px', flexShrink: 0 }}
+      style={{ width: 1, height: 20, background: skin.divider, margin: '0 6px', flexShrink: 0 }}
     />
   );
+  const iconSize = world === 'te_deck' || world === 'nous_os' || world === 'tdr_y2k' ? 13 : 15;
   return (
     <div
       role="toolbar"
@@ -2965,31 +3731,29 @@ const StagePeekDock: React.FC<StagePeekDockProps> = ({
         zIndex: 262,
         display: 'flex',
         alignItems: 'center',
-        gap: 2,
-        padding: '6px 10px 6px 8px',
-        borderRadius: 999,
-        background: 'rgba(12, 11, 22, 0.58)',
-        backdropFilter: 'blur(20px) saturate(140%)',
-        WebkitBackdropFilter: 'blur(20px) saturate(140%)',
-        border: '1px solid rgba(244, 241, 234, 0.14)',
-        boxShadow: '0 14px 44px rgba(0, 0, 0, 0.42)',
+        gap: skin.gap,
+        ...skin.shell,
         opacity: shown ? 1 : 0,
         transform: `translate3d(-50%, ${shown || reduceMotion ? 0 : 10}px, 0)`,
         pointerEvents: shown ? 'auto' : 'none',
         visibility: shown ? 'visible' : 'hidden',
         transition: reduceMotion
           ? 'none'
-          : `opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear ${shown ? 0 : 260}ms`,
+          : `opacity 220ms ${STAGE_EASE}, transform 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear ${shown ? 0 : 260}ms`,
       }}
     >
-      <PeekIconButton label="Previous" onClick={onPrev}>
-        <SkipBack size={16} fill="currentColor" />
+      <PeekIconButton label="Previous" onClick={onPrev} world={world}>
+        <SkipBack size={iconSize} fill="currentColor" />
       </PeekIconButton>
-      <PeekIconButton label={isPlaying ? 'Pause (Space)' : 'Play (Space)'} onClick={onTogglePlayPause} size={40} filled>
-        {isPlaying ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />}
+      <PeekIconButton label={isPlaying ? 'Pause (Space)' : 'Play (Space)'} onClick={onTogglePlayPause} world={world} primary>
+        {isPlaying ? (
+          <Pause size={iconSize + 1} fill="currentColor" />
+        ) : (
+          <Play size={iconSize + 1} fill="currentColor" style={{ marginLeft: 2 }} />
+        )}
       </PeekIconButton>
-      <PeekIconButton label="Next" onClick={onNext}>
-        <SkipForward size={16} fill="currentColor" />
+      <PeekIconButton label="Next" onClick={onNext} world={world}>
+        <SkipForward size={iconSize} fill="currentColor" />
       </PeekIconButton>
       {divider}
       <SteppedVolumeControl
@@ -2997,42 +3761,37 @@ const StagePeekDock: React.FC<StagePeekDockProps> = ({
         muted={muted}
         onToggleMute={onToggleMute}
         onSetVolume={onSetVolume}
-        activeColor={accent}
-        inactiveColor="rgba(244, 241, 234, 0.2)"
-        iconColor="rgba(244, 241, 234, 0.86)"
-        radius={999}
-        width={104}
+        activeColor={skin.volume.active}
+        inactiveColor={skin.volume.inactive}
+        iconColor={skin.volume.icon}
+        skin={VOLUME_SKINS[world]}
+        width={skin.volume.width}
       />
       {divider}
-      <PeekIconButton label="Up next (Q)" onClick={onQueue}>
-        <ListMusic size={16} />
+      <PeekIconButton label="Up next (Q)" onClick={onQueue} world={world}>
+        <ListMusic size={iconSize} />
       </PeekIconButton>
       <button
         type="button"
         title="Show the full controls (H, or click the art)"
+        onPointerEnter={() => setLabelHover(true)}
+        onPointerLeave={() => setLabelHover(false)}
         onClick={(e) => {
           e.stopPropagation();
           e.currentTarget.blur();
           onShowControls();
         }}
         style={{
-          height: 30,
           marginLeft: 4,
-          padding: '0 12px 0 9px',
           display: 'inline-flex',
           alignItems: 'center',
           gap: 5,
-          borderRadius: 999,
-          fontFamily: 'var(--font-mono)',
-          fontSize: 11,
-          fontWeight: 600,
-          letterSpacing: '0.02em',
-          color: '#F4F1EA',
-          background: 'rgba(244, 241, 234, 0.1)',
-          border: '1px solid rgba(244, 241, 234, 0.16)',
           cursor: 'pointer',
           whiteSpace: 'nowrap',
           flexShrink: 0,
+          transition: 'background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 160ms ease',
+          ...skin.label,
+          ...(labelHover ? skin.labelHover : null),
         }}
       >
         <ChevronUp size={13} />
@@ -3124,9 +3883,7 @@ const NousOsMiniWindow: React.FC<WorldDeckProps> = ({
         transform:
           visible || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, 6px, 0)',
         pointerEvents: visible ? 'auto' : 'none',
-        transition: reduceMotion
-          ? 'none'
-          : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: chromeFade(visible, reduceMotion),
       }}
     >
       {/* Pinstriped Silkscreen Classic OS Header */}
@@ -3424,6 +4181,7 @@ const NousOsMiniWindow: React.FC<WorldDeckProps> = ({
             onToggleMute={onToggleMute}
             onSetVolume={onSetVolume}
             activeColor="#F2B84B"
+            skin={VOLUME_SKINS.nous_os}
             inactiveColor="#2C294A"
             iconColor="#C8C4DC"
           />
@@ -3479,9 +4237,7 @@ const ArtFloodDeck: React.FC<WorldDeckProps> = ({
       transform:
         visible || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, 6px, 0)',
       pointerEvents: visible ? 'auto' : 'none',
-      transition: reduceMotion
-        ? 'none'
-        : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+      transition: chromeFade(visible, reduceMotion),
     }}
   >
     {/* Minimal Floating Cover + Editorial Metadata (Left) & Minimal Transport (Right) */}
@@ -3696,6 +4452,7 @@ const ArtFloodDeck: React.FC<WorldDeckProps> = ({
           onToggleMute={onToggleMute}
           onSetVolume={onSetVolume}
           activeColor="#D64C34"
+          skin={VOLUME_SKINS.art_flood}
           inactiveColor="rgba(250, 245, 236, 0.22)"
           iconColor="rgba(250, 245, 236, 0.72)"
         />
@@ -3785,9 +4542,7 @@ const TdrY2kDeck: React.FC<WorldDeckProps> = ({
         transform:
           visible || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, 6px, 0)',
         pointerEvents: visible ? 'auto' : 'none',
-        transition: reduceMotion
-          ? 'none'
-          : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: chromeFade(visible, reduceMotion),
       }}
     >
       {/* Chamfered Background Shell (separate so upward popovers are never clipped by clipPath) */}
@@ -3997,6 +4752,7 @@ const TdrY2kDeck: React.FC<WorldDeckProps> = ({
             onToggleMute={onToggleMute}
             onSetVolume={onSetVolume}
             activeColor="#CCFF00"
+            skin={VOLUME_SKINS.tdr_y2k}
             inactiveColor="rgba(0, 229, 255, 0.18)"
             iconColor="#00E5FF"
           />
@@ -4098,9 +4854,7 @@ const TeHardwareDeck: React.FC<WorldDeckProps> = ({
         gap: 18,
         opacity: visible ? 1 : 0,
         pointerEvents: visible ? 'auto' : 'none',
-        transition: reduceMotion
-          ? 'none'
-          : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: chromeFade(visible, reduceMotion),
       }}
     >
       {/* 4 Corner Machined Screw Pips */}
@@ -4317,9 +5071,9 @@ const TeHardwareDeck: React.FC<WorldDeckProps> = ({
           onToggleMute={onToggleMute}
           onSetVolume={onSetVolume}
           activeColor="#FF4F17"
-          inactiveColor="#3D3C37"
+          skin={VOLUME_SKINS.te_deck}
+          inactiveColor="#141412"
           iconColor="#D4D0C5"
-          radius={2}
         />
       </div>
     </section>
@@ -4396,9 +5150,7 @@ const AcidRisoDeck: React.FC<WorldDeckProps> = ({
         transform:
           visible || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, 6px, 0)',
         pointerEvents: visible ? 'auto' : 'none',
-        transition: reduceMotion
-          ? 'none'
-          : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: chromeFade(visible, reduceMotion),
       }}
     >
       {/* Fluorescent Pink + Acid Yellow Full-Width Progress Track */}
@@ -4559,6 +5311,7 @@ const AcidRisoDeck: React.FC<WorldDeckProps> = ({
             onToggleMute={onToggleMute}
             onSetVolume={onSetVolume}
             activeColor="#FF2A85"
+            skin={VOLUME_SKINS.acid_riso}
             inactiveColor="rgba(247, 244, 236, 0.18)"
             iconColor="#F5E628"
           />
@@ -4639,9 +5392,7 @@ const PrismaticDeck: React.FC<WorldDeckProps> = ({
         transform:
           visible || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, 6px, 0)',
         pointerEvents: visible ? 'auto' : 'none',
-        transition: reduceMotion
-          ? 'none'
-          : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: chromeFade(visible, reduceMotion),
       }}
     >
       {/* Full-Width Pixelated Rainbow Progress Bar */}
@@ -4802,6 +5553,7 @@ const PrismaticDeck: React.FC<WorldDeckProps> = ({
             onToggleMute={onToggleMute}
             onSetVolume={onSetVolume}
             activeColor="#00F0FF"
+            skin={VOLUME_SKINS.prismatic}
             inactiveColor="rgba(255, 255, 255, 0.16)"
             iconColor="#FF2E88"
           />
@@ -4860,9 +5612,7 @@ const PlaqueTelemetryPill: React.FC<PlaqueTelemetryPillProps> = ({
         transform:
           visible || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, -6px, 0)',
         pointerEvents: visible ? 'auto' : 'none',
-        transition: reduceMotion
-          ? 'none'
-          : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: chromeFade(visible, reduceMotion),
       }}
     >
       <button
@@ -5031,9 +5781,7 @@ const EditorialMattePlaque: React.FC<EditorialMattePlaqueProps> = ({
         transform:
           visible || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, 6px, 0)',
         pointerEvents: visible ? 'auto' : 'none',
-        transition: reduceMotion
-          ? 'none'
-          : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: chromeFade(visible, reduceMotion),
       }}
     >
       {/* Top Row: Album Art + Bold Title / Artist / Italic Album / Format */}
@@ -5257,6 +6005,14 @@ const EditorialMattePlaque: React.FC<EditorialMattePlaqueProps> = ({
             onSetVolume={onSetVolume}
             buttonStyle={btnStyle(false, muted)}
             accent="#FF4D2A"
+            skin={VOLUME_SKINS.plaque}
+            inactiveColor="rgba(245, 239, 228, 0.2)"
+            labelColor="#F2ECE0"
+            panelStyle={{
+              background: 'rgba(13, 12, 22, 0.96)',
+              border: '1px solid rgba(245, 239, 228, 0.28)',
+              boxShadow: '3px 3px 0 0 rgba(0, 0, 0, 0.65)',
+            }}
           />
         </div>
 
@@ -5398,9 +6154,17 @@ const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
     .filter(Boolean)
     .join(' · ');
 
+  // The first track shown enters as part of the settle choreography (in step with the lyrics
+  // glide); later track changes while settled just swap in quickly.
+  const entryTrackIdRef = useRef(currentTrack.id);
+  const choreographed = currentTrack.id === entryTrackIdRef.current;
   const settleAnimation = reduceMotion
-    ? undefined
-    : 'synapse-monet-settle 200ms cubic-bezier(0.22, 1, 0.36, 1) both';
+    ? `synapse-veil-in ${REDUCED_FADE_MS}ms linear both`
+    : !choreographed
+      ? `synapse-monet-settle 220ms ${STAGE_EASE} both`
+      : hasLyrics && !compact
+        ? `synapse-monet-glide-in ${SETTLE_T.identityMs}ms ${STAGE_EASE} ${SETTLE_T.identityDelayMs}ms both`
+        : `synapse-monet-rise-in ${SETTLE_T.identityMs}ms ${STAGE_EASE} ${SETTLE_T.identityDelayMs}ms both`;
 
   if (hasLyrics && compact) {
     // Narrow Window / Vertical Monitor Top Identity Banner (guaranteed 0 overlap with lyrics below!)

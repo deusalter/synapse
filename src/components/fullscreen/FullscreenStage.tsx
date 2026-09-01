@@ -659,14 +659,53 @@ const FullscreenStageActive: React.FC = () => {
   const resolvedLyricsFont: LyricsFontMode =
     lyricsFontMode === 'auto' && stageLayoutMode === 'plaque' ? 'serif' : lyricsFontMode;
 
-  // Compute safe Lyrics Stage bounds per world
+  // Responsive viewport detection so narrow non-fullscreen windows & vertical monitors NEVER overlap Monet identity & lyrics
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    h: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+  useEffect(() => {
+    const onResize = () => {
+      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const isCompactOrPortrait = viewportSize.w < 1040 || viewportSize.h > viewportSize.w;
+
+  // Compute safe Lyrics Stage bounds per world & viewport orientation
   const lyricsStageStyle: React.CSSProperties = useMemo(() => {
     const rightPad = controlsOpen && hudVisible ? STUDIO_INSPECTOR_CLEARANCE : 0;
-    if (isSideDeckWorld) {
+
+    // On narrow windows or vertical monitors, stack cleanly vertically so identity/plaque & lyrics NEVER collide!
+    if (isCompactOrPortrait) {
+      const topReserve = !hudVisible ? 128 : topBarHeight;
+      const bottomReserve = !hudVisible
+        ? 16
+        : stageLayoutMode === 'plaque'
+          ? 216
+          : theme === 'te_deck'
+            ? 124
+            : 112;
       return {
         position: 'absolute',
-        top: topBarHeight,
-        left: 'clamp(420px, 34vw, 464px)',
+        top: topReserve,
+        left: 0,
+        right: rightPad,
+        bottom: bottomReserve,
+        zIndex: 210,
+        pointerEvents: 'auto',
+        overflow: 'hidden',
+        transition: reduceMotion ? 'none' : 'right 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+      };
+    }
+
+    // Wide landscape: whenever HUD is hidden OR in side-deck worlds, guarantee a strict non-overlapping left column
+    if (isSideDeckWorld || !hudVisible) {
+      return {
+        position: 'absolute',
+        top: hudVisible ? topBarHeight : 0,
+        left: 'clamp(400px, 34vw, 464px)',
         right: rightPad,
         bottom: 0,
         zIndex: 210,
@@ -676,10 +715,10 @@ const FullscreenStageActive: React.FC = () => {
       };
     }
     const bottomReserve =
-      !hudVisible ? 0 : theme === 'te_deck' ? 112 : theme === 'art_flood' ? 80 : 88;
+      theme === 'te_deck' ? 112 : theme === 'art_flood' ? 80 : 88;
     return {
       position: 'absolute',
-      top: hudVisible ? topBarHeight : 0,
+      top: topBarHeight,
       left: 0,
       right: rightPad,
       bottom: bottomReserve,
@@ -688,7 +727,7 @@ const FullscreenStageActive: React.FC = () => {
       overflow: 'hidden',
       transition: reduceMotion ? 'none' : 'right 200ms cubic-bezier(0.22, 1, 0.36, 1)',
     };
-  }, [controlsOpen, hudVisible, isSideDeckWorld, reduceMotion, theme, topBarHeight]);
+  }, [controlsOpen, hudVisible, isCompactOrPortrait, isSideDeckWorld, reduceMotion, stageLayoutMode, theme, topBarHeight]);
 
   const commonControls = {
     theme,
@@ -921,8 +960,8 @@ const FullscreenStageActive: React.FC = () => {
             onToggleTranslations={handleToggleTranslations}
             onToggleRomanization={handleToggleRomanization}
             onSeek={(ms) => void seek(ms)}
-            paddingBottom={isSideDeckWorld ? 64 : 32}
-            centered={!isSideDeckWorld}
+            paddingBottom={isCompactOrPortrait ? 24 : isSideDeckWorld ? 64 : 32}
+            centered={isCompactOrPortrait || !isSideDeckWorld}
             fontOverride={resolvedLyricsFont}
             hideControls={!hudVisible}
           />
@@ -936,6 +975,7 @@ const FullscreenStageActive: React.FC = () => {
           artworkMode={artworkMode}
           progressPct={progressPct}
           hasLyrics={showLyricsStage}
+          compact={isCompactOrPortrait}
           reduceMotion={reduceMotion}
         />
       )}
@@ -4632,6 +4672,7 @@ interface MonetIdentityOverlayProps {
   artworkMode: ReturnType<typeof useThemeStore.getState>['artworkMode'];
   progressPct: number;
   hasLyrics: boolean;
+  compact: boolean;
   reduceMotion: boolean;
 }
 
@@ -4640,6 +4681,7 @@ const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
   artworkMode,
   progressPct,
   hasLyrics,
+  compact,
   reduceMotion,
 }) => {
   const albumMeta = [
@@ -4653,19 +4695,135 @@ const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
     ? undefined
     : 'synapse-monet-settle 200ms cubic-bezier(0.22, 1, 0.36, 1) both';
 
-  if (hasLyrics) {
-    // Monet Poster Left Column balancing right-hand kinetic lyrics
+  if (hasLyrics && compact) {
+    // Narrow Window / Vertical Monitor Top Identity Banner (guaranteed 0 overlap with lyrics below!)
     return (
       <div
         aria-label="Now Playing"
         style={{
           position: 'absolute',
-          left: 40,
-          top: '50%',
-          transform: 'translateY(-50%)',
-          width: 'clamp(280px, 28vw, 360px)',
+          top: 20,
+          left: 24,
+          right: 24,
           zIndex: 215,
           pointerEvents: 'none',
+        }}
+      >
+        <div
+          key={currentTrack.id}
+          className="synapse-monet-plate"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 16,
+            padding: '10px 14px',
+            background: 'linear-gradient(180deg, rgba(10, 9, 20, 0.72) 0%, rgba(10, 9, 20, 0.34) 100%)',
+            borderBottom: '1px solid rgba(246, 241, 228, 0.16)',
+            animation: settleAnimation,
+          }}
+        >
+          <div
+            style={{
+              position: 'relative',
+              width: 72,
+              height: 72,
+              flexShrink: 0,
+              border: '1px solid rgba(246, 241, 228, 0.30)',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.65)',
+              background: '#0D0C16',
+              overflow: 'hidden',
+            }}
+          >
+            <ArtworkPlate
+              url={currentTrack.artworkUrl}
+              alt={currentTrack.albumTitle || currentTrack.title}
+              size={72}
+              mode={artworkMode}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 2,
+                background: 'rgba(255, 255, 255, 0.18)',
+              }}
+            >
+              <div style={{ width: `${progressPct}%`, height: '100%', background: '#FF4D2A' }} />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
+            <div
+              style={{
+                fontFamily: 'var(--font-editorial)',
+                fontStyle: 'italic',
+                fontSize: 17,
+                lineHeight: 1.15,
+                color: '#F8EFE0',
+                textShadow: '0 2px 10px rgba(0, 0, 0, 0.92)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {currentTrack.artistName}
+            </div>
+            <h1
+              style={{
+                fontFamily: 'var(--font-display)',
+                fontSize: 'clamp(19px, 3.2vw, 26px)',
+                fontWeight: 800,
+                lineHeight: 1.1,
+                letterSpacing: '-0.02em',
+                color: '#FAF6EE',
+                textShadow: '0 3px 14px rgba(0, 0, 0, 0.94)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {currentTrack.title}
+            </h1>
+            {albumMeta && (
+              <div
+                className="font-mono"
+                style={{
+                  fontSize: 10,
+                  letterSpacing: '0.1em',
+                  textTransform: 'uppercase',
+                  color: 'rgba(246, 241, 228, 0.72)',
+                  textShadow: '0 2px 8px rgba(0, 0, 0, 0.94)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {albumMeta}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (hasLyrics) {
+    // Monet Poster Left Column strictly bounded inside the left margin (never overlaps right-hand lyrics rail!)
+    return (
+      <div
+        aria-label="Now Playing"
+        style={{
+          position: 'absolute',
+          left: 36,
+          top: '50%',
+          transform: 'translateY(-50%)',
+          width: 'min(332px, calc(34vw - 60px))',
+          maxWidth: 332,
+          zIndex: 215,
+          pointerEvents: 'none',
+          overflow: 'hidden',
         }}
       >
         <div

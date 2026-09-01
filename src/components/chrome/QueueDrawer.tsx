@@ -1,9 +1,10 @@
-import { usePresence } from '../../hooks/usePresence';
+import { prefersReducedMotion, usePresence } from '../../hooks/usePresence';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
   ChevronDown,
+  Disc3,
   ListEnd,
   ListStart,
   Pause,
@@ -15,7 +16,17 @@ import type { Track } from '../../types/synapse';
 import { ditherField } from '../../services/ditherField';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { usePlayerStore } from '../../stores/playerStore';
-import { ArtworkPlate } from '../visual/ArtworkPlate';
+import { useThemeStore } from '../../stores/themeStore';
+import {
+  deriveSurfaceTint,
+  hexLuminance,
+  themeStops,
+  useArtworkPalette,
+  type SurfaceTint,
+  type SurfaceTone,
+} from '../../hooks/useArtworkPalette';
+import { ArtworkPlate, resolveOptimizedArtUrl } from '../visual/ArtworkPlate';
+import './QueueDrawer.css';
 
 function formatDuration(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -49,12 +60,152 @@ function usePositionSeconds(): number {
   return usePlayerStore((s) => Math.floor(s.positionMs / 1000));
 }
 
+/* ---------------------------------------------------------------------------
+   Album ambience: what the drawer looks like for the music playing now
+   --------------------------------------------------------------------------- */
+
+const AMBIENCE_FADE_MS = 650;
+// How long to wait for the new sleeve to decode before crossfading anyway.
+const AMBIENCE_DECODE_WAIT_MS = 450;
+
+interface AmbienceFrame {
+  key: string;
+  art: string | null;
+  tint: SurfaceTint;
+}
+
+function readThemeSurface(): string {
+  if (typeof document === 'undefined') return '#131222';
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--bg-surface-solid').trim();
+  return /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw) ? raw : '#131222';
+}
+
+/** Small, heavily blurred copy of the sleeve: the thumbnail is plenty and cheap to decode. */
+function ambienceArtSrc(art: string): string {
+  return resolveOptimizedArtUrl(art, 200, false);
+}
+
+/** The ambience to show: the current album's tint once it's known, the previous one until then. */
+function useAmbience(): { frame: AmbienceFrame; tone: SurfaceTone } {
+  const art = usePlayerStore((s) => s.currentTrack?.artworkUrl || null);
+  const theme = useThemeStore((s) => s.theme);
+  // With no album override these are the theme's own spot inks.
+  const spotA = useThemeStore((s) => s.activeSpotA);
+  const spotB = useThemeStore((s) => s.activeSpotB);
+  const palette = useArtworkPalette(art);
+
+  // Light themes (paper surfaces) get a light drawer; everything else stays dark.
+  const surface = useMemo(() => readThemeSurface(), [theme]);
+  const tone: SurfaceTone = hexLuminance(surface) > 0.45 ? 'light' : 'dark';
+
+  const fallback = useMemo<AmbienceFrame>(
+    () => ({
+      key: `theme:${theme}:${tone}:${spotA}:${spotB}`,
+      art: null,
+      tint: deriveSurfaceTint(themeStops(surface, spotA, spotB), tone),
+    }),
+    [theme, tone, surface, spotA, spotB]
+  );
+
+  const target = useMemo<AmbienceFrame | null>(() => {
+    if (!art) return fallback;
+    if (!palette) return null; // still extracting: hold the current look
+    return { key: `${art}|${tone}`, art, tint: deriveSurfaceTint(palette.stops, tone) };
+  }, [art, palette, tone, fallback]);
+
+  const [shown, setShown] = useState<AmbienceFrame>(() => target ?? fallback);
+
+  useEffect(() => {
+    if (!target || target.key === shown.key) return;
+    let alive = true;
+    const commit = () => {
+      if (alive) setShown(target);
+    };
+    if (!target.art) {
+      commit();
+      return () => {
+        alive = false;
+      };
+    }
+    // Decode the new sleeve first so the crossfade never reveals an empty layer.
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = ambienceArtSrc(target.art);
+    const timer = window.setTimeout(commit, AMBIENCE_DECODE_WAIT_MS);
+    img.decode().then(commit, commit);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [target, shown.key]);
+
+  return { frame: shown, tone };
+}
+
+interface AmbienceLayer extends AmbienceFrame {
+  id: number;
+  enter: boolean;
+}
+
+/** Stacked background layers: a new album fades in over the old one, then the old one is dropped. */
+const Ambience: React.FC<{ frame: AmbienceFrame }> = ({ frame }) => {
+  const [layers, setLayers] = useState<AmbienceLayer[]>(() => [{ ...frame, id: 0, enter: false }]);
+  const top = layers[layers.length - 1];
+  if (top.key !== frame.key) {
+    const next = { ...frame, id: top.id + 1, enter: !prefersReducedMotion() };
+    setLayers(next.enter ? [...layers.slice(-2), next] : [next]);
+  }
+
+  useEffect(() => {
+    if (layers.length < 2) return;
+    const timer = window.setTimeout(() => setLayers((ls) => ls.slice(-1)), AMBIENCE_FADE_MS + 80);
+    return () => window.clearTimeout(timer);
+  }, [layers]);
+
+  return (
+    <div className="qd-amb" aria-hidden="true">
+      {layers.map((layer) => (
+        <div
+          key={layer.id}
+          className={`qd-amb-layer${layer.enter ? ' qd-amb-layer--enter' : ''}`}
+          style={
+            {
+              '--l-base': layer.tint.base,
+              '--l-base-deep': layer.tint.baseDeep,
+              '--l-glow-a': layer.tint.glowA,
+              '--l-glow-b': layer.tint.glowB,
+              '--l-glow-c': layer.tint.glowC,
+            } as React.CSSProperties
+          }
+        >
+          {layer.art && (
+            <img
+              className="qd-amb-art"
+              src={ambienceArtSrc(layer.art)}
+              alt=""
+              draggable={false}
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+              }}
+            />
+          )}
+          <div className="qd-amb-mesh" />
+        </div>
+      ))}
+      <div className="qd-grain" />
+      <div className="qd-vignette" />
+    </div>
+  );
+};
+
+/* ---------------------------------------------------------------------------
+   Drawer shell
+   --------------------------------------------------------------------------- */
+
 export const QueueDrawer: React.FC = () => {
   const queueDrawerOpen = useNavigationStore((s) => s.queueDrawerOpen);
   // Over the fullscreen stage the drawer spans the full height and sits above the HUD
   const overStage = useNavigationStore((s) => s.fullscreenOpen);
-  const drawerTop = overStage ? 0 : 'var(--titlebar-h)';
-  const drawerBottom = overStage ? 0 : 'var(--transport-h)';
   const setQueueDrawer = useNavigationStore((s) => s.setQueueDrawer);
 
   useEffect(() => {
@@ -63,7 +214,24 @@ export const QueueDrawer: React.FC = () => {
 
   const presence = usePresence(queueDrawerOpen, 180);
   if (!presence.mounted) return null;
-  const closing = presence.closing;
+
+  return (
+    <QueueDrawerPanel
+      closing={presence.closing}
+      overStage={overStage}
+      onClose={() => setQueueDrawer(false)}
+    />
+  );
+};
+
+const QueueDrawerPanel: React.FC<{ closing: boolean; overStage: boolean; onClose: () => void }> = ({
+  closing,
+  overStage,
+  onClose,
+}) => {
+  const { frame, tone } = useAmbience();
+  const drawerTop = overStage ? 0 : 'var(--titlebar-h)';
+  const drawerBottom = overStage ? 0 : 'var(--transport-h)';
 
   return (
     <>
@@ -71,7 +239,7 @@ export const QueueDrawer: React.FC = () => {
       <div
         aria-hidden="true"
         className={closing ? 'synapse-fade-out' : 'synapse-fade-in'}
-        onClick={() => setQueueDrawer(false)}
+        onClick={onClose}
         style={{
           position: 'fixed',
           top: drawerTop,
@@ -87,13 +255,21 @@ export const QueueDrawer: React.FC = () => {
       <aside
         role="dialog"
         aria-label="Up Next"
-        className={`sq-drawer ${closing ? 'synapse-drawer-exit' : 'synapse-drawer-enter'}`}
-        style={{
-          top: drawerTop,
-          bottom: drawerBottom,
-          zIndex: overStage ? 301 : 80,
-        }}
+        data-tone={tone}
+        className={`qd-drawer ${closing ? 'synapse-drawer-exit' : 'synapse-drawer-enter'}`}
+        style={
+          {
+            top: drawerTop,
+            bottom: drawerBottom,
+            zIndex: overStage ? 301 : 80,
+            '--qd-accent': frame.tint.accent,
+            '--qd-accent-ink': frame.tint.accentInk,
+            '--qd-base': frame.tint.base,
+            '--qd-glow': frame.tint.glowA,
+          } as React.CSSProperties
+        }
       >
+        <Ambience frame={frame} />
         <QueueDrawerBody />
       </aside>
     </>
@@ -204,13 +380,13 @@ const QueueDrawerBody: React.FC = () => {
   return (
     <>
       {/* Header */}
-      <header className="sq-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <h2 className="font-display sq-title">Up Next</h2>
+      <header className="qd-header">
+        <div className="qd-header-row">
+          <h2 className="font-display qd-title">Up Next</h2>
           <div style={{ flex: 1 }} />
           <button
             type="button"
-            className={`sq-icon-btn${savingMode ? ' sq-icon-btn--active' : ''}`}
+            className={`qd-icon-btn${savingMode ? ' qd-icon-btn--active' : ''}`}
             onClick={openSavePrompt}
             disabled={queue.length === 0}
             title="Save queue as playlist"
@@ -221,19 +397,19 @@ const QueueDrawerBody: React.FC = () => {
           </button>
           <button
             type="button"
-            className={`sq-icon-btn${confirmClear ? ' sq-clear-confirm' : ''}`}
+            className={`qd-icon-btn${confirmClear ? ' qd-clear-confirm' : ''}`}
             onClick={handleClear}
             disabled={queue.length === 0}
             title={confirmClear ? 'Click again to clear the queue' : 'Clear queue'}
             aria-label={confirmClear ? 'Confirm clear queue' : 'Clear queue'}
           >
             <Trash2 size={15} />
-            {confirmClear && <span className="sq-clear-label">Clear all?</span>}
+            {confirmClear && <span className="qd-clear-label">Clear all?</span>}
           </button>
-          <span className="sq-header-rule" aria-hidden="true" />
+          <span className="qd-header-rule" aria-hidden="true" />
           <button
             type="button"
-            className="sq-icon-btn"
+            className="qd-icon-btn"
             onClick={() => setQueueDrawer(false)}
             title="Close (Q)"
             aria-label="Close Up Next"
@@ -241,29 +417,34 @@ const QueueDrawerBody: React.FC = () => {
             <X size={16} />
           </button>
         </div>
-        <div className="font-mono sq-summary">
-          {upcomingCount === 0
-            ? 'Nothing queued after this'
-            : `${upcomingCount} ${upcomingCount === 1 ? 'track' : 'tracks'} · ${formatSpan(
-                startOffsets.totalMs
-              )} left · ends ${endsAt}`}
+        <div className="font-mono qd-summary">
+          {upcomingCount === 0 ? (
+            'Nothing queued after this'
+          ) : (
+            <>
+              <b>
+                {upcomingCount} {upcomingCount === 1 ? 'track' : 'tracks'}
+              </b>
+              {` · ${formatSpan(startOffsets.totalMs)} left · ends ${endsAt}`}
+            </>
+          )}
         </div>
 
         {/* Save form slides open under the header */}
-        <div className={`sq-collapse${savingMode ? ' sq-collapse--open' : ''}`}>
+        <div className={`qd-collapse${savingMode ? ' qd-collapse--open' : ''}`}>
           <div>
-            <form className="sq-save-form" onSubmit={handleSaveQueueAsPlaylist}>
+            <form className="qd-save-form" onSubmit={handleSaveQueueAsPlaylist}>
               <input
                 type="text"
-                className="synapse-input"
+                className="qd-input"
                 value={playlistTitle}
                 onChange={(e) => setPlaylistTitle(e.target.value)}
                 placeholder="Playlist name…"
+                aria-label="Playlist name"
                 tabIndex={savingMode ? 0 : -1}
                 ref={(el) => {
                   if (el && savingMode && document.activeElement !== el) el.focus({ preventScroll: true });
                 }}
-                style={{ padding: '7px 10px', fontSize: 12.5, flex: 1, minWidth: 0 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
                     e.stopPropagation();
@@ -274,9 +455,8 @@ const QueueDrawerBody: React.FC = () => {
               <button
                 type="submit"
                 disabled={!playlistTitle.trim() || savingBusy}
-                className="btn btn--primary"
+                className="qd-save-btn"
                 tabIndex={savingMode ? 0 : -1}
-                style={{ padding: '7px 11px', fontSize: 12 }}
               >
                 <Check size={13} />
                 <span>{savingBusy ? 'Saving…' : 'Save'}</span>
@@ -286,17 +466,17 @@ const QueueDrawerBody: React.FC = () => {
         </div>
       </header>
 
-      <div className="sq-scroll">
-        <NowPlayingCard />
+      <div className="qd-scroll">
+        <NowPlayingHero />
 
         {priorityEntries.length > 0 && (
-          <section className="sq-section">
+          <section>
             <SectionHeading
               label="Queued by you"
               accent
               meta={`${priorityEntries.length} · ${formatDuration(sumMs(priorityEntries))}`}
               action={
-                <button type="button" className="sq-text-btn" onClick={() => void queueClearPriority()}>
+                <button type="button" className="qd-text-btn" onClick={() => void queueClearPriority()}>
                   Clear
                 </button>
               }
@@ -310,9 +490,10 @@ const QueueDrawerBody: React.FC = () => {
           </section>
         )}
 
-        <section className="sq-section">
+        <section>
           <SectionHeading
             label={priorityEntries.length > 0 ? 'Then' : 'Next up'}
+            accent={priorityEntries.length === 0 && laterEntries.length > 0}
             meta={
               laterEntries.length > 0
                 ? `${laterEntries.length} · ${formatDuration(sumMs(laterEntries))}`
@@ -326,20 +507,22 @@ const QueueDrawerBody: React.FC = () => {
               startOffsets={startOffsets.map}
             />
           ) : upcomingCount === 0 ? (
-            <div className="sq-empty">
-              <ListEnd size={20} strokeWidth={1.6} />
-              <div className="font-display sq-empty-title">Nothing queued</div>
-              <div className="sq-empty-hint">
+            <div className="qd-empty">
+              <span className="qd-empty-icon" aria-hidden="true">
+                <ListEnd size={19} strokeWidth={1.7} />
+              </span>
+              <div className="font-display qd-empty-title">Nothing queued</div>
+              <div className="qd-empty-hint">
                 Use Play Next or Add to Queue on any track or album and it shows up here.
               </div>
             </div>
           ) : (
-            <div className="sq-empty sq-empty--slim">Nothing after your queued tracks.</div>
+            <div className="qd-empty qd-empty--slim">Nothing after your queued tracks.</div>
           )}
         </section>
 
         {upcomingCount > 0 && (
-          <div className="font-mono sq-end" aria-hidden="true">
+          <div className="font-mono qd-end" aria-hidden="true">
             <span />
             End of queue · {endsAt}
             <span />
@@ -347,14 +530,14 @@ const QueueDrawerBody: React.FC = () => {
         )}
 
         {priorEntries.length > 0 && (
-          <section className="sq-section">
+          <section>
             <button
               type="button"
-              className="sq-history-toggle"
+              className="qd-history-toggle"
               onClick={() => setHistoryOpen((v) => !v)}
               aria-expanded={historyOpen}
             >
-              <span className="font-mono sq-eyebrow">Played earlier · {priorEntries.length}</span>
+              <span className="font-mono qd-eyebrow">Played earlier · {priorEntries.length}</span>
               <ChevronDown
                 size={14}
                 style={{
@@ -363,7 +546,7 @@ const QueueDrawerBody: React.FC = () => {
                 }}
               />
             </button>
-            <div className={`sq-collapse${historyOpen ? ' sq-collapse--open' : ''}`}>
+            <div className={`qd-collapse${historyOpen ? ' qd-collapse--open' : ''}`}>
               <div>
                 {priorEntries.map(({ track, index }) => (
                   <HistoryRow key={`${track.id}-prev-${index}`} track={track} index={index} />
@@ -383,64 +566,75 @@ const SectionHeading: React.FC<{
   accent?: boolean;
   action?: React.ReactNode;
 }> = ({ label, meta, accent, action }) => (
-  <div className="sq-section-head">
-    <span className={`font-mono sq-eyebrow${accent ? ' sq-eyebrow--accent' : ''}`}>{label}</span>
-    {meta && <span className="font-mono sq-meta">{meta}</span>}
-    <div style={{ flex: 1 }} />
+  <div className="qd-section-head">
+    <span className={`font-mono qd-eyebrow${accent ? ' qd-eyebrow--accent' : ''}`}>{label}</span>
+    {meta && <span className="font-mono qd-meta">{meta}</span>}
+    <span className="qd-section-rule" aria-hidden="true" />
     {action}
   </div>
 );
 
 /* ---------------------------------------------------------------------------
-   Now playing: artwork-tinted card with live progress
+   Now playing: large sleeve, title block and live progress
    --------------------------------------------------------------------------- */
 
-const NowPlayingCard: React.FC = () => {
+const NowPlayingHero: React.FC = () => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
 
   if (!currentTrack) {
     return (
-      <div className="sq-now sq-now--idle">
-        <span className="font-mono sq-eyebrow">Now playing</span>
-        <div className="sq-empty-hint">Nothing is playing right now.</div>
+      <div className="qd-now qd-now--idle">
+        <span className="qd-now-idle-art" aria-hidden="true">
+          <Disc3 size={26} strokeWidth={1.5} />
+        </span>
+        <div style={{ minWidth: 0 }}>
+          <span className="font-mono qd-eyebrow">Now playing</span>
+          <div className="qd-now-idle-hint">Nothing is playing right now. Pick an album and it'll show up here.</div>
+        </div>
       </div>
     );
   }
 
-  const art = currentTrack.publicArtworkUrl || currentTrack.artworkUrl;
-
   return (
-    <div className="sq-now">
-      {art && <img className="sq-now-backdrop" src={art} alt="" aria-hidden="true" draggable={false} />}
-      <div className="sq-now-inner">
+    <div className="qd-now">
+      <div className="qd-now-main">
         <button
           type="button"
-          className="sq-now-art"
+          className="qd-now-art"
           onClick={() => void togglePlayPause()}
           title={isPlaying ? 'Pause' : 'Play'}
           aria-label={isPlaying ? 'Pause' : 'Play'}
         >
-          <ArtworkPlate url={currentTrack.artworkUrl} alt={currentTrack.title} size={76} showRegistration={false} />
-          <span className="sq-now-art-overlay">{isPlaying ? <Pause size={20} /> : <Play size={20} />}</span>
+          <ArtworkPlate url={currentTrack.artworkUrl} alt={currentTrack.title} size={132} showRegistration={false} />
+          <span className="qd-now-art-overlay">
+            <span>{isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}</span>
+          </span>
         </button>
-        <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <span className="font-mono sq-eyebrow sq-eyebrow--accent" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-            <span className={`sq-eq${isPlaying ? '' : ' sq-eq--paused'}`} aria-hidden="true">
+        <div className="qd-now-text">
+          <span
+            className="font-mono qd-eyebrow qd-eyebrow--accent"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
+          >
+            <span className={`qd-eq${isPlaying ? '' : ' qd-eq--paused'}`} aria-hidden="true">
               <i />
               <i />
               <i />
             </span>
             {isPlaying ? 'Now playing' : 'Paused'}
           </span>
-          <div className="font-display sq-now-title" title={currentTrack.title}>
+          <div className="font-display qd-now-title" title={currentTrack.title}>
             {currentTrack.title}
           </div>
-          <div className="font-editorial sq-now-artist">
+          <div className="font-editorial qd-now-artist" title={currentTrack.artistName}>
             {currentTrack.artistName}
-            {currentTrack.albumTitle ? <span className="sq-now-album"> — {currentTrack.albumTitle}</span> : null}
           </div>
+          {currentTrack.albumTitle ? (
+            <div className="qd-now-album" title={currentTrack.albumTitle}>
+              {currentTrack.albumTitle}
+            </div>
+          ) : null}
         </div>
       </div>
       <NowPlayingProgress fallbackDurationMs={currentTrack.durationMs} />
@@ -453,11 +647,18 @@ const NowPlayingProgress: React.FC<{ fallbackDurationMs: number }> = ({ fallback
   const durationMs = usePlayerStore((s) => s.durationMs) || fallbackDurationMs || 0;
   const pct = durationMs > 0 ? Math.min(1, Math.max(0, positionMs / durationMs)) : 0;
   return (
-    <div className="sq-now-progress">
-      <div className="sq-now-bar">
-        <div className="sq-now-bar-fill" style={{ transform: `scaleX(${pct})` }} />
+    <div className="qd-now-progress">
+      <div
+        className="qd-now-bar"
+        role="progressbar"
+        aria-label="Track progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(pct * 100)}
+      >
+        <div className="qd-now-bar-fill" style={{ transform: `scaleX(${pct})` }} />
       </div>
-      <div className="font-mono sq-now-times">
+      <div className="font-mono qd-now-times">
         <span>{formatDuration(positionMs)}</span>
         <span>-{formatDuration(Math.max(0, durationMs - positionMs))}</span>
       </div>
@@ -527,7 +728,7 @@ const ReorderableList: React.FC<{
       const target = e.target as HTMLElement;
       if (target.closest('button[data-row-action]')) return;
       const startY = e.clientY;
-      const scroller = listRef.current?.closest('.sq-scroll') as HTMLElement | null;
+      const scroller = listRef.current?.closest('.qd-scroll') as HTMLElement | null;
       const startScroll = scroller?.scrollTop ?? 0;
       let active = false;
       let autoScrollRaf = 0;
@@ -537,7 +738,7 @@ const ReorderableList: React.FC<{
         const rows = rowRefs.current.slice(0, entries.length);
         geometryRef.current = {
           tops: rows.map((r) => r?.offsetTop ?? 0),
-          heights: rows.map((r) => r?.offsetHeight ?? 56),
+          heights: rows.map((r) => r?.offsetHeight ?? 58),
         };
       };
 
@@ -574,7 +775,7 @@ const ReorderableList: React.FC<{
           if (Math.abs(ev.clientY - startY) < DRAG_START_PX) return;
           active = true;
           measure();
-          document.body.classList.add('sq-dragging');
+          document.body.classList.add('qd-dragging');
           autoScrollRaf = requestAnimationFrame(autoScroll);
         }
         update();
@@ -585,7 +786,7 @@ const ReorderableList: React.FC<{
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onCancel);
         cancelAnimationFrame(autoScrollRaf);
-        document.body.classList.remove('sq-dragging');
+        document.body.classList.remove('qd-dragging');
         if (!active) return;
         // Swallow the click that follows a drag so it doesn't play the row.
         const swallow = (ce: MouseEvent) => {
@@ -646,7 +847,7 @@ const ReorderableList: React.FC<{
   });
 
   return (
-    <div ref={listRef} className="sq-list">
+    <div ref={listRef} className="qd-list">
       {entries.map((entry, pos) => {
         const isDragged = drag?.from === pos;
         return (
@@ -699,15 +900,18 @@ const QueueRow: React.FC<{
   };
 
   const isNext = index === queueIndex + 1;
+  const startsLabel = isNext && startsInMs < 1000 ? 'next' : `in ${formatDuration(startsInMs)}`;
 
   return (
-    <div className={`sq-row-wrap${leaving ? ' sq-row-wrap--leaving' : ''}`}>
+    <div className={`qd-row-wrap${leaving ? ' qd-row-wrap--leaving' : ''}`}>
       <div>
         <div
           ref={rowRef}
           role="button"
           tabIndex={0}
-          className={`sq-row${dragging ? ' sq-row--dragging' : ''}${priority ? ' sq-row--priority' : ''}`}
+          className={`qd-row${dragging ? ' qd-row--dragging' : ''}${priority ? ' qd-row--priority' : ''}${
+            isNext && !dragging ? ' qd-row--next' : ''
+          }`}
           onPointerDown={onPointerDown}
           onClick={() => void queueJump(index)}
           onKeyDown={(e) => {
@@ -728,31 +932,33 @@ const QueueRow: React.FC<{
           title={`Play ${track.title} · drag to reorder`}
           style={{
             transform: offsetY ? `translate3d(0, ${offsetY}px, 0)` : undefined,
-            transition: animateOffset ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+            transition: animateOffset
+              ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background 160ms ease'
+              : 'none',
           }}
         >
-          <span className="font-mono sq-num" aria-hidden="true">
-            <span className="sq-num-label">{String(number).padStart(2, '0')}</span>
-            <Play size={12} className="sq-num-play" />
+          <span className="font-mono qd-num" aria-hidden="true">
+            <span className="qd-num-label">{String(number).padStart(2, '0')}</span>
+            <Play size={12} fill="currentColor" className="qd-num-play" />
           </span>
-          <span className="sq-art">
-            <ArtworkPlate url={track.artworkUrl} alt="" size={40} showRegistration={false} />
+          <span className="qd-art">
+            <ArtworkPlate url={track.artworkUrl} alt="" size={44} showRegistration={false} />
           </span>
-          <span className="sq-text">
-            <span className="sq-track-title">{track.title}</span>
-            <span className="sq-track-artist">{track.artistName}</span>
+          <span className="qd-text">
+            <span className="qd-track-title">{track.title}</span>
+            <span className="qd-track-artist">{track.artistName}</span>
           </span>
-          <span className="sq-trail">
-            <span className="sq-times font-mono">
-              <span className="sq-dur">{formatDuration(track.durationMs)}</span>
-              <span className="sq-starts">{isNext && startsInMs < 1000 ? 'next' : `in ${formatDuration(startsInMs)}`}</span>
+          <span className="qd-trail">
+            <span className="qd-times font-mono">
+              <span className="qd-dur">{formatDuration(track.durationMs)}</span>
+              <span className={`qd-starts${startsLabel === 'next' ? ' qd-starts--next' : ''}`}>{startsLabel}</span>
             </span>
-            <span className="sq-actions">
+            <span className="qd-actions">
               {!priority && (
                 <button
                   type="button"
                   data-row-action
-                  className="sq-row-btn"
+                  className="qd-row-btn"
                   disabled={isNext}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -767,7 +973,7 @@ const QueueRow: React.FC<{
               <button
                 type="button"
                 data-row-action
-                className="sq-row-btn sq-row-btn--danger"
+                className="qd-row-btn qd-row-btn--danger"
                 onClick={(e) => {
                   e.stopPropagation();
                   removeRow();
@@ -788,10 +994,10 @@ const QueueRow: React.FC<{
 const HistoryRow: React.FC<{ track: Track; index: number }> = ({ track, index }) => {
   const queueJump = usePlayerStore((s) => s.queueJump);
   return (
-    <button type="button" className="sq-history-row" onClick={() => void queueJump(index)} title={`Replay ${track.title}`}>
-      <Play size={11} className="sq-history-play" />
-      <span className="sq-history-title">{track.title}</span>
-      <span className="sq-history-artist">{track.artistName}</span>
+    <button type="button" className="qd-history-row" onClick={() => void queueJump(index)} title={`Replay ${track.title}`}>
+      <Play size={11} className="qd-history-play" />
+      <span className="qd-history-title">{track.title}</span>
+      <span className="qd-history-artist">{track.artistName}</span>
     </button>
   );
 };

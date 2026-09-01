@@ -15,8 +15,8 @@ export const VISUAL_WORLDS: Array<{
   isDefault?: boolean;
   swatches: [string, string, string, string];
 }> = [
-  { id: 'nous_os', name: 'Nous Pixel OS', isDefault: true, swatches: ['#141226', '#415FD6', '#E85838', '#F2B84B'] },
-  { id: 'art_flood', name: 'Art-Flood Tapestry', swatches: ['#0C0B16', '#293E7A', '#D64C34', '#E8A23C'] },
+  { id: 'art_flood', name: 'Art-Flood Tapestry', isDefault: true, swatches: ['#0C0B16', '#293E7A', '#D64C34', '#E8A23C'] },
+  { id: 'nous_os', name: 'Nous Pixel OS', swatches: ['#141226', '#415FD6', '#E85838', '#F2B84B'] },
   { id: 'tdr_y2k', name: 'WipEout / tDR Y2K', swatches: ['#08090E', '#00E5FF', '#CCFF00', '#FF3344'] },
   { id: 'te_deck', name: 'Hardware Deck', swatches: ['#191B1F', '#E6E3DA', '#FF4F17', '#00C4A7'] },
   { id: 'acid_riso', name: 'Acid Risograph', swatches: ['#F0E9D8', '#111014', '#FF2A85', '#F5E628'] },

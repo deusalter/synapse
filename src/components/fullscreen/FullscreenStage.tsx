@@ -51,6 +51,12 @@ import {
 // Top band of the stage that moves the window (drag) or leaves OS fullscreen (double-click).
 const STAGE_DRAG_BAND_PX = 56;
 const HUD_IDLE_MS = 3000;
+/** Once the HUD has idled out, a stray nudge only shows the cursor. Bringing the HUD back
+ *  takes a deliberate move (this much pointer travel within WAKE_WINDOW_MS), a click,
+ *  or heading for the controls at the top or bottom edge. */
+const WAKE_TRAVEL_PX = 180;
+const WAKE_WINDOW_MS = 650;
+const WAKE_EDGE_BOTTOM_PX = 150;
 /** Window buttons (minimize / fullscreen / close) appear when the pointer is this close to the top. */
 const CAPTION_REVEAL_PX = 64;
 const CAPTION_BTN_W = 44;
@@ -345,6 +351,41 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       setCursorIdle(true);
     }, CURSOR_IDLE_MS);
   }, []);
+
+  const hudAwakeRef = useRef(true);
+  hudAwakeRef.current = hudAwake;
+  const showCursorOnly = useCallback(() => {
+    setCursorIdle(false);
+    if (cursorTimerRef.current) clearTimeout(cursorTimerRef.current);
+    cursorTimerRef.current = setTimeout(() => setCursorIdle(true), CURSOR_IDLE_MS);
+  }, []);
+  const moveTrailRef = useRef<{ x: number; y: number; start: number; travel: number } | null>(null);
+  const handleStageMouseMove = useCallback(
+    (e: React.MouseEvent) => {
+      if (hudAwakeRef.current) {
+        moveTrailRef.current = null;
+        wakeHud();
+        return;
+      }
+      showCursorOnly();
+      const now = performance.now();
+      const trail = moveTrailRef.current;
+      if (!trail || now - trail.start > WAKE_WINDOW_MS) {
+        moveTrailRef.current = { x: e.clientX, y: e.clientY, start: now, travel: 0 };
+      } else {
+        trail.travel += Math.hypot(e.clientX - trail.x, e.clientY - trail.y);
+        trail.x = e.clientX;
+        trail.y = e.clientY;
+      }
+      const towardControls =
+        e.clientY <= CAPTION_REVEAL_PX || e.clientY >= window.innerHeight - WAKE_EDGE_BOTTOM_PX;
+      if (towardControls || (moveTrailRef.current?.travel ?? 0) >= WAKE_TRAVEL_PX) {
+        moveTrailRef.current = null;
+        wakeHud();
+      }
+    },
+    [showCursorOnly, wakeHud]
+  );
 
   // Always start with HUD visible whenever entering FullscreenStage
   useEffect(() => {
@@ -912,7 +953,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     <div
       className={`synapse-fullscreen-stage${hideCursor ? ' synapse-stage--cursor-hidden' : ''}`}
       onMouseMove={(e) => {
-        wakeHud();
+        handleStageMouseMove(e);
         setNearTop(e.clientY <= CAPTION_REVEAL_PX);
       }}
       onMouseLeave={() => setNearTop(false)}

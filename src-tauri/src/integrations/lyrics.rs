@@ -71,16 +71,20 @@ pub async fn fetch_lyrics(
         }
 
         // Fall back to NetEase only if LRCLIB had no synced lyrics
+        let mut netease_plain_fallback: Option<LyricsDocument> = None;
         if let Some(mut doc) = fetch_netease_lyrics(client, track).await {
             if doc.has_line_sync || doc.has_word_sync || doc.is_instrumental {
                 finalize_document(&mut doc);
                 db.set_cached_lyrics(&cache_key, &doc);
                 return doc;
             }
+            if !doc.lines.is_empty() || doc.plain_text.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                netease_plain_fallback = Some(doc);
+            }
         }
 
-        // Otherwise return unsynced plain lyrics from LRCLIB if available
-        if let Some(mut doc) = lrc_doc {
+        // Otherwise return unsynced plain lyrics from LRCLIB or NetEase if available
+        if let Some(mut doc) = lrc_doc.or(netease_plain_fallback) {
             finalize_document(&mut doc);
             db.set_cached_lyrics(&cache_key, &doc);
             return doc;
@@ -339,7 +343,10 @@ async fn fetch_netease_lyrics(
 }
 
 async fn search_netease_song_id(client: &reqwest::Client, track: &Track) -> Option<String> {
-    let query = format!("{} {}", track.artist_name.trim(), track.title.trim());
+    let clean_title = clean_track_title_for_lyrics(&track.title);
+    let primary_artist = primary_artist_for_lyrics(&track.artist_name);
+    let query_title = clean_title.split(" / ").next().unwrap_or(&clean_title).trim();
+    let query = format!("{} {}", primary_artist.trim(), query_title);
     let encoded_q = urlencoding::encode(query.trim());
 
     let endpoints = [
@@ -353,8 +360,8 @@ async fn search_netease_song_id(client: &reqwest::Client, track: &Track) -> Opti
         ),
     ];
 
-    let target_title = normalize_for_match(&track.title);
-    let target_artist = normalize_for_match(&track.artist_name);
+    let target_title = normalize_for_match(&clean_title);
+    let target_artist = normalize_for_match(&primary_artist);
     let target_dur = track.duration_ms;
 
     for endpoint in &endpoints {
@@ -471,47 +478,88 @@ fn extract_numeric_id(raw: &str) -> Option<String> {
 // 3. LRCLIB (/api/get + /api/search fallback + instrumental handling)
 // ============================================================================
 
-async fn fetch_lrclib_lyrics(client: &reqwest::Client, track: &Track) -> Option<LyricsDocument> {
-    // 3a. Exact lookup: /api/get
-    let mut query_params: Vec<(&str, String)> = vec![
-        ("track_name", track.title.clone()),
-        ("artist_name", track.artist_name.clone()),
-    ];
-    if !track.album_title.trim().is_empty() {
-        query_params.push(("album_name", track.album_title.clone()));
-    }
-    if track.duration_ms > 0 {
-        let dur_sec = ((track.duration_ms + 500) / 1000).max(1);
-        query_params.push(("duration", dur_sec.to_string()));
-    }
-
-    if let Ok(resp) = client
-        .get("https://lrclib.net/api/get")
-        .header("User-Agent", LRCLIB_USER_AGENT)
-        .query(&query_params)
-        .timeout(std::time::Duration::from_millis(4500))
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<Value>().await {
-                if let Some(doc) = parse_lrclib_entry(&track.id, &json) {
-                    return Some(doc);
-                }
+/// Strips Spotify/edition suffixes like `- 2021 Remaster`, `(feat. ...)`, `(Live)`, `[Deluxe]`, etc.
+fn clean_track_title_for_lyrics(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    // Strip trailing parenthetical/bracketed edition or feat tags
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        loop {
+            let Some(start) = s.rfind(open) else { break };
+            let Some(rel_end) = s[start..].find(close) else { break };
+            let end = start + rel_end + close.len_utf8();
+            if end < s.len() && !s[end..].trim().is_empty() {
+                break;
+            }
+            let inner = s[start + open.len_utf8()..end - close.len_utf8()].to_ascii_lowercase();
+            let is_noise = inner.contains("feat")
+                || inner.contains("ft.")
+                || inner.contains("remaster")
+                || inner.contains("live")
+                || inner.contains("deluxe")
+                || inner.contains("bonus")
+                || inner.contains("version")
+                || inner.contains("edit")
+                || inner.contains("mix")
+                || inner.contains("demo")
+                || inner.contains("mono")
+                || inner.contains("stereo")
+                || inner.contains("acoustic")
+                || inner.contains("anniversary")
+                || inner.contains("explicit");
+            if is_noise && start > 0 {
+                s = s[..start].trim().to_string();
+            } else {
+                break;
             }
         }
     }
+    // Strip trailing ` - Remaster...` / ` - Live...` / ` - 2021 Mix...`
+    if let Some(idx) = s.find(" - ") {
+        let tail = s[idx + 3..].to_ascii_lowercase();
+        let is_noise = tail.contains("remaster")
+            || tail.contains("live")
+            || tail.contains("version")
+            || tail.contains("mix")
+            || tail.contains("edit")
+            || tail.contains("demo")
+            || tail.contains("bonus")
+            || tail.contains("deluxe")
+            || tail.contains("acoustic")
+            || tail.contains("mono")
+            || tail.contains("stereo")
+            || tail.contains("single")
+            || tail.contains("album")
+            || tail.contains("anniversary");
+        if is_noise && idx > 0 {
+            s = s[..idx].trim().to_string();
+        }
+    }
+    // If title has dual-language slash `English / 한국어`, keep first non-empty half as fallback variant
+    s
+}
 
-    // 3b. Search fallback: /api/search
-    let search_params = [
-        ("track_name", track.title.as_str()),
-        ("artist_name", track.artist_name.as_str()),
-    ];
+/// Extracts primary artist from multi-artist strings (`"Parannoul, Asian Glow"` -> `"Parannoul"`).
+fn primary_artist_for_lyrics(raw: &str) -> String {
+    let trimmed = raw.trim();
+    for sep in [", ", " & ", " feat. ", " ft. ", " x ", " / "] {
+        if let Some(pos) = trimmed.to_ascii_lowercase().find(sep) {
+            let head = trimmed[..pos].trim();
+            if !head.is_empty() {
+                return head.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
 
-    let candidates = match client
+async fn lrclib_search_candidates(
+    client: &reqwest::Client,
+    params: &[(&str, &str)],
+) -> Vec<Value> {
+    match client
         .get("https://lrclib.net/api/search")
         .header("User-Agent", LRCLIB_USER_AGENT)
-        .query(&search_params)
+        .query(params)
         .timeout(std::time::Duration::from_millis(4500))
         .send()
         .await
@@ -525,10 +573,87 @@ async fn fetch_lrclib_lyrics(client: &reqwest::Client, track: &Track) -> Option<
             debug!("LRCLIB search failed: {}", e);
             Vec::new()
         }
-    };
+    }
+}
 
-    let target_title = normalize_for_match(&track.title);
-    let target_artist = normalize_for_match(&track.artist_name);
+async fn fetch_lrclib_lyrics(client: &reqwest::Client, track: &Track) -> Option<LyricsDocument> {
+    let clean_title = clean_track_title_for_lyrics(&track.title);
+    let primary_artist = primary_artist_for_lyrics(&track.artist_name);
+
+    // 3a. Exact lookup: /api/get (raw first, then cleaned if different)
+    let mut exact_attempts: Vec<(&str, &str)> = vec![(&track.title, &track.artist_name)];
+    if clean_title != track.title || primary_artist != track.artist_name {
+        exact_attempts.push((&clean_title, &primary_artist));
+    }
+    for (t_name, a_name) in exact_attempts {
+        let mut query_params: Vec<(&str, String)> = vec![
+            ("track_name", t_name.to_string()),
+            ("artist_name", a_name.to_string()),
+        ];
+        if !track.album_title.trim().is_empty() && t_name == track.title {
+            query_params.push(("album_name", track.album_title.clone()));
+        }
+        if track.duration_ms > 0 {
+            let dur_sec = ((track.duration_ms + 500) / 1000).max(1);
+            query_params.push(("duration", dur_sec.to_string()));
+        }
+
+        if let Ok(resp) = client
+            .get("https://lrclib.net/api/get")
+            .header("User-Agent", LRCLIB_USER_AGENT)
+            .query(&query_params)
+            .timeout(std::time::Duration::from_millis(4500))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<Value>().await {
+                    if let Some(doc) = parse_lrclib_entry(&track.id, &json) {
+                        return Some(doc);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3b. Search fallback: /api/search with cleaned title + primary artist, then broad `?q=` query!
+    let mut candidates = lrclib_search_candidates(
+        client,
+        &[
+            ("track_name", clean_title.as_str()),
+            ("artist_name", primary_artist.as_str()),
+        ],
+    )
+    .await;
+
+    if candidates.is_empty() {
+        // Dual-language titles like "Autumn: Nebulous You / 겨울: 대나무꽃" -> try first part + primary artist
+        let q_title = clean_title
+            .split(" / ")
+            .next()
+            .unwrap_or(&clean_title)
+            .trim();
+        let broad_q = format!("{primary_artist} {q_title}");
+        candidates = lrclib_search_candidates(client, &[("q", broad_q.as_str())]).await;
+    }
+    if candidates.is_empty() && clean_title.contains(" / ") {
+        if let Some(alt_title) = clean_title.split(" / ").nth(1).map(str::trim) {
+            if !alt_title.is_empty() {
+                let broad_q = format!("{primary_artist} {alt_title}");
+                candidates = lrclib_search_candidates(client, &[("q", broad_q.as_str())]).await;
+            }
+        }
+    }
+
+    let target_title_raw = normalize_for_match(&track.title);
+    let target_title = normalize_for_match(&clean_title);
+    let target_title_alt = clean_title
+        .split(" / ")
+        .nth(1)
+        .map(normalize_for_match)
+        .unwrap_or_default();
+    let target_artist_raw = normalize_for_match(&track.artist_name);
+    let target_artist = normalize_for_match(&primary_artist);
     let target_dur_sec = (track.duration_ms / 1000) as i64;
 
     let mut best: Option<(i32, &Value)> = None;
@@ -561,35 +686,51 @@ async fn fetch_lrclib_lyrics(client: &reqwest::Client, track: &Track) -> Option<
         }
 
         let norm_t = normalize_for_match(name);
+        let norm_t_clean = normalize_for_match(&clean_track_title_for_lyrics(name));
         let norm_a = normalize_for_match(artist);
 
         let mut score = 0i32;
-        if norm_t == target_title {
-            score += 50;
-        } else if norm_t.contains(&target_title) || target_title.contains(&norm_t) {
-            score += 20;
+        if norm_t == target_title_raw
+            || norm_t_clean == target_title
+            || (!target_title_alt.is_empty() && norm_t == target_title_alt)
+        {
+            score += 55;
+        } else if (!target_title.is_empty()
+            && (norm_t_clean.contains(&target_title) || target_title.contains(&norm_t_clean)))
+            || (!target_title_alt.is_empty()
+                && (norm_t.contains(&target_title_alt) || target_title_alt.contains(&norm_t)))
+        {
+            score += 30;
         } else {
             continue;
         }
 
-        if norm_a == target_artist || norm_a.contains(&target_artist) || target_artist.contains(&norm_a) {
-            score += 40;
+        if norm_a == target_artist_raw
+            || norm_a == target_artist
+            || (!target_artist.is_empty()
+                && (norm_a.contains(&target_artist) || target_artist.contains(&norm_a)))
+        {
+            score += 45;
         }
 
         if target_dur_sec > 0 && dur_sec > 0 {
             let diff = (target_dur_sec - dur_sec).abs();
-            if diff <= 5 {
-                score += 30 - (diff as i32 * 4);
-            } else if diff > 15 {
-                score -= 40;
+            if diff <= 6 {
+                score += 30 - (diff as i32 * 3);
+            } else if diff <= 20 {
+                score += 8;
+            } else if diff > 45 {
+                score -= 25;
             }
         }
 
         if has_synced {
             score += 25;
+        } else if has_plain {
+            score += 10;
         }
 
-        if score > 30 && best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+        if score >= 50 && best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
             best = Some((score, item));
         }
     }

@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
+import './services/fontCatalog.css';
 import App from './App';
 import { startAlbumBackdrop } from './services/albumBackdrop';
 import { startCustomPalettes } from './services/customPalette';

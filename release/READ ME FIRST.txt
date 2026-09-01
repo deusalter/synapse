@@ -1,0 +1,65 @@
+SYNAPSE 0.1 beta
+================
+
+Thanks for trying it! This is an early beta, so expect rough edges.
+Tell me when something breaks (a screenshot of the error helps a lot).
+
+
+INSTALLING
+----------
+1. Run "SYNAPSE_0.1.0_x64-setup.exe". No admin rights needed.
+
+2. Windows will probably say "Windows protected your PC".
+   That's because the app isn't code-signed (signing costs money), not
+   because anything is wrong. Click "More info", then "Run anyway".
+   Some antivirus apps may also be suspicious of it for the same reason.
+
+3. Needs Windows 10 or 11. If the setup asks to download WebView2,
+   let it (Windows 11 already has it).
+
+
+FIRST STEPS
+-----------
+- Discover works straight away with no login: charts, albums and
+  30-second previews.
+- Settings > Connections:
+    Spotify   Needs Premium. Log in through your browser, and your saved
+              albums, liked songs, playlists and "Made For You" mixes
+              show up. Full songs then play right inside Synapse.
+    NetEase   Scan the QR code with the NetEase app.
+    Last.fm   You need your own free API key for scrobbling; the
+              Last.fm screen walks you through it (about a minute).
+    Discord   Shows what you're listening to on your profile.
+- Settings > Playback: add your music folders (FLAC, MP3, etc.),
+  or drag folders onto the window.
+- Press F (or the Stage button) for the fullscreen visualizer and lyrics.
+  Press H there to hide the controls, C for visualizer settings.
+- Settings > Customize: six different looks. Try them.
+
+
+GOOD TO KNOW
+------------
+- Spotify plays count. Songs you play through Synapse for 30+ seconds
+  show up in your Spotify Recently played and Wrapped.
+  You can turn that off in Settings > Connections.
+
+- Spotify inside Synapse is unofficial (it uses the open-source librespot
+  engine, like other third-party players). It works fine, but it isn't
+  approved by Spotify, so use it at your own risk.
+
+- Close the Spotify app while using Spotify in Synapse; Premium only
+  streams on one device at a time.
+
+- Your settings, logins and caches live in %LOCALAPPDATA%\SYNAPSE and
+  never leave your PC. Spotify keeps up to 512 MB of audio cache there.
+  Don't share that folder; it contains your Spotify login.
+
+- No auto-update yet. When I send a new version, just run the new
+  installer over the old one; your settings and logins stay.
+
+- Uninstall from Windows Settings > Apps like any other app.
+
+
+Shortcuts: Space play/pause, F stage, Q queue, Ctrl+K search,
+arrows seek/volume, Shift+arrows previous/next track.
+The full list is in Settings > Shortcuts.

@@ -8,3 +8,7 @@ Thumbs.db
 test-artifacts/
 *.tmp
 tsconfig.tsbuildinfo
+
+# friend builds
+release/*.exe
+release/*.zip

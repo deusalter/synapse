@@ -1,8 +1,9 @@
 [package]
 name = "synapse"
 version = "0.1.0"
-description = "SYNAPSE — Cognitive Maximalism Windows Desktop Music Player"
-authors = ["SYNAPSE"]
+description = "Synapse: a Windows music player for Spotify, NetEase and local files, with a live visualizer and synced lyrics"
+authors = ["deusalter"]
+license = "MIT"
 edition = "2021"
 
 [lib]

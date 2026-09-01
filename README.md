@@ -15,6 +15,7 @@ Spotify, NetEase and your local FLAC library in one native Windows app, with a l
   <img src="https://img.shields.io/badge/Rust-audio%20core-0C0B16?style=flat-square&logo=rust&logoColor=E8A23C" alt="Rust" />
   <img src="https://img.shields.io/badge/React-19-0C0B16?style=flat-square&logo=react&logoColor=E8A23C" alt="React 19" />
   <img src="https://img.shields.io/badge/WebGL2-visualizer-0C0B16?style=flat-square&logo=webgl&logoColor=E8A23C" alt="WebGL2" />
+  <img src="https://img.shields.io/badge/license-MIT-0C0B16?style=flat-square&logoColor=E8A23C" alt="MIT license" />
 </p>
 
 <p>
@@ -145,7 +146,7 @@ Synapse is a Tauri 2 app: a Rust core does the audio, and a React 19 front end d
 - **Audio:** `symphonia` decodes local and HTTP streams, `librespot` handles Spotify, and `cpal` plays it all through WASAPI. Raw PCM is tapped before the volume stage into a lock-free ring buffer.
 - **Analysis:** a 60 Hz DSP thread runs dual-resolution FFTs, onset detection and harmonic/percussive separation, and ships a compact uniform block to the GPU every frame.
 - **Visuals:** a WebGL2 engine renders the shader families and a shared print post-pass (pixelation, Bayer, blue-noise and Atkinson dithering, OKLab palette quantization).
-- **Data:** SQLite in WAL mode caches metadata, art and lyrics; credentials live in Windows Credential Manager.
+- **Data:** SQLite in WAL mode caches metadata, art and lyrics in `%LOCALAPPDATA%\SYNAPSE`; nothing leaves your machine except calls to the services you connect.
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CONTRACTS.md](docs/CONTRACTS.md).
 
@@ -189,5 +190,9 @@ Tauri uses the system WebView and a Rust core, so the app is a fraction of the s
 [librespot](https://github.com/librespot-org/librespot) · [symphonia](https://github.com/pdeljanov/Symphonia) · [cpal](https://github.com/RustAudio/cpal) · [Tauri](https://tauri.app) · [LRCLIB](https://lrclib.net) · [MusicBrainz](https://musicbrainz.org) · [Cover Art Archive](https://coverartarchive.org)
 
 Synapse isn't affiliated with Spotify, NetEase or Last.fm. Spotify playback needs a Premium account.
+
+## License
+
+[MIT](LICENSE)
 
 <div align="center"><sub><a href="#top">Back to top</a></sub></div>

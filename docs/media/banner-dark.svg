@@ -1,0 +1,210 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" fill="none">
+  <defs>
+    <!-- Deep Nous Pixel OS Obsidian Surface -->
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1200" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0A14" />
+      <stop offset="50%" stop-color="#141226" />
+      <stop offset="100%" stop-color="#0D0C19" />
+    </linearGradient>
+
+    <!-- Atmospheric Cobalt & Vermilion Spot-Ink Glows -->
+    <radialGradient id="glow-cobalt" cx="0.18" cy="0.5" r="0.42">
+      <stop offset="0%" stop-color="#415FD6" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#415FD6" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow-ochre" cx="0.82" cy="0.48" r="0.38">
+      <stop offset="0%" stop-color="#E85838" stop-opacity="0.22" />
+      <stop offset="60%" stop-color="#F2B84B" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#F2B84B" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Ordered Bayer-Style Pixel Dither Grid -->
+    <pattern id="dither-grid" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="2" height="2" fill="#415FD6" fill-opacity="0.16" />
+      <rect x="4" y="4" width="2" height="2" fill="#F2B84B" fill-opacity="0.10" />
+      <rect x="4" y="0" width="2" height="2" fill="#8A85AA" fill-opacity="0.06" />
+      <rect x="0" y="4" width="2" height="2" fill="#E85838" fill-opacity="0.06" />
+    </pattern>
+
+    <!-- Subtle Horizontal Scanline Texture -->
+    <pattern id="scanlines" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="4" height="1" fill="#000000" fill-opacity="0.18" />
+    </pattern>
+
+    <!-- Wordmark Gradient -->
+    <linearGradient id="wordmark-grad" x1="0" y1="0" x2="0" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="72%" stop-color="#F4F1EA" />
+      <stop offset="100%" stop-color="#D2CEE6" />
+    </linearGradient>
+  </defs>
+
+  <!-- Base Canvas -->
+  <rect width="1200" height="300" rx="12" fill="url(#bg-grad)" />
+  <rect width="1200" height="300" rx="12" fill="url(#dither-grid)" />
+  <rect width="1200" height="300" rx="12" fill="url(#glow-cobalt)" />
+  <rect width="1200" height="300" rx="12" fill="url(#glow-ochre)" />
+  <rect width="1200" height="300" rx="12" fill="url(#scanlines)" />
+
+  <!-- Architectural Outer & Inner Specimen Frame -->
+  <rect x="14" y="14" width="1172" height="272" rx="6" stroke="#2D2A4A" stroke-width="1.25" />
+  <rect x="22" y="22" width="1156" height="256" rx="3" stroke="#415FD6" stroke-opacity="0.28" stroke-width="1" />
+
+  <!-- Corner Registration Marks (Nous / Risograph Print Crops) -->
+  <g stroke="#F2B84B" stroke-width="1.5" stroke-opacity="0.85">
+    <path d="M22 36 V22 H36" />
+    <path d="M1164 22 H1178 V36" />
+    <path d="M22 264 V278 H36" />
+    <path d="M1164 278 H1178 V264" />
+  </g>
+
+  <!-- Top Telemetry Header Strip -->
+  <line x1="22" y1="54" x2="1178" y2="54" stroke="#2D2A4A" stroke-width="1" />
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.6">
+    <rect x="38" y="34" width="7" height="7" fill="#F2B84B" />
+    <text x="54" y="42" fill="#F4F1EA" font-weight="700">SYNAPSE OS</text>
+    <text x="156" y="42" fill="#8A85AA">// COGNITIVE MAXIMALISM AUDIO ENGINE</text>
+    <text x="1162" y="42" fill="#8A85AA" text-anchor="end">TAURI v2 · RUST · WEBGL2 · 60–144 FPS DSP</text>
+  </g>
+
+  <!-- Bottom Telemetry Footer Strip -->
+  <line x1="22" y1="246" x2="1178" y2="246" stroke="#2D2A4A" stroke-width="1" />
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" letter-spacing="1.3">
+    <text x="38" y="266" fill="#8A85AA">PLATE 01 · WINDOWS 10/11</text>
+    <text x="310" y="266" fill="#5D587A">6 VISUAL WORLDS · 5 GLSL SHADER FAMILIES · 256B UBO</text>
+  </g>
+  <!-- 5-Stop OKLab Spot-Ink Calibration Swatches -->
+  <g transform="translate(1038, 256)">
+    <rect x="0" y="0" width="22" height="12" fill="#141226" stroke="#3D3960" stroke-width="1" />
+    <rect x="25" y="0" width="22" height="12" fill="#415FD6" />
+    <rect x="50" y="0" width="22" height="12" fill="#E85838" />
+    <rect x="75" y="0" width="22" height="12" fill="#F2B84B" />
+    <rect x="100" y="0" width="22" height="12" fill="#F4F1EA" />
+  </g>
+
+  <!-- Left Specimen Emblem Plate containing Bespoke GlyphSynapseMark -->
+  <g transform="translate(72, 84)">
+    <rect x="0" y="0" width="132" height="132" rx="4" fill="#0B0A15" stroke="#3A365C" stroke-width="1.5" />
+    <!-- Subtle inner reticle lines -->
+    <line x1="66" y1="6" x2="66" y2="18" stroke="#415FD6" stroke-opacity="0.45" stroke-width="1" />
+    <line x1="66" y1="114" x2="66" y2="126" stroke="#415FD6" stroke-opacity="0.45" stroke-width="1" />
+    <line x1="6" y1="66" x2="18" y2="66" stroke="#415FD6" stroke-opacity="0.45" stroke-width="1" />
+    <line x1="114" y1="66" x2="126" y2="66" stroke="#415FD6" stroke-opacity="0.45" stroke-width="1" />
+    <!-- Corner accents -->
+    <rect x="0" y="0" width="6" height="6" fill="#415FD6" />
+    <rect x="126" y="126" width="6" height="6" fill="#E85838" />
+
+    <!-- Exact GlyphSynapseMark scaled 1.5x (96x96) centered at (18, 18) -->
+    <g transform="translate(18, 18) scale(1.5)" shape-rendering="crispEdges">
+      <path fill="#415FD6" d="M30 0H34V4H36V8H40V12H34V14H28V16H24V18H22V20H20V22H18V24H16V28H14V34H12V40H8V36H4V34H0V30H4V28H8V24H10V20H12V16H14V14H16V12H20V10H24V8H28V4H30Z" />
+      <path fill="#E85838" d="M52 24H56V28H60V30H64V34H60V36H56V40H54V44H52V48H50V50H48V52H44V54H40V56H36V60H34V64H30V60H28V56H24V52H30V50H36V48H40V46H42V44H44V42H46V40H48V36H50V30H52Z" />
+      <path fill="#F2B84B" d="M44 12H52V16H50V18H46V20H34V22H32V26H34V28H38V30H40V32H42V34H44V40H42V42H40V44H38V46H36V48H32V50H20V52H12V48H14V46H18V44H30V42H32V38H30V36H26V34H24V32H22V30H20V24H22V22H24V20H26V18H28V16H32V14H44Z" />
+      <path fill="#F4F1EA" d="M30 28H34V30H36V34H34V36H30V34H28V30H30Z" />
+    </g>
+  </g>
+
+  <!-- Chromatic Offset Shadow for Geometric SYNAPSE Wordmark -->
+  <g transform="translate(248, 99)" opacity="0.45">
+    <g transform="translate(0,0)"><path fill="#415FD6" d="M6 0H60V11H11V24H54L60 30V54L54 60H0V49H49V35H6L0 29V6Z" /></g>
+    <g transform="translate(74,0)"><path fill="#415FD6" d="M0 0H13L30 26L47 0H60L36 36V60H24V36Z" /></g>
+    <g transform="translate(148,0)"><path fill="#415FD6" d="M0 0H13L49 44V0H60V60H47L11 15V60H0Z" /></g>
+    <g transform="translate(222,0)"><path fill="#415FD6" fill-rule="evenodd" d="M6 0H54L60 6V60H49V39H11V60H0V6ZM11 11V28H49V11Z" /></g>
+    <g transform="translate(296,0)"><path fill="#415FD6" fill-rule="evenodd" d="M0 0H54L60 6V32L54 38H11V60H0ZM11 11V27H49V11Z" /></g>
+    <g transform="translate(370,0)"><path fill="#415FD6" d="M6 0H60V11H11V24H54L60 30V54L54 60H0V49H49V35H6L0 29V6Z" /></g>
+    <g transform="translate(444,0)"><path fill="#415FD6" d="M0 0H60V11H11V24H50V35H11V49H60V60H0Z" /></g>
+  </g>
+  <g transform="translate(242, 95)" opacity="0.35">
+    <g transform="translate(0,0)"><path fill="#E85838" d="M6 0H60V11H11V24H54L60 30V54L54 60H0V49H49V35H6L0 29V6Z" /></g>
+    <g transform="translate(74,0)"><path fill="#E85838" d="M0 0H13L30 26L47 0H60L36 36V60H24V36Z" /></g>
+    <g transform="translate(148,0)"><path fill="#E85838" d="M0 0H13L49 44V0H60V60H47L11 15V60H0Z" /></g>
+    <g transform="translate(222,0)"><path fill="#E85838" fill-rule="evenodd" d="M6 0H54L60 6V60H49V39H11V60H0V6ZM11 11V28H49V11Z" /></g>
+    <g transform="translate(296,0)"><path fill="#E85838" fill-rule="evenodd" d="M0 0H54L60 6V32L54 38H11V60H0ZM11 11V27H49V11Z" /></g>
+    <g transform="translate(370,0)"><path fill="#E85838" d="M6 0H60V11H11V24H54L60 30V54L54 60H0V49H49V35H6L0 29V6Z" /></g>
+    <g transform="translate(444,0)"><path fill="#E85838" d="M0 0H60V11H11V24H50V35H11V49H60V60H0Z" /></g>
+  </g>
+
+  <!-- Crisp Primary Geometric Vector Wordmark: SYNAPSE -->
+  <g transform="translate(245, 97)">
+    <g transform="translate(0,0)"><path fill="url(#wordmark-grad)" d="M6 0H60V11H11V24H54L60 30V54L54 60H0V49H49V35H6L0 29V6Z" /></g>
+    <g transform="translate(74,0)"><path fill="url(#wordmark-grad)" d="M0 0H13L30 26L47 0H60L36 36V60H24V36Z" /></g>
+    <g transform="translate(148,0)"><path fill="url(#wordmark-grad)" d="M0 0H13L49 44V0H60V60H47L11 15V60H0Z" /></g>
+    <g transform="translate(222,0)"><path fill="url(#wordmark-grad)" fill-rule="evenodd" d="M6 0H54L60 6V60H49V39H11V60H0V6ZM11 11V28H49V11Z" /></g>
+    <g transform="translate(296,0)"><path fill="url(#wordmark-grad)" fill-rule="evenodd" d="M0 0H54L60 6V32L54 38H11V60H0ZM11 11V27H49V11Z" /></g>
+    <g transform="translate(370,0)"><path fill="url(#wordmark-grad)" d="M6 0H60V11H11V24H54L60 30V54L54 60H0V49H49V35H6L0 29V6Z" /></g>
+    <g transform="translate(444,0)"><path fill="url(#wordmark-grad)" d="M0 0H60V11H11V24H50V35H11V49H60V60H0Z" /></g>
+  </g>
+
+  <!-- Editorial Subtitle & Feature Pills under Wordmark -->
+  <text x="246" y="184" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.2" font-weight="500" fill="#CFCBE2" letter-spacing="0.15">
+    Album-first native desktop music player &amp; real-time WebGL2 generative art stage.
+  </text>
+
+  <g transform="translate(246, 200)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="1">
+    <rect x="0" y="0" width="112" height="22" rx="2" fill="#F2B84B" />
+    <text x="56" y="15" fill="#0B0A14" text-anchor="middle">LOCAL FLAC</text>
+
+    <rect x="120" y="0" width="128" height="22" rx="2" fill="#1C1A35" stroke="#415FD6" stroke-width="1" />
+    <text x="184" y="15" fill="#B9C6FF" text-anchor="middle">SPOTIFY NATIVE</text>
+
+    <rect x="256" y="0" width="104" height="22" rx="2" fill="#1C1A35" stroke="#E85838" stroke-width="1" />
+    <text x="308" y="15" fill="#FFB3A2" text-anchor="middle">NETEASE QR</text>
+
+    <rect x="368" y="0" width="136" height="22" rx="2" fill="#1C1A35" stroke="#8A85AA" stroke-width="1" />
+    <text x="436" y="15" fill="#E6E3F5" text-anchor="middle">ZERO-KEY DISCOVER</text>
+  </g>
+
+  <!-- Right Side Live Bark-Band Telemetry Visualizer Module -->
+  <g transform="translate(866, 84)">
+    <rect x="0" y="0" width="272" height="132" rx="4" fill="#0B0A15" stroke="#2D2A4A" stroke-width="1.25" />
+    <line x1="0" y1="24" x2="272" y2="24" stroke="#2D2A4A" stroke-width="1" />
+    <circle cx="14" cy="12" r="3" fill="#E85838" />
+    <text x="24" y="15.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#9A95B8" letter-spacing="1.2">DUAL-STFT BARK TELEMETRY</text>
+    <text x="260" y="15.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#F2B84B" text-anchor="end">60 HZ</text>
+
+    <!-- Segmented LED Spectrum Bars (18 bands) -->
+    <g transform="translate(14, 36)" shape-rendering="crispEdges">
+      <!-- Baseline guides -->
+      <line x1="0" y1="74" x2="244" y2="74" stroke="#23203B" stroke-width="1" />
+      <!-- Bars: blue low, ochre mid, vermilion peak -->
+      <g>
+        <!-- Col 1 -->
+        <rect x="0" y="54" width="9" height="18" fill="#415FD6" /><rect x="0" y="42" width="9" height="10" fill="#415FD6" opacity="0.85" /><rect x="0" y="32" width="9" height="8" fill="#F2B84B" />
+        <!-- Col 2 -->
+        <rect x="14" y="46" width="9" height="26" fill="#415FD6" /><rect x="14" y="30" width="9" height="14" fill="#F2B84B" /><rect x="14" y="20" width="9" height="8" fill="#E85838" />
+        <!-- Col 3 -->
+        <rect x="28" y="40" width="9" height="32" fill="#415FD6" /><rect x="28" y="22" width="9" height="16" fill="#F2B84B" /><rect x="28" y="10" width="9" height="10" fill="#E85838" />
+        <!-- Col 4 -->
+        <rect x="42" y="48" width="9" height="24" fill="#415FD6" /><rect x="42" y="34" width="9" height="12" fill="#F2B84B" />
+        <!-- Col 5 -->
+        <rect x="56" y="56" width="9" height="16" fill="#415FD6" /><rect x="56" y="46" width="9" height="8" fill="#415FD6" opacity="0.7" />
+        <!-- Col 6 -->
+        <rect x="70" y="44" width="9" height="28" fill="#415FD6" /><rect x="70" y="28" width="9" height="14" fill="#F2B84B" /><rect x="70" y="18" width="9" height="8" fill="#E85838" />
+        <!-- Col 7 -->
+        <rect x="84" y="36" width="9" height="36" fill="#415FD6" /><rect x="84" y="18" width="9" height="16" fill="#F2B84B" /><rect x="84" y="6" width="9" height="10" fill="#E85838" />
+        <!-- Col 8 -->
+        <rect x="98" y="42" width="9" height="30" fill="#415FD6" /><rect x="98" y="26" width="9" height="14" fill="#F2B84B" />
+        <!-- Col 9 -->
+        <rect x="112" y="50" width="9" height="22" fill="#415FD6" /><rect x="112" y="38" width="9" height="10" fill="#F2B84B" />
+        <!-- Col 10 -->
+        <rect x="126" y="54" width="9" height="18" fill="#415FD6" /><rect x="126" y="44" width="9" height="8" fill="#F2B84B" />
+        <!-- Col 11 -->
+        <rect x="140" y="44" width="9" height="28" fill="#415FD6" /><rect x="140" y="28" width="9" height="14" fill="#F2B84B" /><rect x="140" y="18" width="9" height="8" fill="#E85838" />
+        <!-- Col 12 -->
+        <rect x="154" y="38" width="9" height="34" fill="#415FD6" /><rect x="154" y="20" width="9" height="16" fill="#F2B84B" /><rect x="154" y="12" width="9" height="6" fill="#E85838" />
+        <!-- Col 13 -->
+        <rect x="168" y="48" width="9" height="24" fill="#415FD6" /><rect x="168" y="36" width="9" height="10" fill="#F2B84B" />
+        <!-- Col 14 -->
+        <rect x="182" y="56" width="9" height="16" fill="#415FD6" />
+        <!-- Col 15 -->
+        <rect x="196" y="50" width="9" height="22" fill="#415FD6" /><rect x="196" y="38" width="9" height="10" fill="#F2B84B" />
+        <!-- Col 16 -->
+        <rect x="210" y="58" width="9" height="14" fill="#415FD6" />
+        <!-- Col 17 -->
+        <rect x="224" y="62" width="9" height="10" fill="#415FD6" opacity="0.8" />
+        <!-- Col 18 -->
+        <rect x="238" y="64" width="6" height="8" fill="#415FD6" opacity="0.6" />
+      </g>
+    </g>
+    <text x="136" y="122" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.4" fill="#6F6B8F" letter-spacing="0.6" text-anchor="middle">4096 BH + 1024 HANN · SUPERFLUX · HPSS</text>
+  </g>
+</svg>

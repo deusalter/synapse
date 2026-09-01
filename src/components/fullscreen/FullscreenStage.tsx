@@ -11,8 +11,11 @@ import {
   Repeat,
   Repeat1,
   Heart,
+  Volume,
+  Volume1,
   Volume2,
   VolumeX,
+  ChevronUp,
   Maximize2,
   Minimize2,
   SlidersHorizontal,
@@ -51,22 +54,19 @@ import {
 // Top band of the stage that moves the window (drag) or leaves OS fullscreen (double-click).
 const STAGE_DRAG_BAND_PX = 56;
 const HUD_IDLE_MS = 3000;
-/** Once the HUD has idled out, a stray nudge only shows the cursor. Bringing the HUD back
- *  takes a deliberate move (this much pointer travel within WAKE_WINDOW_MS), a click,
- *  or heading for the controls at the top or bottom edge. */
-const WAKE_TRAVEL_PX = 180;
+/** Once settled, a stray nudge only shows the cursor. Peeking the dock and window buttons
+ *  takes a deliberate move (this much pointer travel within WAKE_WINDOW_MS) or heading for
+ *  the top or bottom edge. The full controls only return on an explicit ask. */
+const WAKE_TRAVEL_PX = 120;
 const WAKE_WINDOW_MS = 650;
 const WAKE_EDGE_BOTTOM_PX = 150;
 /** Window buttons (minimize / fullscreen / close) appear when the pointer is this close to the top. */
 const CAPTION_REVEAL_PX = 64;
 const CAPTION_BTN_W = 44;
 const CAPTION_W = CAPTION_BTN_W * 3;
-/** Floating window buttons share a row with the lyrics strip / restore bar, which keep this much room free on the right. */
+/** Floating window buttons sit this far in from the top-right corner. */
 const CAPTION_FLOAT_INSET = 14;
-/** Matches the lyrics strip (HUD up) and the restore bar (HUD hidden) it sits beside. */
 const CAPTION_FLOAT_H = 26;
-const CAPTION_FLOAT_H_RESTORE = 40;
-const CAPTION_ROW_RESERVE = CAPTION_FLOAT_INSET + CAPTION_W + 8;
 const CURSOR_IDLE_MS = 2200;
 const STUDIO_INSPECTOR_CLEARANCE = 348;
 const VOLUME_STEPS = 8;
@@ -324,14 +324,25 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     setIsScrubbing(false);
   }, [currentTrack?.id]);
 
-  // Auto-hide chrome in pure Gallery/Instrumental mode + auto-hide cursor across ALL fullscreen modes after mouse idle
+  // HUD states. `hudIdle`: after HUD_IDLE_MS without activity the stage settles into the
+  // hidden look and, like pressing Hide, stays there until an explicit ask (click the art, H,
+  // or the dock's Show controls). Pointer or key activity only sets `hudAwake`: with the
+  // full HUD up that holds off the idle timer; in the settled look it just peeks the
+  // floating dock and window buttons over the art, without changing the layout.
   const [hudAwake, setHudAwake] = useState<boolean>(true);
+  const [hudIdle, setHudIdle] = useState<boolean>(false);
   const [cursorIdle, setCursorIdle] = useState<boolean>(false);
   const [hudHovered, setHudHovered] = useState<boolean>(false);
   const [nearTop, setNearTop] = useState<boolean>(false);
   const [captionFocused, setCaptionFocused] = useState<boolean>(false);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cursorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Hovering the controls, an open settings panel or a scrub keeps the HUD from settling.
+  const holdChromeRef = useRef(false);
+  holdChromeRef.current = hudHovered || controlsOpen || isScrubbing;
+  const settledRef = useRef(false);
+  settledRef.current = hudIdle || !hudVisible;
 
   const wakeHud = useCallback(() => {
     setHudAwake(true);
@@ -344,9 +355,15 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       clearTimeout(cursorTimerRef.current);
       cursorTimerRef.current = null;
     }
-    idleTimerRef.current = setTimeout(() => {
+    const settle = () => {
+      if (holdChromeRef.current) {
+        idleTimerRef.current = setTimeout(settle, HUD_IDLE_MS);
+        return;
+      }
       setHudAwake(false);
-    }, HUD_IDLE_MS);
+      setHudIdle(true);
+    };
+    idleTimerRef.current = setTimeout(settle, HUD_IDLE_MS);
     cursorTimerRef.current = setTimeout(() => {
       setCursorIdle(true);
     }, CURSOR_IDLE_MS);
@@ -362,7 +379,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const moveTrailRef = useRef<{ x: number; y: number; start: number; travel: number } | null>(null);
   const handleStageMouseMove = useCallback(
     (e: React.MouseEvent) => {
-      if (hudAwakeRef.current) {
+      // Full HUD up, or the dock already peeking: keep it alive.
+      if (!settledRef.current || hudAwakeRef.current) {
         moveTrailRef.current = null;
         wakeHud();
         return;
@@ -386,6 +404,18 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     },
     [showCursorOnly, wakeHud]
   );
+
+  /** Explicit ask for the full controls: leaves the settled look. */
+  const restoreHud = useCallback(() => {
+    setHudIdle(false);
+    setHudVisible(true);
+    wakeHud();
+  }, [setHudVisible, wakeHud]);
+
+  // Once settled, a hover state left over from the hidden deck must not pin the dock open.
+  useEffect(() => {
+    if (hudIdle) setHudHovered(false);
+  }, [hudIdle]);
 
   // Always start with HUD visible whenever entering FullscreenStage
   useEffect(() => {
@@ -633,7 +663,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         e.preventDefault();
         e.stopImmediatePropagation();
         toggleControls();
-        wakeHud();
+        restoreHud();
         return;
       }
 
@@ -672,9 +702,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       if (lower === 'h') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (!useVisualizerStore.getState().hudVisible) {
-          setHudVisible(true);
-          wakeHud();
+        if (settledRef.current) {
+          restoreHud();
         } else {
           setHudVisible(false);
         }
@@ -705,6 +734,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     handleToggleRomanization,
     handleToggleTranslations,
     isLyricsMode,
+    restoreHud,
     setControlsOpen,
     setFamily,
     setHudVisible,
@@ -727,8 +757,9 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const isEffectivelyMuted = muted || volume <= 0.001;
   const captureBadge = formatCaptureBadge(audioCaptureActive || telemetry.captureMode);
 
-  // Chrome fades out after a few idle seconds (lyrics stay); any mouse movement brings it back.
-  const showChrome = hudVisible && (hudAwake || hudHovered || controlsOpen || isScrubbing);
+  // Chrome settles out after a few idle seconds (lyrics and song identity stay) and only an
+  // explicit ask brings it back; movement just peeks the dock.
+  const showChrome = hudVisible && !hudIdle;
   // Hiding HUD MUST keep lyrics AND Monet song identity visible — only interactive controls hide!
   const showLyricsStage = isLyricsMode && Boolean(matchedLyrics);
 
@@ -849,13 +880,13 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const lyricsPresence = usePresence(showLyricsStage, LYRICS_EXIT_MS);
 
   // HUD-hidden extras (restore bar, song identity, bottom seek strip) ease in and out with the HUD.
-  const restoreBarShown = !hudVisible && (hudAwake || hudHovered);
+  const peekShown = !closing && (!hudVisible || hudIdle) && (hudAwake || hudHovered);
   // Whenever the controls are out of sight (Hide pressed, or idled out) the song identity
   // takes the left column, exactly like hide mode.
   const monetPresence = usePresence(Boolean(currentTrack) && !closing && !showChrome, 200);
   const usesTopBar = stageLayoutMode !== 'plaque';
   const captionShown =
-    !closing && (nearTop || captionFocused || (usesTopBar && showChrome));
+    !closing && (nearTop || captionFocused || peekShown || (usesTopBar && showChrome));
   const lastMonetTrackRef = useRef(currentTrack);
   if (currentTrack) lastMonetTrackRef.current = currentTrack;
   const monetTrack = currentTrack ?? lastMonetTrackRef.current;
@@ -929,7 +960,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           ? 'none'
           : `right 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${lyricsDipping ? LYRICS_DIP_MS : 260}ms ease`,
     };
-  }, [controlsOpen, lyricsLayoutHud, lyricsDipping, isCompactOrPortrait, isSideDeckWorld, reduceMotion, stageLayoutMode, theme, topBarHeight]);
+  }, [controlsOpen, lyricsLayoutHud, lyricsDipping, isCompactOrPortrait, isSideDeckWorld, reduceMotion, sideSpread, stageLayoutMode, theme, topBarHeight]);
 
   const commonControls = {
     theme,
@@ -979,6 +1010,14 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       }}
       onDoubleClick={(e) => {
         if (e.clientY <= STAGE_DRAG_BAND_PX && isWindowDragTarget(e.target)) handleToggleOsFullscreen();
+      }}
+      onClick={(e) => {
+        // Settled: a click on the art (anything that isn't a control or a lyric line) asks for
+        // the full controls back.
+        if (!settledRef.current) return;
+        const target = e.target as Element | null;
+        if (target?.closest('button, a, input, select, textarea, [role="slider"], [role="toolbar"], [role="dialog"], .lyr-inner')) return;
+        restoreHud();
       }}
       style={{
         position: 'fixed',
@@ -1042,12 +1081,6 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       {/* FULL-BLEED LIVE WEBGL2 GENERATIVE ART CANVAS */}
       <canvas
         ref={canvasRef}
-        onClick={() => {
-          if (!hudVisible) {
-            setHudVisible(true);
-            wakeHud();
-          }
-        }}
         style={{
           position: 'absolute',
           inset: 0,
@@ -1062,125 +1095,25 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         }}
       />
 
-      {/* FLOATING RESTORE BAR WHEN HUD IS HIDDEN (Mouse Move Reveals Immediately — Zero Cursor Lock) */}
-      {/* Kept mounted so it fades in when the HUD hides and out when it returns */}
+      {/* PEEK DOCK: while settled, movement fades this in over the art (layout untouched) */}
       {!closing && (
-        <div
-          aria-hidden={hudVisible || undefined}
-          onMouseEnter={() => {
-            if (!hudVisible) setHudHovered(true);
-          }}
-          onMouseLeave={() => setHudHovered(false)}
-          style={{
-            position: 'absolute',
-            top: CAPTION_FLOAT_INSET,
-            right: CAPTION_ROW_RESERVE,
-            zIndex: 260,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: 5,
-            background: 'rgba(12, 11, 22, 0.88)',
-            backdropFilter: 'blur(14px)',
-            border: '1px solid rgba(244, 241, 234, 0.24)',
-            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.55)',
-            opacity: restoreBarShown ? 1 : 0,
-            transform:
-              restoreBarShown || reduceMotion
-                ? 'translate3d(0, 0, 0)'
-                : 'translate3d(0, -6px, 0)',
-            pointerEvents: restoreBarShown ? 'auto' : 'none',
-            // Fully hidden (not focusable) while the HUD itself is up, after the fade ends.
-            visibility: hudVisible ? 'hidden' : 'visible',
-            transition: reduceMotion
-              ? 'none'
-              : `opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear ${hudVisible ? 180 : 0}ms`,
-          }}
-        >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              e.currentTarget.blur();
-              setHudVisible(true);
-              wakeHud();
-            }}
-            title="Show Fullscreen Controls (H)"
-            style={{
-              height: 28,
-              padding: '0 11px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontFamily: 'var(--font-mono)',
-              fontSize: 11,
-              fontWeight: 700,
-              letterSpacing: '0.03em',
-              background: '#F2B84B',
-              color: '#121122',
-              border: '1px solid rgba(255, 255, 255, 0.35)',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Show Controls [H]
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              e.currentTarget.blur();
-              useNavigationStore.getState().toggleQueueDrawer();
-            }}
-            title="Up Next queue (Q)"
-            style={{
-              height: 28,
-              padding: '0 11px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontFamily: 'var(--font-mono)',
-              fontSize: 11,
-              fontWeight: 700,
-              letterSpacing: '0.03em',
-              background: 'rgba(255, 255, 255, 0.08)',
-              color: '#F4F1EA',
-              border: '1px solid rgba(244, 241, 234, 0.24)',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <ListMusic size={12} />
-            Queue [Q]
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              e.currentTarget.blur();
-              handleExit();
-            }}
-            title="Exit Visualizer (Esc)"
-            style={{
-              height: 28,
-              padding: '0 11px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontFamily: 'var(--font-mono)',
-              fontSize: 11,
-              fontWeight: 700,
-              letterSpacing: '0.03em',
-              background: 'rgba(255, 255, 255, 0.08)',
-              color: '#F4F1EA',
-              border: '1px solid rgba(244, 241, 234, 0.24)',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Exit [Esc]
-          </button>
-        </div>
+        <StagePeekDock
+          shown={peekShown}
+          reduceMotion={reduceMotion}
+          accent={stageLayoutMode === 'plaque' ? '#FF4D2A' : STAGE_SEEK_ACCENT[theme]}
+          isPlaying={isPlaying}
+          volume={volume}
+          muted={isEffectivelyMuted}
+          onPrev={() => void prev()}
+          onTogglePlayPause={() => void togglePlayPause()}
+          onNext={() => void next()}
+          onToggleMute={() => void toggleMute()}
+          onSetVolume={(v) => void setVolume(v)}
+          onQueue={() => useNavigationStore.getState().toggleQueueDrawer()}
+          onShowControls={restoreHud}
+          onHoverChange={setHudHovered}
+          onActivity={wakeHud}
+        />
       )}
 
       {/* WINDOW BUTTONS: hidden until the pointer nears the top, like a normal app's caption */}
@@ -1188,7 +1121,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         <StageWindowControls
           shown={captionShown}
           inBar={usesTopBar && showChrome}
-          height={usesTopBar && showChrome ? topBarHeight : hudVisible ? CAPTION_FLOAT_H : CAPTION_FLOAT_H_RESTORE}
+          height={usesTopBar && showChrome ? topBarHeight : CAPTION_FLOAT_H}
           isOsFullscreen={isOsFullscreen}
           reduceMotion={reduceMotion}
           onToggleFullscreen={handleToggleOsFullscreen}
@@ -2585,7 +2518,9 @@ const StageScrubber: React.FC<StageScrubberProps> = ({
 };
 
 /**
- * Stepped Volume Bar with Mute Toggle
+ * Volume: speaker (mute toggle, glyph follows the level) + a slim continuous track.
+ * The track thickens and grows a handle on hover, shows the level while dragging,
+ * and follows the scroll wheel.
  */
 interface SteppedVolumeProps {
   volume: number;
@@ -2596,7 +2531,12 @@ interface SteppedVolumeProps {
   inactiveColor: string;
   iconColor: string;
   radius?: number;
+  width?: number;
+  /** Slider only (the caller already shows a speaker button). */
+  hideIcon?: boolean;
 }
+
+const VOLUME_KEY_STEP = 0.05;
 
 const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
   volume,
@@ -2607,34 +2547,56 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
   inactiveColor,
   iconColor,
   radius = 0,
+  width = 92,
+  hideIcon = false,
 }) => {
-  const barRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
+  const [hovered, setHovered] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const level = muted ? 0 : Math.min(1, Math.max(0, volume));
+  const levelRef = useRef(level);
+  levelRef.current = level;
+  const setRef = useRef(onSetVolume);
+  setRef.current = onSetVolume;
+  const active = hovered || dragging;
+  const rounded = radius > 0;
 
-  const effectiveVol = muted ? 0 : volume;
-  const litBars =
-    effectiveVol <= 0.001
-      ? 0
-      : Math.min(VOLUME_STEPS, Math.max(1, Math.round(effectiveVol * VOLUME_STEPS)));
+  const SpeakerIcon = level <= 0.001 ? VolumeX : level < 0.34 ? Volume : level < 0.67 ? Volume1 : Volume2;
 
   const applyFromClientX = (clientX: number) => {
-    const el = barRef.current;
+    const el = trackRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const rel = clientX - rect.left;
-    if (rel <= 2) {
-      onSetVolume(0);
-      return;
-    }
-    const step = Math.min(
-      VOLUME_STEPS,
-      Math.max(1, Math.ceil((rel / Math.max(1, rect.width)) * VOLUME_STEPS))
-    );
-    onSetVolume(step / VOLUME_STEPS);
+    const ratio = (clientX - rect.left) / Math.max(1, rect.width);
+    onSetVolume(Math.round(Math.min(1, Math.max(0, ratio)) * 100) / 100);
   };
 
+  // Native non-passive wheel listener so the page (lyrics, stage) doesn't scroll too.
+  useEffect(() => {
+    const el = trackRef.current?.parentElement;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = e.deltaY < 0 ? 1 : -1;
+      const next = Math.round(Math.min(1, Math.max(0, levelRef.current + dir * VOLUME_KEY_STEP)) * 100) / 100;
+      setRef.current(next);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const trackH = active ? 5 : 3;
+  const pct = level * 100;
+
   return (
-    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+    <div
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexShrink: 0 }}
+    >
+      {!hideIcon && (
       <button
         type="button"
         onClick={(e) => {
@@ -2644,31 +2606,36 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
         aria-label={muted ? 'Unmute (M)' : 'Mute (M)'}
         title={muted ? 'Unmute (M)' : 'Mute (M)'}
         style={{
-          width: 22,
-          height: 22,
+          width: 24,
+          height: 24,
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
           color: muted ? activeColor : iconColor,
-          borderRadius: radius,
+          borderRadius: rounded ? 999 : radius,
           cursor: 'pointer',
+          flexShrink: 0,
         }}
       >
-        {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+        <SpeakerIcon size={15} />
       </button>
+      )}
 
       <div
-        ref={barRef}
+        ref={trackRef}
         role="slider"
         tabIndex={0}
         aria-label="Volume"
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuenow={Math.round(effectiveVol * 100)}
+        aria-valuenow={Math.round(pct)}
+        aria-valuetext={`${Math.round(pct)}%`}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
+          e.stopPropagation();
           e.currentTarget.setPointerCapture(e.pointerId);
           draggingRef.current = true;
+          setDragging(true);
           applyFromClientX(e.clientX);
         }}
         onPointerMove={(e) => {
@@ -2678,47 +2645,399 @@ const SteppedVolumeControl: React.FC<SteppedVolumeProps> = ({
         onPointerUp={(e) => {
           if (!draggingRef.current) return;
           draggingRef.current = false;
+          setDragging(false);
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
         }}
+        onPointerCancel={() => {
+          draggingRef.current = false;
+          setDragging(false);
+        }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
             e.preventDefault();
-            onSetVolume(Math.min(1, effectiveVol + 1 / VOLUME_STEPS));
+            e.stopPropagation();
+            onSetVolume(Math.min(1, Math.round((level + VOLUME_KEY_STEP) * 100) / 100));
           } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
             e.preventDefault();
-            onSetVolume(Math.max(0, effectiveVol - 1 / VOLUME_STEPS));
+            e.stopPropagation();
+            onSetVolume(Math.max(0, Math.round((level - VOLUME_KEY_STEP) * 100) / 100));
           }
         }}
         style={{
-          display: 'inline-flex',
-          alignItems: 'flex-end',
-          gap: 2,
-          height: 16,
-          padding: '1px 2px',
+          position: 'relative',
+          width,
+          height: 20,
           cursor: 'pointer',
           touchAction: 'none',
+          flexShrink: 0,
+          outline: 'none',
         }}
       >
-        {Array.from({ length: VOLUME_STEPS }).map((_, idx) => {
-          const lit = idx < litBars;
-          const barHeight = 5 + Math.round((idx / (VOLUME_STEPS - 1)) * 9);
-          return (
-            <span
-              key={idx}
-              aria-hidden="true"
-              style={{
-                width: 4,
-                height: barHeight,
-                background: lit ? activeColor : inactiveColor,
-                borderRadius: radius > 0 ? 1 : 0,
-                display: 'block',
-              }}
-            />
-          );
-        })}
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            top: '50%',
+            height: trackH,
+            transform: 'translateY(-50%)',
+            borderRadius: rounded ? 999 : 1,
+            background: inactiveColor,
+            overflow: 'hidden',
+            transition: 'height 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: `${pct}%`,
+              background: activeColor,
+              borderRadius: rounded ? 999 : 0,
+              transition: dragging ? 'none' : 'width 90ms linear',
+            }}
+          />
+        </div>
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: '50%',
+            left: `${pct}%`,
+            width: 11,
+            height: 11,
+            marginLeft: -5.5,
+            marginTop: -5.5,
+            borderRadius: rounded ? '50%' : 1,
+            background: activeColor,
+            boxShadow: '0 1px 6px rgba(0, 0, 0, 0.55)',
+            transform: active ? 'scale(1)' : 'scale(0)',
+            transition: dragging
+              ? 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1)'
+              : 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1), left 90ms linear',
+          }}
+        />
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            bottom: '100%',
+            left: `${pct}%`,
+            transform: `translate(-50%, ${dragging ? -2 : 2}px)`,
+            marginBottom: 4,
+            padding: '2px 6px',
+            fontFamily: 'var(--font-mono)',
+            fontSize: 10,
+            fontWeight: 700,
+            fontVariantNumeric: 'tabular-nums',
+            color: '#F4F1EA',
+            background: 'rgba(10, 9, 20, 0.86)',
+            borderRadius: rounded ? 4 : 0,
+            whiteSpace: 'nowrap',
+            pointerEvents: 'none',
+            opacity: dragging ? 1 : 0,
+            transition: 'opacity 140ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+          }}
+        >
+          {Math.round(pct)}%
+        </div>
       </div>
+    </div>
+  );
+};
+
+/**
+ * Speaker button that opens a volume slider above it on hover (decks too tight for an
+ * inline slider). Click still mutes; the wheel still nudges.
+ */
+const PopoverVolumeButton: React.FC<{
+  volume: number;
+  muted: boolean;
+  onToggleMute: () => void;
+  onSetVolume: (v: number) => void;
+  buttonStyle: React.CSSProperties;
+  accent: string;
+  iconSize?: number;
+}> = ({ volume, muted, onToggleMute, onSetVolume, buttonStyle, accent, iconSize = 12 }) => {
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const level = muted ? 0 : volume;
+  const SpeakerIcon = level <= 0.001 ? VolumeX : level < 0.34 ? Volume : level < 0.67 ? Volume1 : Volume2;
+  const openNow = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    setOpen(true);
+  };
+  const closeSoon = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setOpen(false), 260);
+  };
+  useEffect(() => () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+  }, []);
+  return (
+    <div
+      style={{ position: 'relative', display: 'inline-flex' }}
+      onPointerEnter={openNow}
+      onPointerLeave={closeSoon}
+      onFocus={openNow}
+      onBlur={closeSoon}
+    >
+      <button
+        type="button"
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onToggleMute();
+        }}
+        aria-label={muted ? 'Unmute' : 'Mute'}
+        title={muted ? 'Unmute (M)' : 'Mute (M)'}
+        onWheel={(e) => {
+          const delta = e.deltaY < 0 ? 0.05 : -0.05;
+          onSetVolume(Math.max(0, Math.min(1, Math.round((level + delta) * 100) / 100)));
+        }}
+        style={buttonStyle}
+      >
+        <SpeakerIcon size={iconSize} />
+      </button>
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          bottom: '100%',
+          paddingBottom: 8,
+          transform: `translate3d(-50%, ${open ? 0 : 6}px, 0)`,
+          opacity: open ? 1 : 0,
+          visibility: open ? 'visible' : 'hidden',
+          pointerEvents: open ? 'auto' : 'none',
+          transition: `opacity 160ms ease, transform 200ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear ${open ? 0 : 200}ms`,
+          zIndex: 5,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 12px',
+            background: 'rgba(12, 11, 22, 0.94)',
+            border: '1px solid rgba(244, 241, 234, 0.2)',
+            boxShadow: '0 10px 30px rgba(0, 0, 0, 0.5)',
+          }}
+        >
+          <SteppedVolumeControl
+            volume={volume}
+            muted={muted}
+            onToggleMute={onToggleMute}
+            onSetVolume={onSetVolume}
+            activeColor={accent}
+            inactiveColor="rgba(244, 241, 234, 0.2)"
+            iconColor="rgba(244, 241, 234, 0.86)"
+            width={120}
+            hideIcon
+          />
+          <span
+            style={{
+              minWidth: 30,
+              textAlign: 'right',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 10.5,
+              fontWeight: 700,
+              fontVariantNumeric: 'tabular-nums',
+              color: '#F4F1EA',
+            }}
+          >
+            {Math.round(level * 100)}%
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Peek dock: while the stage is settled (idled out or hidden), movement fades this in over
+ * the art. Playback, volume, queue and a way back to the full controls, all without
+ * changing the layout underneath.
+ */
+interface StagePeekDockProps {
+  shown: boolean;
+  reduceMotion: boolean;
+  accent: string;
+  isPlaying: boolean;
+  volume: number;
+  muted: boolean;
+  onPrev: () => void;
+  onTogglePlayPause: () => void;
+  onNext: () => void;
+  onToggleMute: () => void;
+  onSetVolume: (v: number) => void;
+  onQueue: () => void;
+  onShowControls: () => void;
+  onHoverChange: (hovered: boolean) => void;
+  onActivity: () => void;
+}
+
+const PeekIconButton: React.FC<{
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+  size?: number;
+  filled?: boolean;
+}> = ({ label, onClick, children, size = 34, filled = false }) => {
+  const [hover, setHover] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onPointerEnter={() => setHover(true)}
+      onPointerLeave={() => setHover(false)}
+      onClick={(e) => {
+        e.stopPropagation();
+        e.currentTarget.blur();
+        onClick();
+      }}
+      style={{
+        width: size,
+        height: size,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 999,
+        flexShrink: 0,
+        cursor: 'pointer',
+        color: filled ? '#14121F' : '#F4F1EA',
+        background: filled
+          ? hover
+            ? '#FFFFFF'
+            : '#F4F1EA'
+          : hover
+            ? 'rgba(244, 241, 234, 0.12)'
+            : 'transparent',
+        transform: hover ? 'scale(1.04)' : 'scale(1)',
+        transition: 'background 140ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+      }}
+    >
+      {children}
+    </button>
+  );
+};
+
+const StagePeekDock: React.FC<StagePeekDockProps> = ({
+  shown,
+  reduceMotion,
+  accent,
+  isPlaying,
+  volume,
+  muted,
+  onPrev,
+  onTogglePlayPause,
+  onNext,
+  onToggleMute,
+  onSetVolume,
+  onQueue,
+  onShowControls,
+  onHoverChange,
+  onActivity,
+}) => {
+  const divider = (
+    <span
+      aria-hidden="true"
+      style={{ width: 1, height: 20, background: 'rgba(244, 241, 234, 0.16)', margin: '0 6px', flexShrink: 0 }}
+    />
+  );
+  return (
+    <div
+      role="toolbar"
+      aria-label="Playback"
+      aria-hidden={!shown || undefined}
+      onPointerEnter={() => onHoverChange(true)}
+      onPointerLeave={() => onHoverChange(false)}
+      onPointerMove={onActivity}
+      style={{
+        position: 'absolute',
+        left: '50%',
+        bottom: 34,
+        zIndex: 262,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 2,
+        padding: '6px 10px 6px 8px',
+        borderRadius: 999,
+        background: 'rgba(12, 11, 22, 0.58)',
+        backdropFilter: 'blur(20px) saturate(140%)',
+        WebkitBackdropFilter: 'blur(20px) saturate(140%)',
+        border: '1px solid rgba(244, 241, 234, 0.14)',
+        boxShadow: '0 14px 44px rgba(0, 0, 0, 0.42)',
+        opacity: shown ? 1 : 0,
+        transform: `translate3d(-50%, ${shown || reduceMotion ? 0 : 10}px, 0)`,
+        pointerEvents: shown ? 'auto' : 'none',
+        visibility: shown ? 'visible' : 'hidden',
+        transition: reduceMotion
+          ? 'none'
+          : `opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear ${shown ? 0 : 260}ms`,
+      }}
+    >
+      <PeekIconButton label="Previous" onClick={onPrev}>
+        <SkipBack size={16} fill="currentColor" />
+      </PeekIconButton>
+      <PeekIconButton label={isPlaying ? 'Pause (Space)' : 'Play (Space)'} onClick={onTogglePlayPause} size={40} filled>
+        {isPlaying ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />}
+      </PeekIconButton>
+      <PeekIconButton label="Next" onClick={onNext}>
+        <SkipForward size={16} fill="currentColor" />
+      </PeekIconButton>
+      {divider}
+      <SteppedVolumeControl
+        volume={volume}
+        muted={muted}
+        onToggleMute={onToggleMute}
+        onSetVolume={onSetVolume}
+        activeColor={accent}
+        inactiveColor="rgba(244, 241, 234, 0.2)"
+        iconColor="rgba(244, 241, 234, 0.86)"
+        radius={999}
+        width={104}
+      />
+      {divider}
+      <PeekIconButton label="Up next (Q)" onClick={onQueue}>
+        <ListMusic size={16} />
+      </PeekIconButton>
+      <button
+        type="button"
+        title="Show the full controls (H, or click the art)"
+        onClick={(e) => {
+          e.stopPropagation();
+          e.currentTarget.blur();
+          onShowControls();
+        }}
+        style={{
+          height: 30,
+          marginLeft: 4,
+          padding: '0 12px 0 9px',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          borderRadius: 999,
+          fontFamily: 'var(--font-mono)',
+          fontSize: 11,
+          fontWeight: 600,
+          letterSpacing: '0.02em',
+          color: '#F4F1EA',
+          background: 'rgba(244, 241, 234, 0.1)',
+          border: '1px solid rgba(244, 241, 234, 0.16)',
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+          flexShrink: 0,
+        }}
+      >
+        <ChevronUp size={13} />
+        Controls
+      </button>
     </div>
   );
 };
@@ -4931,23 +5250,14 @@ const EditorialMattePlaque: React.FC<EditorialMattePlaqueProps> = ({
           >
             <ListMusic size={12} />
           </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleMute();
-            }}
-            aria-label={muted ? 'Unmute' : 'Mute'}
-            title={muted ? 'Unmute (M)' : `Mute (${Math.round(volume * 100)}%)`}
-            onWheel={(e) => {
-              const delta = e.deltaY < 0 ? 0.05 : -0.05;
-              const base = muted ? 0 : volume;
-              onSetVolume(Math.max(0, Math.min(1, Math.round((base + delta) * 100) / 100)));
-            }}
-            style={btnStyle(false, muted)}
-          >
-            {muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-          </button>
+          <PopoverVolumeButton
+            volume={volume}
+            muted={muted}
+            onToggleMute={onToggleMute}
+            onSetVolume={onSetVolume}
+            buttonStyle={btnStyle(false, muted)}
+            accent="#FF4D2A"
+          />
         </div>
 
         {/* Inline [1 2 3 4 5] Visualizer Family Selector */}

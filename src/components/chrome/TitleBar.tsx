@@ -86,6 +86,7 @@ export const TitleBar: React.FC = () => {
   const playTrack = usePlayerStore((s) => s.playTrack);
 
   const [isMaximized, setIsMaximized] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Spotify-style inline live search dropdown state (never yanks you away to a separate page!)
   const [searchValue, setSearchValue] = useState('');
@@ -186,6 +187,9 @@ export const TitleBar: React.FC = () => {
     const syncMax = () => {
       void bridge.windowIsMaximized().then((val) => {
         if (mounted) setIsMaximized(val);
+      });
+      void bridge.windowIsFullscreen().then((val) => {
+        if (mounted) setIsFullscreen(val);
       });
     };
     syncMax();
@@ -1081,13 +1085,18 @@ export const TitleBar: React.FC = () => {
 
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                // In fullscreen this button is the way out (like F11); otherwise it maximizes.
+                if (isFullscreen) {
+                  void bridge.windowSetFullscreen(false).then(() => setIsFullscreen(false));
+                  return;
+                }
                 void bridge.windowToggleMaximize().then(() => {
                   void bridge.windowIsMaximized().then(setIsMaximized);
-                })
-              }
-              aria-label={isMaximized ? 'Restore Window' : 'Maximize Window'}
-              title={isMaximized ? 'Restore' : 'Maximize (F11 for True Fullscreen)'}
+                });
+              }}
+              aria-label={isFullscreen ? 'Exit Fullscreen' : isMaximized ? 'Restore Window' : 'Maximize Window'}
+              title={isFullscreen ? 'Exit fullscreen (F11)' : isMaximized ? 'Restore' : 'Maximize (F11 for True Fullscreen)'}
               style={{
                 width: isNous ? 22 : isTe ? 26 : 36,
                 height: winCtrlHeight,
@@ -1111,7 +1120,7 @@ export const TitleBar: React.FC = () => {
                   : undefined,
               }}
             >
-              {isMaximized ? (
+              {isMaximized || isFullscreen ? (
                 <Copy size={10} strokeWidth={2} />
               ) : (
                 <Square size={9.5} strokeWidth={2} />

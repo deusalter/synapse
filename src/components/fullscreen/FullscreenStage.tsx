@@ -549,16 +549,9 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           wakeHud();
           return;
         }
-        // Step down one level at a time: OS fullscreen first, then the visualizer.
-        void bridge.windowIsFullscreen().then((fs) => {
-          if (closingRef.current) return;
-          if (fs) {
-            void bridge.windowSetFullscreen(false).then(() => setIsOsFullscreen(false));
-            wakeHud();
-          } else {
-            handleExit();
-          }
-        });
+        // Esc leaves the visualizer for the library. The window stays fullscreen:
+        // leaving that is the window's job (the square button top right, or F11).
+        handleExit();
         return;
       }
 
@@ -746,7 +739,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   // so neither paints a dark band over art that has no lyrics on it.
   const lyricsVeilLayout: LyricsVeilLayout = isCompactOrPortrait
     ? 'stacked'
-    : isSideDeckWorld || !hudVisible
+    : isSideDeckWorld || !showChrome
       ? 'side'
       : 'centered';
 
@@ -774,41 +767,35 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   // Compute safe Lyrics Stage bounds per world & viewport orientation
   // When the HUD hides or shows, the lyrics column moves to a different box. Fade it
   // out, move it while invisible, then fade it back in, instead of teleporting.
-  const [lyricsLayoutHud, setLyricsLayoutHud] = useState<boolean>(hudVisible);
+  // Idling out is the same as pressing Hide: the layout follows whether chrome is showing.
+  const [lyricsLayoutHud, setLyricsLayoutHud] = useState<boolean>(showChrome);
   const [lyricsDipping, setLyricsDipping] = useState<boolean>(false);
   useEffect(() => {
-    if (hudVisible === lyricsLayoutHud) {
+    if (showChrome === lyricsLayoutHud) {
       setLyricsDipping(false);
       return;
     }
     // Side-deck worlds with no top bar keep the same box either way: nothing to hide.
     const boxMoves = isCompactOrPortrait || !isSideDeckWorld || topBarHeight !== 0;
     if (reduceMotion || !showLyricsStage || !boxMoves) {
-      setLyricsLayoutHud(hudVisible);
+      setLyricsLayoutHud(showChrome);
       return;
     }
     setLyricsDipping(true);
     const timer = setTimeout(() => {
-      setLyricsLayoutHud(hudVisible);
+      setLyricsLayoutHud(showChrome);
       setLyricsDipping(false);
     }, LYRICS_DIP_MS);
     return () => clearTimeout(timer);
-  }, [hudVisible, isCompactOrPortrait, isSideDeckWorld, lyricsLayoutHud, reduceMotion, showLyricsStage, topBarHeight]);
+  }, [showChrome, isCompactOrPortrait, isSideDeckWorld, lyricsLayoutHud, reduceMotion, showLyricsStage, topBarHeight]);
 
   const lyricsPresence = usePresence(showLyricsStage, LYRICS_EXIT_MS);
 
   // HUD-hidden extras (restore bar, song identity, bottom seek strip) ease in and out with the HUD.
   const restoreBarShown = !hudVisible && (hudAwake || hudHovered);
-  // HUD is "on" but has faded out from inactivity: the song must still be on screen.
-  const hudIdle = hudVisible && !showChrome;
-  // The big Monet identity only fits where it can't collide with the lyrics column:
-  // no lyrics, or the side layout (lyrics on the right). Elsewhere a small caption
-  // takes the deck's reserved strip at the bottom.
-  const monetFits = !showLyricsStage || (lyricsVeilLayout === 'side' && !isCompactOrPortrait);
-  const identityMode: 'monet' | 'caption' | null =
-    !currentTrack || closing ? null : !hudVisible || (hudIdle && monetFits) ? 'monet' : hudIdle ? 'caption' : null;
-  const monetPresence = usePresence(identityMode === 'monet', 200);
-  const captionPresence = usePresence(identityMode === 'caption', 200);
+  // Whenever the controls are out of sight (Hide pressed, or idled out) the song identity
+  // takes the left column, exactly like hide mode.
+  const monetPresence = usePresence(Boolean(currentTrack) && !closing && !showChrome, 200);
   const usesTopBar = stageLayoutMode !== 'plaque';
   const captionShown =
     !closing && (nearTop || captionFocused || (usesTopBar && showChrome));
@@ -1254,15 +1241,6 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         </div>
       )}
 
-      {captionPresence.mounted && monetTrack && (
-        <IdleNowPlaying
-          track={monetTrack}
-          artworkMode={artworkMode}
-          closing={captionPresence.closing}
-          reduceMotion={reduceMotion}
-        />
-      )}
-
       {/* WORLD-NATIVE BOTTOM PLAYER DECK / MINI-WINDOW OR MATTE EDITORIAL PLAQUE (kept mounted so HUD hide transitions smoothly) */}
       {stageLayoutMode === 'plaque' ? (
         <EditorialMattePlaque
@@ -1423,83 +1401,6 @@ const StageWindowControls: React.FC<StageWindowControlsProps> = ({
     </div>
   );
 };
-
-/* ============================================================================
-   IDLE NOW-PLAYING CAPTION
-   When the HUD fades from inactivity in layouts where the big Monet identity
-   would collide with lyrics, this small caption sits in the deck's strip.
-   ============================================================================ */
-
-interface IdleNowPlayingProps {
-  track: NonNullable<ReturnType<typeof usePlayerStore.getState>['currentTrack']>;
-  artworkMode: ReturnType<typeof useThemeStore.getState>['artworkMode'];
-  closing: boolean;
-  reduceMotion: boolean;
-}
-
-const IdleNowPlaying: React.FC<IdleNowPlayingProps> = ({ track, artworkMode, closing, reduceMotion }) => (
-  <div
-    aria-label="Now Playing"
-    data-stage-idle-caption
-    className={reduceMotion ? undefined : closing ? 'synapse-fade-out' : 'synapse-fade-in'}
-    style={{
-      position: 'absolute',
-      left: 24,
-      bottom: 22,
-      zIndex: 215,
-      maxWidth: 'min(460px, 60vw)',
-      display: 'flex',
-      alignItems: 'center',
-      gap: 12,
-      pointerEvents: 'none',
-    }}
-  >
-    <div
-      style={{
-        width: 52,
-        height: 52,
-        flexShrink: 0,
-        overflow: 'hidden',
-        border: '1px solid rgba(246, 241, 228, 0.28)',
-        boxShadow: '0 6px 20px rgba(0, 0, 0, 0.6)',
-        background: '#0D0C16',
-      }}
-    >
-      <ArtworkPlate url={track.artworkUrl} alt={track.albumTitle || track.title} size={52} mode={artworkMode} />
-    </div>
-    <div key={track.id} style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-      <div
-        style={{
-          fontFamily: 'var(--font-display)',
-          fontSize: 17,
-          fontWeight: 800,
-          letterSpacing: '-0.01em',
-          color: '#FAF6EE',
-          textShadow: '0 2px 12px rgba(0, 0, 0, 0.95)',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        {track.title}
-      </div>
-      <div
-        style={{
-          fontFamily: 'var(--font-editorial)',
-          fontStyle: 'italic',
-          fontSize: 14,
-          color: 'rgba(248, 239, 224, 0.86)',
-          textShadow: '0 2px 10px rgba(0, 0, 0, 0.95)',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        {track.artistName}
-      </div>
-    </div>
-  </div>
-);
 
 /* ============================================================================
    TOP STAGE BAR — ALL 6 VISUAL WORLDS

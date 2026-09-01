@@ -70,29 +70,28 @@
 }
 
 /* ----------------------------------------------------------------------------
-   INK: a crisp dark keyline painted behind the letters plus a wide soft ink
-   pool, so paper-white type holds up on bright art without a muddy blur.
+   INK: clean paper-white type with no keyline. Contrast comes from a wide,
+   very soft ink haze that sits under the words like light falling off paper,
+   so it reads on bright art without ever looking outlined.
    ---------------------------------------------------------------------------- */
 .lyr-root[data-lyr-style='ink'] .lyr-text,
 .lyr-root[data-lyr-style='ink'] .lyr-plain {
-  -webkit-text-stroke: 0.075em rgba(var(--lyr-ink), 0.62);
-  paint-order: stroke fill;
+  -webkit-text-stroke: 0;
   text-shadow:
-    0 1px 1px rgba(var(--lyr-ink), 0.55),
-    0 4px 24px rgba(var(--lyr-ink), 0.62);
+    0 2px 18px rgba(var(--lyr-ink), 0.42),
+    0 6px 44px rgba(var(--lyr-ink), 0.34);
 }
 .lyr-root[data-lyr-style='ink'] .lyr-w[data-state='singing'] .lyr-lit {
   color: var(--syl-accent);
-  -webkit-text-stroke-color: rgba(var(--lyr-ink), 0.82);
   text-shadow:
-    0 0 18px var(--syl-glow),
-    0 4px 24px rgba(var(--lyr-ink), 0.62);
+    0 0 22px var(--syl-glow),
+    0 2px 18px rgba(var(--lyr-ink), 0.38);
 }
 .lyr-root[data-lyr-style='ink'] .lyr-w[data-long='1'][data-state='singing'] .lyr-lit {
   text-shadow:
-    0 0 26px var(--syl-glow),
-    0 0 9px var(--syl-glow),
-    0 4px 24px rgba(var(--lyr-ink), 0.62);
+    0 0 30px var(--syl-glow),
+    0 0 12px var(--syl-glow),
+    0 2px 18px rgba(var(--lyr-ink), 0.38);
 }
 .lyr-root[data-lyr-style='ink'] .lyr-text--nous_os .lyr-w[data-state='singing'] .lyr-lit,
 .lyr-root[data-lyr-style='ink'] .lyr-text--te_deck .lyr-w[data-state='singing'] .lyr-lit {
@@ -125,11 +124,9 @@
    ---------------------------------------------------------------------------- */
 .lyr-root[data-lyr-style='glow'] .lyr-text,
 .lyr-root[data-lyr-style='glow'] .lyr-plain {
-  -webkit-text-stroke: 0.05em rgba(var(--lyr-ink), 0.4);
-  paint-order: stroke fill;
   text-shadow:
-    0 0 2px rgba(var(--lyr-ink), 0.75),
-    0 3px 22px rgba(var(--lyr-ink), 0.7);
+    0 2px 18px rgba(var(--lyr-ink), 0.45),
+    0 6px 40px rgba(var(--lyr-ink), 0.38);
 }
 .lyr-root[data-lyr-style='glow'] .lyr-plain {
   text-shadow:
@@ -209,14 +206,14 @@
   color: color-mix(in srgb, var(--lyr-paper) 94%, transparent);
   text-shadow:
     var(--mx) calc(var(--mx) * 0.75) 0 color-mix(in srgb, var(--lyr-accent2) 88%, transparent),
-    0 0 2px rgba(var(--lyr-ink), 0.55),
+    0 2px 16px rgba(var(--lyr-ink), 0.36),
     0 4px 22px rgba(var(--lyr-ink), 0.66);
 }
 .lyr-root[data-lyr-style='riso'] .lyr-lit {
   color: var(--lyr-accent);
   text-shadow:
     var(--mx) calc(var(--mx) * 0.75) 0 var(--lyr-accent2),
-    0 0 2px rgba(var(--lyr-ink), 0.55),
+    0 2px 16px rgba(var(--lyr-ink), 0.36),
     0 4px 22px rgba(var(--lyr-ink), 0.66);
 }
 .lyr-root[data-lyr-style='riso'] .lyr-w[data-state='singing'] .lyr-lit {

@@ -516,7 +516,7 @@ const LyricRow = React.memo(function LyricRow({
               letterSpacing: '0.02em',
               color: isActive ? style.romanActive : style.romanIdle,
               lineHeight: 1.38,
-              textShadow: '0 1px 6px rgba(0, 0, 0, 0.9)',
+              textShadow: '0 1px 12px rgba(0, 0, 0, 0.6)',
               userSelect: 'text',
               transition: 'color 420ms ease',
             }}
@@ -575,7 +575,7 @@ const LyricRow = React.memo(function LyricRow({
               lineHeight: 1.38,
               color: isActive ? style.translationActive : style.translationIdle,
               marginTop: 2,
-              textShadow: '0 2px 10px rgba(6, 5, 14, 0.92)',
+              textShadow: '0 2px 16px rgba(6, 5, 14, 0.6)',
               userSelect: 'text',
               transition: 'color 420ms ease',
             }}
@@ -1374,7 +1374,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                       lineHeight: 1.8,
                       color: style.activeAccent,
                       marginTop: 14,
-                      textShadow: '0 2px 10px rgba(6, 5, 14, 0.92)',
+                      textShadow: '0 2px 16px rgba(6, 5, 14, 0.6)',
                       userSelect: 'text',
                     }}
                   >

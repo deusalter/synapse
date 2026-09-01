@@ -1,12 +1,14 @@
 use crate::db::Database;
-use crate::models::{LastfmAuthInit, PlaybackSnapshot, Track};
+use crate::models::{
+    LastfmAuthInit, LastfmConnectPhase, LastfmConnectStatus, PlaybackSnapshot, Track,
+};
 use chrono::Utc;
 use md5::{Digest, Md5};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 const LASTFM_API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
@@ -18,6 +20,90 @@ const KV_LASTFM_SK: &str = "lastfm_sk";
 const KV_LASTFM_USER: &str = "lastfm_username";
 const KV_LASTFM_API_KEY: &str = "lastfm_api_key";
 const KV_LASTFM_API_SECRET: &str = "lastfm_api_secret";
+/// API key the stored session was issued for (session keys are bound to one API account).
+const KV_LASTFM_SESSION_API_KEY: &str = "lastfm_session_api_key";
+
+/// Env var names for Synapse's own Last.fm API account. Read at compile time
+/// (`option_env!`) and at runtime; a runtime pair wins over the compiled-in one.
+pub const ENV_LASTFM_API_KEY: &str = "SYNAPSE_LASTFM_API_KEY";
+pub const ENV_LASTFM_API_SECRET: &str = "SYNAPSE_LASTFM_API_SECRET";
+
+/// How often the browser connect flow asks Last.fm whether the token was approved.
+pub const AUTH_POLL_INTERVAL: Duration = Duration::from_millis(2_500);
+/// How long the browser connect flow waits for approval before giving up.
+pub const AUTH_POLL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Last.fm error 14: token has not been authorized yet.
+const LFM_ERR_UNAUTHORIZED_TOKEN: i64 = 14;
+/// Last.fm error 15: token has expired.
+const LFM_ERR_TOKEN_EXPIRED: i64 = 15;
+
+fn non_empty(s: Option<&str>) -> Option<String> {
+    s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// Synapse's built-in Last.fm API credentials, if this build or process has them.
+/// Both halves must come from the same source so a key is never paired with another secret.
+pub fn builtin_api_credentials() -> Option<(String, String)> {
+    let runtime = (
+        non_empty(std::env::var(ENV_LASTFM_API_KEY).ok().as_deref()),
+        non_empty(std::env::var(ENV_LASTFM_API_SECRET).ok().as_deref()),
+    );
+    if let (Some(k), Some(s)) = runtime {
+        return Some((k, s));
+    }
+    match (
+        non_empty(option_env!("SYNAPSE_LASTFM_API_KEY")),
+        non_empty(option_env!("SYNAPSE_LASTFM_API_SECRET")),
+    ) {
+        (Some(k), Some(s)) => Some((k, s)),
+        _ => None,
+    }
+}
+
+/// Result of one `auth.getSession` poll during the browser connect flow.
+pub enum SessionPoll {
+    /// Approved; session stored. Carries the Last.fm username.
+    Authorized(String),
+    /// Not approved yet (error 14) or a transient failure: keep polling.
+    Pending,
+    /// Terminal failure (expired token, invalid key, ...).
+    Failed(String),
+}
+
+/// Credentials and token for one in-flight browser connect attempt.
+#[derive(Clone)]
+pub struct PendingBrowserAuth {
+    pub generation: u64,
+    pub api_key: String,
+    pub api_secret: String,
+    pub token: String,
+    pub auth_url: String,
+    /// Whether these are the user's own keys (persisted) or Synapse's built-in ones.
+    pub own_key: bool,
+}
+
+struct AuthFlow {
+    generation: u64,
+    phase: LastfmConnectPhase,
+    auth_url: Option<String>,
+    error: Option<String>,
+    expires_at_ms: Option<i64>,
+}
+
+enum ApiError {
+    Lastfm(i64, String),
+    Transport(String),
+}
+
+impl ApiError {
+    fn message(&self) -> String {
+        match self {
+            ApiError::Lastfm(code, msg) => format!("Last.fm error {}: {}", code, msg),
+            ApiError::Transport(msg) => msg.clone(),
+        }
+    }
+}
 
 /// Eligible scrobble emitted by `ScrobbleTracker` once the strict Last.fm rules are satisfied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,10 +292,13 @@ impl ScrobbleTracker {
 
 #[derive(Clone, Default)]
 struct LastfmCredentials {
+    /// The user's own API key/secret (Settings → "Use your own API key").
     api_key: Option<String>,
     api_secret: Option<String>,
     session_key: Option<String>,
     username: Option<String>,
+    /// API key the session was issued for; `None` for sessions made before this was tracked.
+    session_api_key: Option<String>,
 }
 
 /// Last.fm API v2.0 Desktop client with secure Credential Manager storage,
@@ -221,6 +310,7 @@ pub struct LastfmClient {
     tracker: Mutex<ScrobbleTracker>,
     flush_lock: tokio::sync::Mutex<()>,
     enabled: AtomicBool,
+    auth_flow: Mutex<AuthFlow>,
 }
 
 impl LastfmClient {
@@ -233,6 +323,13 @@ impl LastfmClient {
             tracker: Mutex::new(ScrobbleTracker::new()),
             flush_lock: tokio::sync::Mutex::new(()),
             enabled: AtomicBool::new(enabled),
+            auth_flow: Mutex::new(AuthFlow {
+                generation: 0,
+                phase: LastfmConnectPhase::Idle,
+                auth_url: None,
+                error: None,
+                expires_at_ms: None,
+            }),
         }
     }
 
@@ -267,15 +364,57 @@ impl LastfmClient {
         }
     }
 
-    pub fn is_connected(&self) -> bool {
-        self.creds
+    /// Forgets the user's own API key/secret so the built-in credentials are used again.
+    pub fn clear_user_api_credentials(&self) {
+        let _ = self.db.delete_kv(KV_LASTFM_API_KEY);
+        let _ = self.db.delete_kv(KV_LASTFM_API_SECRET);
+        if let Ok(mut guard) = self.creds.write() {
+            guard.api_key = None;
+            guard.api_secret = None;
+        }
+    }
+
+    fn user_api_pair(&self) -> Option<(String, String)> {
+        let guard = self.creds.read().ok()?;
+        match (
+            non_empty(guard.api_key.as_deref()),
+            non_empty(guard.api_secret.as_deref()),
+        ) {
+            (Some(k), Some(s)) => Some((k, s)),
+            _ => None,
+        }
+    }
+
+    pub fn has_own_api_key(&self) -> bool {
+        self.user_api_pair().is_some()
+    }
+
+    /// The key/secret pair that signs calls for the stored session: the pair whose key the
+    /// session was issued for, else (legacy sessions) the user's own pair, else the built-in one.
+    fn session_api_pair(&self) -> Option<(String, String)> {
+        let session_api_key = self
+            .creds
             .read()
-            .map(|c| {
-                c.session_key.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
-                    && c.api_key.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
-                    && c.api_secret.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
-            })
-            .unwrap_or(false)
+            .ok()
+            .and_then(|c| c.session_api_key.clone());
+        let user = self.user_api_pair();
+        let builtin = builtin_api_credentials();
+        match session_api_key {
+            Some(bound) => [user, builtin]
+                .into_iter()
+                .flatten()
+                .find(|(k, _)| *k == bound),
+            None => user.or(builtin),
+        }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        let has_session = self
+            .creds
+            .read()
+            .map(|c| c.session_key.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
+            .unwrap_or(false);
+        has_session && self.session_api_pair().is_some()
     }
 
     pub fn username(&self) -> Option<String> {
@@ -286,25 +425,13 @@ impl LastfmClient {
         self.db.pending_scrobble_count()
     }
 
-    /// Step 1 of Last.fm Desktop Auth (`auth.getToken`).
-    pub async fn start_auth(
-        &self,
-        api_key: String,
-        api_secret: String,
-    ) -> Result<LastfmAuthInit, String> {
-        let api_key = api_key.trim().to_string();
-        let api_secret = api_secret.trim().to_string();
-        if api_key.is_empty() || api_secret.is_empty() {
-            return Err("Last.fm API key and API secret are required".to_string());
-        }
-
-        self.set_api_credentials(Some(api_key.clone()), Some(api_secret.clone()));
-
+    /// `auth.getToken`: returns a request token and the last.fm approval URL for it.
+    async fn request_token(&self, api_key: &str, api_secret: &str) -> Result<LastfmAuthInit, String> {
         let mut params = BTreeMap::new();
         params.insert("method".to_string(), "auth.getToken".to_string());
-        params.insert("api_key".to_string(), api_key.clone());
+        params.insert("api_key".to_string(), api_key.to_string());
 
-        let sig = sign_params(&params, &api_secret);
+        let sig = sign_params(&params, api_secret);
         params.insert("api_sig".to_string(), sig);
         params.insert("format".to_string(), "json".to_string());
 
@@ -312,7 +439,7 @@ impl LastfmClient {
             .http
             .get(LASTFM_API_URL)
             .query(&params)
-            .timeout(std::time::Duration::from_secs(10))
+            .timeout(Duration::from_secs(10))
             .send()
             .await
             .map_err(|e| format!("Last.fm auth.getToken network error: {}", e))?;
@@ -333,11 +460,97 @@ impl LastfmClient {
 
         let auth_url = format!(
             "https://www.last.fm/api/auth/?api_key={}&token={}",
-            urlencoding::encode(&api_key),
+            urlencoding::encode(api_key),
             urlencoding::encode(&token)
         );
 
         Ok(LastfmAuthInit { token, auth_url })
+    }
+
+    /// `auth.getSession`: exchanges an approved token for `(session_key, username)`.
+    async fn fetch_session(
+        &self,
+        api_key: &str,
+        api_secret: &str,
+        token: &str,
+    ) -> Result<(String, String), ApiError> {
+        let mut params = BTreeMap::new();
+        params.insert("method".to_string(), "auth.getSession".to_string());
+        params.insert("api_key".to_string(), api_key.to_string());
+        params.insert("token".to_string(), token.to_string());
+
+        let sig = sign_params(&params, api_secret);
+        params.insert("api_sig".to_string(), sig);
+        params.insert("format".to_string(), "json".to_string());
+
+        let resp = self
+            .http
+            .get(LASTFM_API_URL)
+            .query(&params)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| ApiError::Transport(format!("Last.fm auth.getSession network error: {}", e)))?;
+
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| ApiError::Transport(format!("Last.fm auth.getSession parse error: {}", e)))?;
+
+        if let Some(code) = json.get("error").and_then(|v| v.as_i64()) {
+            let msg = json
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Last.fm API error")
+                .to_string();
+            return Err(ApiError::Lastfm(code, msg));
+        }
+
+        let session_key = json
+            .pointer("/session/key")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ApiError::Transport("Last.fm auth.getSession response missing session.key".into())
+            })?
+            .to_string();
+        let username = json
+            .pointer("/session/name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ApiError::Transport("Last.fm auth.getSession response missing session.name".into())
+            })?
+            .to_string();
+        Ok((session_key, username))
+    }
+
+    /// Persists a fresh session bound to `api_key` and makes it live.
+    fn store_session(&self, api_key: &str, session_key: &str, username: &str) {
+        save_session(&self.db, session_key, username);
+        let _ = self.db.set_kv(KV_LASTFM_SESSION_API_KEY, api_key);
+        if let Ok(mut guard) = self.creds.write() {
+            guard.session_key = Some(session_key.to_string());
+            guard.username = Some(username.to_string());
+            guard.session_api_key = Some(api_key.to_string());
+        }
+        info!("Authenticated Last.fm account: {}", username);
+    }
+
+    /// Step 1 of Last.fm Desktop Auth (`auth.getToken`) with explicit user API credentials.
+    pub async fn start_auth(
+        &self,
+        api_key: String,
+        api_secret: String,
+    ) -> Result<LastfmAuthInit, String> {
+        let api_key = api_key.trim().to_string();
+        let api_secret = api_secret.trim().to_string();
+        if api_key.is_empty() || api_secret.is_empty() {
+            return Err("Last.fm API key and API secret are required".to_string());
+        }
+
+        self.set_api_credentials(Some(api_key.clone()), Some(api_secret.clone()));
+        self.request_token(&api_key, &api_secret).await
     }
 
     /// Step 2 of Last.fm Desktop Auth (`auth.getSession`) with explicit API credentials.
@@ -354,52 +567,13 @@ impl LastfmClient {
             return Err("Last.fm api_key, api_secret, and token are required".to_string());
         }
 
-        let mut params = BTreeMap::new();
-        params.insert("method".to_string(), "auth.getSession".to_string());
-        params.insert("api_key".to_string(), api_key.to_string());
-        params.insert("token".to_string(), token.to_string());
-
-        let sig = sign_params(&params, api_secret);
-        params.insert("api_sig".to_string(), sig);
-        params.insert("format".to_string(), "json".to_string());
-
-        let resp = self
-            .http
-            .get(LASTFM_API_URL)
-            .query(&params)
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
+        let (session_key, username) = self
+            .fetch_session(api_key, api_secret, token)
             .await
-            .map_err(|e| format!("Last.fm auth.getSession network error: {}", e))?;
+            .map_err(|e| e.message())?;
 
-        let json: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Last.fm auth.getSession parse error: {}", e))?;
-
-        check_lastfm_error(&json)?;
-
-        let session_key = json
-            .pointer("/session/key")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Last.fm auth.getSession response missing session.key".to_string())?
-            .to_string();
-        let username = json
-            .pointer("/session/name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Last.fm auth.getSession response missing session.name".to_string())?
-            .to_string();
-
-        save_session(&self.db, &session_key, &username);
         self.set_api_credentials(Some(api_key.to_string()), Some(api_secret.to_string()));
-        if let Ok(mut guard) = self.creds.write() {
-            guard.session_key = Some(session_key);
-            guard.username = Some(username.clone());
-        }
-
-        info!("Authenticated Last.fm account: {}", username);
+        self.store_session(api_key, &session_key, &username);
         Ok(username)
     }
 
@@ -423,8 +597,198 @@ impl LastfmClient {
         self.complete_auth(&api_key, &api_secret, token).await
     }
 
+    // ------------------------------------------------------------------
+    // One-click browser connect
+    // ------------------------------------------------------------------
+
+    /// Picks the credentials for a browser connect: explicit user keys (saved, they override
+    /// the built-in ones), else Synapse's built-in key (any saved user keys are forgotten),
+    /// else previously saved user keys. Returns `(api_key, api_secret, own_key)`.
+    pub fn resolve_connect_credentials(
+        &self,
+        api_key: Option<String>,
+        api_secret: Option<String>,
+    ) -> Result<(String, String, bool), String> {
+        let key = non_empty(api_key.as_deref());
+        let secret = non_empty(api_secret.as_deref());
+        match (key, secret) {
+            (Some(k), Some(s)) => {
+                self.set_api_credentials(Some(k.clone()), Some(s.clone()));
+                Ok((k, s, true))
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                Err("Enter both the Last.fm API key and its shared secret".to_string())
+            }
+            (None, None) => {
+                if let Some((k, s)) = builtin_api_credentials() {
+                    self.clear_user_api_credentials();
+                    Ok((k, s, false))
+                } else if let Some((k, s)) = self.user_api_pair() {
+                    Ok((k, s, true))
+                } else {
+                    Err("This build of Synapse has no Last.fm API key. Add your own under \"Use your own API key\".".to_string())
+                }
+            }
+        }
+    }
+
+    fn update_flow<F: FnOnce(&mut AuthFlow)>(&self, generation: Option<u64>, f: F) -> bool {
+        match self.auth_flow.lock() {
+            Ok(mut flow) => {
+                if generation.map(|g| g != flow.generation).unwrap_or(false) {
+                    return false;
+                }
+                f(&mut flow);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Starts a browser connect: cancels any running attempt, gets a token and switches the
+    /// flow to `Waiting`. The caller opens `auth_url` and drives `poll_browser_auth`.
+    pub async fn begin_browser_auth(
+        &self,
+        api_key: String,
+        api_secret: String,
+        own_key: bool,
+    ) -> Result<PendingBrowserAuth, String> {
+        let generation = {
+            let mut flow = self
+                .auth_flow
+                .lock()
+                .map_err(|_| "Last.fm auth state lock poisoned".to_string())?;
+            flow.generation = flow.generation.wrapping_add(1);
+            flow.phase = LastfmConnectPhase::Waiting;
+            flow.auth_url = None;
+            flow.error = None;
+            flow.expires_at_ms = None;
+            flow.generation
+        };
+
+        match self.request_token(&api_key, &api_secret).await {
+            Ok(init) => {
+                let expires_at_ms = Utc::now().timestamp_millis() + AUTH_POLL_TIMEOUT.as_millis() as i64;
+                let still_current = self.update_flow(Some(generation), |flow| {
+                    flow.auth_url = Some(init.auth_url.clone());
+                    flow.expires_at_ms = Some(expires_at_ms);
+                });
+                if !still_current {
+                    return Err("Last.fm connect was cancelled".to_string());
+                }
+                Ok(PendingBrowserAuth {
+                    generation,
+                    api_key,
+                    api_secret,
+                    token: init.token,
+                    auth_url: init.auth_url,
+                    own_key,
+                })
+            }
+            Err(e) => {
+                self.fail_browser_auth(generation, e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// True while `generation` is still the live connect attempt (not cancelled or superseded).
+    pub fn is_auth_current(&self, generation: u64) -> bool {
+        self.auth_flow
+            .lock()
+            .map(|f| f.generation == generation && f.phase == LastfmConnectPhase::Waiting)
+            .unwrap_or(false)
+    }
+
+    /// One `auth.getSession` attempt. On approval the session is stored and the flow
+    /// switches to `Connected`.
+    pub async fn poll_browser_auth(&self, pending: &PendingBrowserAuth) -> SessionPoll {
+        match self
+            .fetch_session(&pending.api_key, &pending.api_secret, &pending.token)
+            .await
+        {
+            Ok((session_key, username)) => {
+                if !self.is_auth_current(pending.generation) {
+                    // Cancelled while the request was in flight: don't connect behind the user's back.
+                    return SessionPoll::Failed("Last.fm connect was cancelled".to_string());
+                }
+                self.store_session(&pending.api_key, &session_key, &username);
+                self.update_flow(Some(pending.generation), |flow| {
+                    flow.phase = LastfmConnectPhase::Connected;
+                    flow.auth_url = None;
+                    flow.error = None;
+                    flow.expires_at_ms = None;
+                });
+                SessionPoll::Authorized(username)
+            }
+            Err(ApiError::Lastfm(LFM_ERR_UNAUTHORIZED_TOKEN, _)) => SessionPoll::Pending,
+            // Service offline / temporary error / rate limited: try again next tick.
+            Err(ApiError::Lastfm(11 | 16 | 29, msg)) => {
+                debug!("Last.fm auth.getSession transient error: {}", msg);
+                SessionPoll::Pending
+            }
+            Err(ApiError::Lastfm(LFM_ERR_TOKEN_EXPIRED, _)) => SessionPoll::Failed(
+                "The Last.fm approval link expired. Try connecting again.".to_string(),
+            ),
+            Err(ApiError::Lastfm(code, msg)) => {
+                SessionPoll::Failed(format!("Last.fm refused the connection ({}): {}", code, msg))
+            }
+            Err(ApiError::Transport(msg)) => {
+                debug!("{}", msg);
+                SessionPoll::Pending
+            }
+        }
+    }
+
+    /// Ends the attempt `generation` with an error shown in the UI.
+    pub fn fail_browser_auth(&self, generation: u64, message: String) {
+        warn!("Last.fm browser connect failed: {}", message);
+        self.update_flow(Some(generation), |flow| {
+            flow.phase = LastfmConnectPhase::Error;
+            flow.error = Some(message);
+            flow.auth_url = None;
+            flow.expires_at_ms = None;
+        });
+    }
+
+    /// Cancels any running browser connect attempt.
+    pub fn cancel_browser_auth(&self) {
+        self.update_flow(None, |flow| {
+            flow.generation = flow.generation.wrapping_add(1);
+            flow.phase = LastfmConnectPhase::Idle;
+            flow.auth_url = None;
+            flow.error = None;
+            flow.expires_at_ms = None;
+        });
+    }
+
+    /// Current state of the connect flow, folded with the stored session.
+    pub fn connect_status(&self) -> LastfmConnectStatus {
+        let (phase, auth_url, error, expires_at_ms) = self
+            .auth_flow
+            .lock()
+            .map(|f| (f.phase, f.auth_url.clone(), f.error.clone(), f.expires_at_ms))
+            .unwrap_or((LastfmConnectPhase::Idle, None, None, None));
+        let connected = self.is_connected();
+        let phase = match phase {
+            LastfmConnectPhase::Waiting | LastfmConnectPhase::Error => phase,
+            _ if connected => LastfmConnectPhase::Connected,
+            _ => LastfmConnectPhase::Idle,
+        };
+        LastfmConnectStatus {
+            phase,
+            auth_url,
+            username: if connected { self.username() } else { None },
+            error,
+            expires_at_ms,
+            builtin_key_available: builtin_api_credentials().is_some(),
+            has_own_key: self.has_own_api_key(),
+        }
+    }
+
     /// Disconnects Last.fm and removes stored session key & username from Credential Manager and SQLite.
     pub fn disconnect(&self) {
+        self.cancel_browser_auth();
         if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_SK_USER) {
             let _ = entry.delete_credential();
         }
@@ -433,10 +797,12 @@ impl LastfmClient {
         }
         let _ = self.db.delete_kv(KV_LASTFM_SK);
         let _ = self.db.delete_kv(KV_LASTFM_USER);
+        let _ = self.db.delete_kv(KV_LASTFM_SESSION_API_KEY);
 
         if let Ok(mut guard) = self.creds.write() {
             guard.session_key = None;
             guard.username = None;
+            guard.session_api_key = None;
         }
         if let Ok(mut tracker) = self.tracker.lock() {
             tracker.reset();
@@ -643,25 +1009,17 @@ impl LastfmClient {
     }
 
     fn require_auth_triplet(&self) -> Result<(String, String, String), String> {
-        let guard = self
+        let sk = self
             .creds
             .read()
-            .map_err(|_| "Last.fm credentials lock poisoned".to_string())?;
-        let api_key = guard
-            .api_key
-            .clone()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Last.fm API key not set".to_string())?;
-        let api_secret = guard
-            .api_secret
-            .clone()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Last.fm API secret not set".to_string())?;
-        let sk = guard
+            .map_err(|_| "Last.fm credentials lock poisoned".to_string())?
             .session_key
             .clone()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Last.fm not authenticated".to_string())?;
+        let (api_key, api_secret) = self
+            .session_api_pair()
+            .ok_or_else(|| "Last.fm API key not set".to_string())?;
         Ok((api_key, api_secret, sk))
     }
 }
@@ -716,11 +1074,16 @@ fn load_credentials(db: &Database) -> LastfmCredentials {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| db.get_kv(KV_LASTFM_API_SECRET).filter(|s| !s.is_empty()));
 
+    let session_api_key = db
+        .get_kv(KV_LASTFM_SESSION_API_KEY)
+        .filter(|s| !s.is_empty());
+
     LastfmCredentials {
         api_key,
         api_secret,
         session_key,
         username,
+        session_api_key,
     }
 }
 

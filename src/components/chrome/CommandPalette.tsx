@@ -379,7 +379,7 @@ export const CommandPalette: React.FC = () => {
       id: 'cmd-full-search',
       section: 'Search',
       title: `Search everything for “${query.trim()}”`,
-      subtitle: 'Open full search across Local, Deezer, NetEase & Spotify',
+      subtitle: 'Open full search across your library, Spotify, NetEase & the catalog',
       badge: 'Enter',
       icon: <Search size={16} />,
       run: () => openSearch(query.trim()),

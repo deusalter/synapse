@@ -27,7 +27,7 @@ const SEARCH_TABS: Array<{ id: SearchProviderTab; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'spotify', label: 'Spotify' },
   { id: 'local', label: 'Local' },
-  { id: 'deezer', label: 'Deezer' },
+  { id: 'deezer', label: 'Catalog' },
   { id: 'netease', label: 'NetEase' },
 ];
 

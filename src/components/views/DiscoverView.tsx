@@ -34,7 +34,7 @@ const SOURCE_FILTERS: Array<{ id: SourceFilter; label: string }> = [
   { id: 'local', label: 'Local' },
   { id: 'spotify', label: 'Spotify' },
   { id: 'netease', label: 'NetEase' },
-  { id: 'deezer', label: 'Deezer' },
+  { id: 'deezer', label: 'Catalog' },
 ];
 
 const DISCOVER_CACHE_TTL_MS = 5 * 60 * 1000;

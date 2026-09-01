@@ -5,6 +5,7 @@ import './services/fontCatalog.css';
 import App from './App';
 import { startAlbumBackdrop } from './services/albumBackdrop';
 import { startCustomPalettes } from './services/customPalette';
+import { startCustomFonts } from './services/customFonts';
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
@@ -15,6 +16,8 @@ if (!rootEl) {
 startAlbumBackdrop();
 // Paint any saved custom palette over the active theme
 startCustomPalettes();
+// Apply any saved per-theme Display / Body fonts
+startCustomFonts();
 
 ReactDOM.createRoot(rootEl).render(
   <React.StrictMode>

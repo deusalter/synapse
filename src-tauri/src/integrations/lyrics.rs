@@ -367,23 +367,28 @@ async fn search_netease_song_id(client: &reqwest::Client, track: &Track) -> Opti
     let clean_title = clean_track_title_for_lyrics(&track.title);
     let primary_artist = primary_artist_for_lyrics(&track.artist_name);
     let query_title = clean_title.split(" / ").next().unwrap_or(&clean_title).trim();
-    let query = format!("{} {}", primary_artist.trim(), query_title);
-    let encoded_q = urlencoding::encode(query.trim());
+    let artist_query = format!("{} {}", primary_artist.trim(), query_title);
+    // Title-only search catches songs NetEase files under a native-language artist name
+    // (e.g. 최유리 for "Choi Yu Ree") where the romanized artist confuses the search.
+    let queries = [artist_query.trim().to_string(), query_title.to_string()];
 
-    let endpoints = [
-        format!(
-            "https://music.163.com/api/search/get/web?s={}&type=1&offset=0&total=true&limit=8",
+    let mut endpoints: Vec<String> = Vec::new();
+    for q in queries.iter().filter(|q| !q.is_empty()) {
+        let encoded_q = urlencoding::encode(q);
+        endpoints.push(format!(
+            "https://music.163.com/api/search/get/web?s={}&type=1&offset=0&total=true&limit=10",
             encoded_q
-        ),
-        format!(
-            "https://interface.music.163.com/api/search/get?s={}&type=1&offset=0&limit=8",
+        ));
+        endpoints.push(format!(
+            "https://interface.music.163.com/api/search/get?s={}&type=1&offset=0&limit=10",
             encoded_q
-        ),
-    ];
+        ));
+    }
 
     let target_title = normalize_for_match(&clean_title);
     let target_artist = normalize_for_match(&primary_artist);
     let target_dur = track.duration_ms;
+    let target_is_inst = is_instrumental_variant(&track.title);
 
     for endpoint in &endpoints {
         let resp = match client
@@ -417,7 +422,18 @@ async fn search_netease_song_id(client: &reqwest::Client, track: &Track) -> Opti
             };
 
             let name = song.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let cand_title = normalize_for_match(name);
+            // NetEase keeps the native title in `name` and English/romanized titles in
+            // `transNames` / `alias` (`tns` / `alia` on newer endpoints). Match any of them.
+            let mut raw_titles: Vec<String> = vec![name.to_string()];
+            raw_titles.extend(json_str_list(song, &["transNames", "tns", "alias", "alia"]));
+            if !target_is_inst && raw_titles.iter().any(|t| is_instrumental_variant(t)) {
+                continue;
+            }
+            let cand_titles: Vec<String> = raw_titles
+                .iter()
+                .map(|t| normalize_for_match(t))
+                .filter(|t| !t.is_empty())
+                .collect();
 
             let artists_arr = song
                 .get("artists")
@@ -426,8 +442,17 @@ async fn search_netease_song_id(client: &reqwest::Client, track: &Track) -> Opti
             let cand_artists: Vec<String> = artists_arr
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
-                        .map(normalize_for_match)
+                        .flat_map(|a| {
+                            let mut names: Vec<String> = a
+                                .get("name")
+                                .and_then(|n| n.as_str())
+                                .map(|n| vec![n.to_string()])
+                                .unwrap_or_default();
+                            names.extend(json_str_list(a, &["alias", "alia", "trans", "tns"]));
+                            names
+                        })
+                        .map(|n| normalize_for_match(&n))
+                        .filter(|n| !n.is_empty())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -438,9 +463,11 @@ async fn search_netease_song_id(client: &reqwest::Client, track: &Track) -> Opti
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
 
-            let title_exact = !target_title.is_empty() && cand_title == target_title;
+            let title_exact = !target_title.is_empty() && cand_titles.iter().any(|t| t == &target_title);
             let title_contains = !target_title.is_empty()
-                && (cand_title.contains(&target_title) || target_title.contains(&cand_title));
+                && cand_titles
+                    .iter()
+                    .any(|t| t.contains(&target_title) || target_title.contains(t.as_str()));
             let artist_exact = !target_artist.is_empty()
                 && cand_artists
                     .iter()
@@ -481,6 +508,32 @@ async fn search_netease_song_id(client: &reqwest::Client, track: &Track) -> Opti
     }
 
     None
+}
+
+/// Collects string values from the first present array fields (or a lone string) on a JSON object.
+fn json_str_list(obj: &Value, keys: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in keys {
+        match obj.get(*key) {
+            Some(Value::Array(arr)) => out.extend(
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            ),
+            Some(Value::String(s)) if !s.trim().is_empty() => out.push(s.trim().to_string()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// "Inst.", "Instrumental", "MR", "Karaoke", "Off Vocal" cuts carry no lyrics.
+fn is_instrumental_variant(title: &str) -> bool {
+    let t = title.to_lowercase();
+    ["(inst", "inst.)", "instrumental", "karaoke", "off vocal", "(mr)", "(mr ", " mr)"]
+        .iter()
+        .any(|needle| t.contains(needle))
 }
 
 fn extract_numeric_id(raw: &str) -> Option<String> {
@@ -1948,6 +2001,29 @@ fn normalize_for_match(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "hits the live NetEase API"]
+    async fn live_matches_korean_ost_by_translated_title() {
+        let track: crate::models::Track = serde_json::from_value(serde_json::json!({
+            "id": "t", "provider": "spotify", "providerId": "x",
+            "title": "On a Gentle Breeze", "artistName": "Choi Yu Ree",
+            "albumTitle": "We Are All Trying Here (Original Soundtrack) Special",
+            "durationMs": 239_000u64
+        }))
+        .unwrap();
+        let client = reqwest::Client::new();
+        let id = search_netease_song_id(&client, &track).await;
+        assert!(matches!(id.as_deref(), Some("3376490991") | Some("3384434495")), "got {:?}", id);
+    }
+
+    #[test]
+    fn test_instrumental_variant_detection() {
+        assert!(is_instrumental_variant("바람이 참 좋은 날에 (Inst.)"));
+        assert!(is_instrumental_variant("On a Gentle Breeze (Instrumental)"));
+        assert!(!is_instrumental_variant("On a Gentle Breeze"));
+        assert!(!is_instrumental_variant("Mr. Brightside"));
+    }
 
     #[test]
     fn test_parse_yrc_word_by_word() {

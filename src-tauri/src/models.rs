@@ -316,6 +316,9 @@ pub struct AppSettings {
     /// Per-theme palette overrides, owned by the frontend (shape: ThemePaletteOverride).
     #[serde(default = "default_custom_palettes")]
     pub custom_palettes: serde_json::Value,
+    /// Per-theme font overrides, owned by the frontend (shape: ThemeFontOverride).
+    #[serde(default = "default_custom_fonts")]
+    pub custom_fonts: serde_json::Value,
 }
 
 fn default_album_backdrop() -> String {
@@ -327,6 +330,10 @@ fn default_album_backdrop_intensity() -> f32 {
 }
 
 fn default_custom_palettes() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
+fn default_custom_fonts() -> serde_json::Value {
     serde_json::Value::Object(serde_json::Map::new())
 }
 
@@ -357,6 +364,7 @@ impl Default for AppSettings {
             album_backdrop: default_album_backdrop(),
             album_backdrop_intensity: default_album_backdrop_intensity(),
             custom_palettes: default_custom_palettes(),
+            custom_fonts: default_custom_fonts(),
         }
     }
 }
@@ -424,6 +432,33 @@ pub struct NeteaseQrPoll {
 pub struct LastfmAuthInit {
     pub token: String,
     pub auth_url: String,
+}
+
+/// Phase of the one-click Last.fm browser connect flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LastfmConnectPhase {
+    Idle,
+    Waiting,
+    Connected,
+    Error,
+}
+
+/// Snapshot of the one-click Last.fm connect flow, emitted on `synapse://lastfm-auth`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastfmConnectStatus {
+    pub phase: LastfmConnectPhase,
+    /// Approval page on last.fm while waiting (for "Open again").
+    pub auth_url: Option<String>,
+    pub username: Option<String>,
+    pub error: Option<String>,
+    /// Unix ms when the app stops waiting for approval.
+    pub expires_at_ms: Option<i64>,
+    /// Synapse was built (or launched) with its own Last.fm API key.
+    pub builtin_key_available: bool,
+    /// The user has saved their own API key + secret, which take precedence.
+    pub has_own_key: bool,
 }
 
 /// Fixed 256-byte (64 x f32) binary frame streamed at 60Hz over Tauri v2 Channel

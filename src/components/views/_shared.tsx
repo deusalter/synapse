@@ -70,14 +70,16 @@ export function providerLabel(provider: ProviderKind): string {
   switch (provider) {
     case 'local':
       return 'Local';
+    // Discover's public music catalog. Users don't need to know which service backs it,
+    // and with Spotify connected these play (and save) through Spotify anyway.
     case 'deezer':
-      return 'Deezer';
+      return 'Catalog';
     case 'spotify':
       return 'Spotify';
     case 'netease':
       return 'NetEase';
     case 'musicbrainz':
-      return 'MusicBrainz';
+      return 'Catalog';
     default:
       return String(provider);
   }

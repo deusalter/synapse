@@ -17,6 +17,15 @@ import {
   useActivePaletteStore,
 } from '../../services/customPalette';
 import { ColorPicker } from './ColorPicker';
+import { fontsFor, type FontCategory } from '../../services/fontCatalog';
+import {
+  primaryFamily,
+  resetThemeFonts,
+  saveFontChoice,
+  themeDefaultFont,
+  themeDefaultStack,
+  type FontSlot,
+} from '../../services/customFonts';
 
 const eyebrow: React.CSSProperties = {
   fontSize: 11,
@@ -186,8 +195,8 @@ export const PaletteEditor: React.FC<{ themeName: string }> = ({ themeName }) =>
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} data-palette-editor>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <span className="font-mono" style={eyebrow}>
-          Colors · {themeName}
+        <span className="font-mono" style={eyebrow} title={`Palette for ${themeName}`}>
+          Source
         </span>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, auto)', gap: 0 }}>
           {(
@@ -437,3 +446,179 @@ const PalettePreview: React.FC = () => (
   </div>
 );
 
+/* ===========================================================================
+   TYPOGRAPHY
+   =========================================================================== */
+
+const SLOTS: Array<{ slot: FontSlot; label: string; hint: string }> = [
+  { slot: 'display', label: 'Display', hint: 'Page titles, headings, album and track names' },
+  { slot: 'body', label: 'Body', hint: 'Lists, buttons, menus and everything you read' },
+];
+
+const CATEGORY_LABEL: Record<FontCategory, string> = {
+  serif: 'Serif',
+  grotesk: 'Grotesk',
+  display: 'Display',
+  mono: 'Mono',
+  pixel: 'Pixel',
+  hand: 'Hand',
+};
+
+export const TypographyEditor: React.FC = () => {
+  const theme = useThemeStore((s) => s.theme);
+  const override = usePlayerStore((s) => s.settings?.customFonts?.[theme]);
+  const hasOverride = Boolean(override?.display || override?.body);
+
+  return (
+    <div className="type-editor" data-typography-editor>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0 }}>
+        {SLOTS.map(({ slot, label, hint }) => (
+          <FontSlotPicker
+            key={slot}
+            slot={slot}
+            label={label}
+            hint={hint}
+            selected={override?.[slot] ?? null}
+            onPick={(id) => void saveFontChoice(theme, slot, id)}
+          />
+        ))}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 30 }}>
+          {hasOverride ? (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              data-font-reset
+              onClick={() => void resetThemeFonts(theme)}
+              style={{ padding: '6px 10px', fontSize: 11.5, boxShadow: 'none' }}
+            >
+              <RotateCcw size={12} />
+              Reset to theme fonts
+            </button>
+          ) : (
+            <span className="customize-hint">Using this theme's own fonts.</span>
+          )}
+        </div>
+      </div>
+      <TypePreview />
+    </div>
+  );
+};
+
+const FontSlotPicker: React.FC<{
+  slot: FontSlot;
+  label: string;
+  hint: string;
+  selected: string | null;
+  onPick: (id: string | null) => void;
+}> = ({ slot, label, hint, selected, onPick }) => {
+  const theme = useThemeStore((s) => s.theme);
+  const options = useMemo(() => fontsFor(slot), [slot]);
+  const themeStack = useMemo(() => themeDefaultStack(theme, slot), [theme, slot]);
+  const themeFamily = useMemo(() => themeDefaultFont(theme, slot)?.name ?? primaryFamily(themeStack), [theme, slot, themeStack]);
+  const weight = slot === 'display' ? 700 : 500;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} data-font-slot={slot}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+        <span className="font-mono" style={eyebrow}>
+          {label}
+        </span>
+        <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>{hint}</span>
+      </div>
+      <div className="font-grid" role="radiogroup" aria-label={`${label} font`}>
+        <FontTile
+          id="default"
+          name="Theme default"
+          meta={themeFamily}
+          stack={themeStack}
+          weight={weight}
+          active={!selected}
+          onPick={() => onPick(null)}
+        />
+        {options.map((f) => (
+          <FontTile
+            key={f.id}
+            id={f.id}
+            name={f.name}
+            meta={CATEGORY_LABEL[f.category]}
+            stack={f.stack}
+            weight={weight}
+            active={selected === f.id}
+            onPick={() => onPick(f.id)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const FontTile: React.FC<{
+  id: string;
+  name: string;
+  meta: string;
+  stack: string;
+  weight: number;
+  active: boolean;
+  onPick: () => void;
+}> = ({ id, name, meta, stack, weight, active, onPick }) => (
+  <button
+    type="button"
+    role="radio"
+    aria-checked={active}
+    data-font-option={id}
+    className={active ? 'font-tile font-tile--active' : 'font-tile'}
+    onClick={onPick}
+    title={name}
+  >
+    <span className="font-tile__name" style={{ fontFamily: stack, fontWeight: weight }}>
+      {name}
+    </span>
+    <span className="font-tile__meta font-mono">
+      {active && <Check size={10} strokeWidth={3} />}
+      <span className="font-tile__meta-text">{meta}</span>
+    </span>
+  </button>
+);
+
+/** Live sample in the current tokens, so every pick reads instantly. */
+const TypePreview: React.FC = () => (
+  <div className="type-preview" aria-hidden="true" data-type-preview>
+    <span className="font-mono" style={{ ...eyebrow, fontSize: 10 }}>
+      Preview
+    </span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <span className="font-display type-preview__headline">Music for Airports</span>
+      <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>Brian Eno · 1978 · 4 tracks</span>
+    </div>
+    <p className="type-preview__body">
+      Four long pieces built from tape loops that drift in and out of phase. Quiet enough to ignore, rich enough to
+      listen to closely.
+    </p>
+    <div className="type-preview__rows">
+      {[
+        { n: '01', title: '1/1', time: '17:21' },
+        { n: '02', title: '2/1', time: '8:57' },
+      ].map((r, i) => (
+        <div key={r.n} className={i === 0 ? 'type-preview__row type-preview__row--active' : 'type-preview__row'}>
+          <span className="font-mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+            {r.n}
+          </span>
+          <span style={{ fontSize: 13, fontWeight: 600, color: i === 0 ? 'var(--accent-primary)' : 'var(--ink-primary)' }}>
+            {r.title}
+          </span>
+          <span className="font-mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginLeft: 'auto' }}>
+            {r.time}
+          </span>
+        </div>
+      ))}
+    </div>
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      <span className="btn btn--primary" style={{ padding: '6px 12px', fontSize: 12, boxShadow: 'none', pointerEvents: 'none' }}>
+        Play album
+      </span>
+      <span className="btn" style={{ padding: '6px 12px', fontSize: 12, boxShadow: 'none', pointerEvents: 'none' }}>
+        Add to queue
+      </span>
+    </div>
+  </div>
+);

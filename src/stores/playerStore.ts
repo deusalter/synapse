@@ -665,22 +665,32 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     toggleSaveAlbum: async (album) => {
-      const saved = await bridge.toggleSaveAlbum(album);
+      // The stored record can differ from the card: Discover albums are saved as their Spotify album.
+      const { saved, album: stored } = await bridge.toggleSaveAlbum(album);
       set((s) => {
         const nextIds = new Set(s.savedAlbumIds);
         let nextAlbums = [...s.savedAlbums];
         if (saved) {
           nextIds.add(album.id);
-          if (!nextAlbums.some((a) => a.id === album.id)) {
-            nextAlbums = [{ ...album, isSaved: true }, ...nextAlbums];
+          nextIds.add(stored.id);
+          if (!nextAlbums.some((a) => a.id === stored.id)) {
+            nextAlbums = [{ ...stored, isSaved: true }, ...nextAlbums];
           }
         } else {
           nextIds.delete(album.id);
-          nextAlbums = nextAlbums.filter((a) => a.id !== album.id);
+          nextIds.delete(stored.id);
+          nextAlbums = nextAlbums.filter((a) => a.id !== album.id && a.id !== stored.id);
         }
         return { savedAlbumIds: nextIds, savedAlbums: nextAlbums };
       });
-      get().pushToast('success', saved ? `Saved to vault: ${album.title}` : `Removed: ${album.title}`);
+      get().pushToast(
+        'success',
+        saved
+          ? stored.provider === 'spotify' && album.provider !== 'spotify'
+            ? `Saved from Spotify: ${stored.title}`
+            : `Saved to library: ${stored.title}`
+          : `Removed: ${album.title}`
+      );
       return saved;
     },
 
@@ -837,17 +847,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     refreshLibrary: async () => {
       try {
-        const [savedAlbums, favoriteTracks, playlists] = await Promise.all([
+        const [savedAlbums, favoriteTracks, playlists, aliasIds] = await Promise.all([
           bridge.getSavedAlbums(),
           bridge.getFavoriteTracks(),
           bridge.getPlaylists(),
+          bridge.getSavedAlbumAliasIds().catch(() => [] as string[]),
         ]);
         const current = get();
         const patch: Partial<PlayerStoreState> = {};
 
         if (!sameIdSequence(current.savedAlbums, savedAlbums)) {
           patch.savedAlbums = savedAlbums;
-          patch.savedAlbumIds = new Set(savedAlbums.map((a) => a.id));
+          patch.savedAlbumIds = new Set([...savedAlbums.map((a) => a.id), ...aliasIds]);
         }
         if (!sameIdSequence(current.favoriteTracks, favoriteTracks)) {
           patch.favoriteTracks = favoriteTracks;

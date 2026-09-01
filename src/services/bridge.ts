@@ -16,6 +16,7 @@ import type {
   DiscoverPayload,
   HistoryEntry,
   LastfmAuthInit,
+  LastfmConnectStatus,
   LocalImportReport,
   LyricsDocument,
   NeteaseQrInit,
@@ -28,6 +29,7 @@ import type {
   SearchResults,
   SpotifySyncReport,
   Track,
+  SaveAlbumOutcome,
 } from '../types/synapse';
 
 export interface ScanProgressEvent {
@@ -70,6 +72,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   albumBackdrop: 'subtle',
   albumBackdropIntensity: 0.6,
   customPalettes: {},
+  customFonts: {},
 };
 
 // ============================================================================
@@ -860,6 +863,10 @@ class BrowserPreviewBackend {
   private spotifyConnected = false;
   private neteaseConnected = false;
   private lastfmConnected = false;
+  private lastfmPendingScrobbles = 3;
+  private lastfmAuth: LastfmConnectStatus | null = null;
+  private lastfmAuthTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastfmAuthListeners = new Set<Listener<LastfmConnectStatus>>();
   private discordConnected = false;
 
   constructor() {
@@ -1635,14 +1642,28 @@ class BrowserPreviewBackend {
     this.emitToast('info', `Browser preview mode: would open ${path} in File Explorer.`);
   }
 
-  toggleSaveAlbum(album: AlbumSummary): boolean {
-    const idx = this.savedAlbums.findIndex((a) => a.id === album.id);
+  private albumAliases = new Map<string, string>();
+
+  toggleSaveAlbum(album: AlbumSummary): SaveAlbumOutcome {
+    const targetId = this.albumAliases.get(album.id) ?? album.id;
+    const idx = this.savedAlbums.findIndex((a) => a.id === targetId);
     if (idx >= 0) {
-      this.savedAlbums.splice(idx, 1);
-      return false;
+      const [removed] = this.savedAlbums.splice(idx, 1);
+      return { saved: false, album: removed };
     }
-    this.savedAlbums.unshift({ ...album, isSaved: true });
-    return true;
+    // Mirror the desktop app: Discover (catalog) albums are filed as their Spotify album.
+    const stored: AlbumSummary =
+      album.provider === 'deezer' || album.provider === 'musicbrainz'
+        ? { ...album, id: `spotify:album:preview-${album.providerId}`, provider: 'spotify', isSaved: true }
+        : { ...album, isSaved: true };
+    if (stored.id !== album.id) this.albumAliases.set(album.id, stored.id);
+    this.savedAlbums.unshift(stored);
+    return { saved: true, album: stored };
+  }
+
+  getSavedAlbumAliasIds(): string[] {
+    const saved = new Set(this.savedAlbums.map((a) => a.id));
+    return [...this.albumAliases].filter(([, target]) => saved.has(target)).map(([source]) => source);
   }
 
   getSavedAlbums(): AlbumSummary[] {
@@ -1765,7 +1786,7 @@ class BrowserPreviewBackend {
       neteaseUser: this.neteaseConnected ? 'SYNAPSE_NCM' : null,
       lastfmConnected: this.lastfmConnected,
       lastfmUser: this.lastfmConnected ? 'synapse_scrobbler' : null,
-      lastfmPendingScrobbles: this.lastfmConnected ? 0 : 3,
+      lastfmPendingScrobbles: this.lastfmPendingScrobbles,
       discordConnected: this.discordConnected,
       smtcActive: false,
       localTrackCount: this.getLocalTracks().length,
@@ -1830,13 +1851,113 @@ class BrowserPreviewBackend {
   }
 
   lastfmDisconnect(): void {
+    this.lastfmCancelConnect();
     this.lastfmConnected = false;
     this.emitProviderStatus();
+    this.emitLastfmAuth();
   }
 
   lastfmFlushScrobbles(): number {
+    const flushed = this.lastfmConnected ? this.lastfmPendingScrobbles : 0;
+    if (this.lastfmConnected) this.lastfmPendingScrobbles = 0;
     this.emitProviderStatus();
-    return 0;
+    return flushed;
+  }
+
+  /** Preview builds pretend Synapse ships a key unless `synapse.preview.lastfmNoBuiltin` is set. */
+  private lastfmBuiltinKey(): boolean {
+    try {
+      return window.localStorage.getItem('synapse.preview.lastfmNoBuiltin') !== '1';
+    } catch {
+      return true;
+    }
+  }
+
+  lastfmConnectStatus(): LastfmConnectStatus {
+    const flow = this.lastfmAuth;
+    const phase =
+      flow && (flow.phase === 'waiting' || flow.phase === 'error')
+        ? flow.phase
+        : this.lastfmConnected
+          ? 'connected'
+          : 'idle';
+    return {
+      phase,
+      authUrl: phase === 'waiting' ? (flow?.authUrl ?? null) : null,
+      username: this.lastfmConnected ? 'synapse_scrobbler' : null,
+      error: phase === 'error' ? (flow?.error ?? null) : null,
+      expiresAtMs: phase === 'waiting' ? (flow?.expiresAtMs ?? null) : null,
+      builtinKeyAvailable: this.lastfmBuiltinKey(),
+      hasOwnKey: Boolean(this.settings.lastfmApiKey && this.settings.lastfmApiSecret),
+    };
+  }
+
+  private emitLastfmAuth(): void {
+    const status = this.lastfmConnectStatus();
+    this.lastfmAuthListeners.forEach((fn) => fn(status));
+  }
+
+  /**
+   * Simulates the one-click flow: "opens" last.fm, then approves after a few seconds.
+   * An own API key of `expired` simulates Last.fm rejecting the token instead.
+   */
+  lastfmConnectBrowser(apiKey?: string | null, apiSecret?: string | null): LastfmConnectStatus {
+    const key = apiKey?.trim() ?? '';
+    const secret = apiSecret?.trim() ?? '';
+    if (Boolean(key) !== Boolean(secret)) {
+      throw new Error('Enter both the Last.fm API key and its shared secret');
+    }
+    if (key) {
+      this.settings.lastfmApiKey = key;
+      this.settings.lastfmApiSecret = secret;
+    } else if (this.lastfmBuiltinKey()) {
+      this.settings.lastfmApiKey = null;
+      this.settings.lastfmApiSecret = null;
+    } else if (!this.settings.lastfmApiKey || !this.settings.lastfmApiSecret) {
+      throw new Error('This build of Synapse has no Last.fm API key. Add your own under "Use your own API key".');
+    }
+    this.persistSettings();
+
+    if (this.lastfmAuthTimer) clearTimeout(this.lastfmAuthTimer);
+    const token = `preview-lfm-${Date.now()}`;
+    this.lastfmAuth = {
+      phase: 'waiting',
+      authUrl: `https://www.last.fm/api/auth/?api_key=preview&token=${token}`,
+      expiresAtMs: Date.now() + 5 * 60 * 1000,
+      builtinKeyAvailable: this.lastfmBuiltinKey(),
+      hasOwnKey: Boolean(key),
+    };
+    const willExpire = this.settings.lastfmApiKey === 'expired';
+    this.emitToast('info', 'Browser preview mode: would open last.fm to approve Synapse.');
+    this.lastfmAuthTimer = setTimeout(() => {
+      this.lastfmAuthTimer = null;
+      if (willExpire) {
+        this.lastfmAuth = { ...this.lastfmAuth!, phase: 'error', error: 'The Last.fm approval link expired. Try connecting again.' };
+      } else {
+        this.lastfmAuth = null;
+        this.lastfmConnected = true;
+        this.emitProviderStatus();
+        this.emitToast('success', 'Last.fm connected as synapse_scrobbler');
+      }
+      this.emitLastfmAuth();
+    }, willExpire ? 2500 : 4000);
+    const status = this.lastfmConnectStatus();
+    this.emitLastfmAuth();
+    return status;
+  }
+
+  lastfmCancelConnect(): LastfmConnectStatus {
+    if (this.lastfmAuthTimer) clearTimeout(this.lastfmAuthTimer);
+    this.lastfmAuthTimer = null;
+    this.lastfmAuth = null;
+    const status = this.lastfmConnectStatus();
+    this.emitLastfmAuth();
+    return status;
+  }
+
+  onLastfmAuth(fn: Listener<LastfmConnectStatus>): () => void {
+    this.lastfmAuthListeners.add(fn);
+    return () => this.lastfmAuthListeners.delete(fn);
   }
 
   discordSetEnabled(enabled: boolean): boolean {
@@ -2169,9 +2290,16 @@ export const bridge = {
     return getPreview().revealInExplorer(path);
   },
 
-  async toggleSaveAlbum(album: AlbumSummary): Promise<boolean> {
-    if (isTauriRuntime()) return invoke<boolean>('toggle_save_album', { album });
+  /** Saves or removes an album. Discover albums are saved as their Spotify album when matched. */
+  async toggleSaveAlbum(album: AlbumSummary): Promise<SaveAlbumOutcome> {
+    if (isTauriRuntime()) return invoke<SaveAlbumOutcome>('toggle_save_album', { album });
     return getPreview().toggleSaveAlbum(album);
+  },
+
+  /** Discover album ids whose Spotify counterpart is saved (so their cards read as saved). */
+  async getSavedAlbumAliasIds(): Promise<string[]> {
+    if (isTauriRuntime()) return invoke<string[]>('get_saved_album_alias_ids');
+    return getPreview().getSavedAlbumAliasIds();
   },
 
   async getSavedAlbums(): Promise<AlbumSummary[]> {
@@ -2329,6 +2457,34 @@ export const bridge = {
   async lastfmCompleteAuth(token: string): Promise<string> {
     if (isTauriRuntime()) return invoke<string>('lastfm_complete_auth', { token });
     return getPreview().lastfmCompleteAuth(token);
+  },
+
+  /** One-click connect: opens last.fm in the browser and waits for approval in the background. */
+  async lastfmConnectBrowser(apiKey?: string | null, apiSecret?: string | null): Promise<LastfmConnectStatus> {
+    if (isTauriRuntime()) {
+      return invoke<LastfmConnectStatus>('lastfm_connect_browser', {
+        apiKey: apiKey ?? null,
+        apiSecret: apiSecret ?? null,
+      });
+    }
+    return getPreview().lastfmConnectBrowser(apiKey, apiSecret);
+  },
+
+  async lastfmCancelConnect(): Promise<LastfmConnectStatus> {
+    if (isTauriRuntime()) return invoke<LastfmConnectStatus>('lastfm_cancel_connect');
+    return getPreview().lastfmCancelConnect();
+  },
+
+  async lastfmConnectStatus(): Promise<LastfmConnectStatus> {
+    if (isTauriRuntime()) return invoke<LastfmConnectStatus>('lastfm_connect_status');
+    return getPreview().lastfmConnectStatus();
+  },
+
+  async onLastfmAuth(handler: (status: LastfmConnectStatus) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<LastfmConnectStatus>('synapse://lastfm-auth', (ev) => handler(ev.payload));
+    }
+    return getPreview().onLastfmAuth(handler);
   },
 
   async lastfmDisconnect(): Promise<void> {

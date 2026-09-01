@@ -36,7 +36,7 @@ const SOURCE_FILTERS: Array<{ id: ProviderFilter; label: string }> = [
   { id: 'local', label: 'Local' },
   { id: 'spotify', label: 'Spotify' },
   { id: 'netease', label: 'NetEase' },
-  { id: 'deezer', label: 'Deezer' },
+  { id: 'deezer', label: 'Catalog' },
 ];
 
 const QUICK_CHIPS = [

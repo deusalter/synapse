@@ -217,6 +217,12 @@ export interface ThemePaletteOverride {
   seeds: PaletteSeeds;
 }
 
+/** Per-theme font choice; ids refer to FONT_CATALOG entries. */
+export interface ThemeFontOverride {
+  display?: string;
+  body?: string;
+}
+
 export interface AppSettings {
   theme: ThemeId;
   sensoryLevel: SensoryLevel;
@@ -242,6 +248,8 @@ export interface AppSettings {
   albumBackdrop?: AlbumBackdropMode;
   albumBackdropIntensity?: number;
   customPalettes?: Partial<Record<ThemeId, ThemePaletteOverride>>;
+  /** Per-theme typography: font ids from the font catalog (missing = theme default). */
+  customFonts?: Partial<Record<ThemeId, ThemeFontOverride>>;
 }
 
 export interface HistoryEntry {
@@ -287,6 +295,23 @@ export interface LastfmAuthInit {
   authUrl: string;
 }
 
+export type LastfmConnectPhase = 'idle' | 'waiting' | 'connected' | 'error';
+
+/** One-click Last.fm browser connect flow (event `synapse://lastfm-auth`). */
+export interface LastfmConnectStatus {
+  phase: LastfmConnectPhase;
+  /** Approval page on last.fm while waiting. */
+  authUrl?: string | null;
+  username?: string | null;
+  error?: string | null;
+  /** Unix ms when the app stops waiting for approval. */
+  expiresAtMs?: number | null;
+  /** Synapse ships its own Last.fm API key. */
+  builtinKeyAvailable: boolean;
+  /** The user saved their own API key + secret (they override the built-in one). */
+  hasOwnKey: boolean;
+}
+
 export interface SpotifySyncReport {
   albumsSynced: number;
   tracksSynced: number;
@@ -301,3 +326,9 @@ export type NavRoute =
   | { view: 'library'; tab?: 'albums' | 'tracks' | 'playlists' | 'local' | 'history' }
   | { view: 'playlist'; playlistId: string; name?: string }
   | { view: 'settings' };
+
+/** Result of saving/removing an album; `album` is the record actually stored or removed. */
+export interface SaveAlbumOutcome {
+  saved: boolean;
+  album: AlbumSummary;
+}

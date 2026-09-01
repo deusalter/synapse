@@ -4,9 +4,9 @@ use crate::integrations::smtc::SmtcCommand;
 use crate::integrations::IntegrationsHub;
 use crate::models::{
     AlbumDetail, AlbumSummary, AppSettings, ArtistDetail, AudioCaptureMode, DetectedMusicFolder,
-    DiscoverPayload, HistoryEntry, LastfmAuthInit, LocalImportReport, LyricsDocument,
-    NeteaseQrInit, NeteaseQrPoll, PlaybackSnapshot, Playlist, ProviderKind, ProviderStatus,
-    RepeatMode, ScanReport, SearchResults, SpotifySyncReport, Track,
+    DiscoverPayload, HistoryEntry, LastfmAuthInit, LastfmConnectStatus, LocalImportReport,
+    LyricsDocument, NeteaseQrInit, NeteaseQrPoll, PlaybackSnapshot, Playlist, ProviderKind,
+    ProviderStatus, RepeatMode, ScanReport, SearchResults, SpotifySyncReport, Track,
 };
 use crate::providers::spotify::KV_SPOTIFY_LAST_SYNC_KEY;
 use crate::providers::{local, ProviderHub};
@@ -289,6 +289,10 @@ impl AppState {
         let st = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             let res = st.providers.spotify.sync_library(&st.db).await;
+            let converted = convert_saved_catalog_albums(&st).await;
+            if converted > 0 {
+                info!("Re-filed {converted} saved Discover album(s) as Spotify albums");
+            }
             st.spotify_sync_in_flight.store(false, Ordering::Release);
             match res {
                 Ok(report) => {
@@ -1954,12 +1958,154 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAlbumOutcome {
+    pub saved: bool,
+    /// The album record that was saved or removed. For Discover (catalog) albums this is
+    /// the matched Spotify album when Spotify is connected.
+    pub album: AlbumSummary,
+}
+
 #[tauri::command]
-pub fn toggle_save_album(
+pub async fn toggle_save_album(
     state: State<'_, Arc<AppState>>,
     album: AlbumSummary,
-) -> Result<bool, String> {
-    state.db.toggle_save_album(&album)
+) -> Result<SaveAlbumOutcome, String> {
+    let db = &state.db;
+
+    // Unsave: the card may be a catalog album that was saved as its Spotify match.
+    if let Some(target_id) = db.album_aliases().get(&album.id).cloned() {
+        if db.is_album_saved(&target_id) {
+            let removed = db
+                .get_saved_albums()
+                .into_iter()
+                .find(|a| a.id == target_id)
+                .unwrap_or_else(|| AlbumSummary { id: target_id.clone(), ..album.clone() });
+            db.toggle_save_album(&removed)?;
+            return Ok(SaveAlbumOutcome { saved: false, album: removed });
+        }
+    }
+    if db.is_album_saved(&album.id) {
+        let saved = db.toggle_save_album(&album)?;
+        return Ok(SaveAlbumOutcome { saved, album });
+    }
+
+    // Save: catalog albums become their Spotify album whenever there's a match.
+    if is_catalog_provider(&album.provider) {
+        if let Some(mut sp_album) = match_spotify_album(&state, &album).await {
+            db.save_album_if_absent(&sp_album)?;
+            db.set_album_alias(&album.id, &sp_album.id)?;
+            sp_album.is_saved = true;
+            return Ok(SaveAlbumOutcome { saved: true, album: sp_album });
+        }
+    }
+    let saved = db.toggle_save_album(&album)?;
+    Ok(SaveAlbumOutcome { saved, album })
+}
+
+#[tauri::command]
+pub fn get_saved_album_alias_ids(state: State<'_, Arc<AppState>>) -> Vec<String> {
+    state.db.saved_alias_ids()
+}
+
+fn is_catalog_provider(provider: &ProviderKind) -> bool {
+    matches!(provider, ProviderKind::Deezer | ProviderKind::Musicbrainz)
+}
+
+fn album_match_key(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let mut out = String::with_capacity(lower.len());
+    let mut depth = 0usize;
+    for ch in lower.chars() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && (ch.is_alphanumeric() || ch.is_whitespace()) => out.push(ch),
+            _ => {}
+        }
+    }
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined
+        .trim_end_matches(" deluxe edition")
+        .trim_end_matches(" deluxe")
+        .trim_end_matches(" remastered")
+        .trim_end_matches(" ep")
+        .trim()
+        .to_string()
+}
+
+/// Finds the Spotify album for a catalog album by searching Spotify for "artist title".
+pub(crate) async fn match_spotify_album(state: &AppState, album: &AlbumSummary) -> Option<AlbumSummary> {
+    if !state.providers.spotify.is_connected_fast() {
+        return None;
+    }
+    let query = format!("{} {}", album.artist_name, album.title);
+    let results = match state.providers.spotify.pathfinder_search(&query, 12).await {
+        Ok(r) => r,
+        Err(e) => {
+            warn!("Spotify album match search failed: {e}");
+            return None;
+        }
+    };
+    pick_spotify_album(&results.albums, album)
+}
+
+pub(crate) fn pick_spotify_album(candidates: &[AlbumSummary], album: &AlbumSummary) -> Option<AlbumSummary> {
+    let want_title = album_match_key(&album.title);
+    let want_raw = album.title.trim().to_lowercase();
+    let want_artist = album_match_key(&album.artist_name);
+    if want_title.is_empty() {
+        return None;
+    }
+    let mut best: Option<(i32, &AlbumSummary)> = None;
+    for cand in candidates.iter().filter(|c| c.provider == ProviderKind::Spotify) {
+        let cand_title = album_match_key(&cand.title);
+        let cand_artist = album_match_key(&cand.artist_name);
+        let artist_ok = !want_artist.is_empty()
+            && (cand_artist == want_artist
+                || cand_artist.contains(&want_artist)
+                || want_artist.contains(&cand_artist));
+        if !artist_ok || cand_title != want_title {
+            continue;
+        }
+        let mut score = 100;
+        if cand.title.trim().to_lowercase() == want_raw {
+            score += 20; // same edition wording
+        }
+        if let (Some(a), Some(b)) = (album.track_count, cand.track_count) {
+            score -= (a as i32 - b as i32).abs().min(20) * 2;
+        }
+        if let (Some(a), Some(b)) = (album.release_year, cand.release_year) {
+            score -= (a - b).abs().min(10);
+        }
+        if best.map(|(s, _)| score > s).unwrap_or(true) {
+            best = Some((score, cand));
+        }
+    }
+    best.map(|(_, c)| c.clone())
+}
+
+/// Re-files catalog albums that were saved before Spotify was connected as their Spotify albums.
+pub(crate) async fn convert_saved_catalog_albums(state: &AppState) -> usize {
+    let catalog: Vec<AlbumSummary> = state
+        .db
+        .get_saved_albums()
+        .into_iter()
+        .filter(|a| is_catalog_provider(&a.provider))
+        .collect();
+    let mut converted = 0;
+    for album in catalog {
+        if let Some(sp) = match_spotify_album(state, &album).await {
+            if state.db.save_album_if_absent(&sp).is_ok() && state.db.set_album_alias(&album.id, &sp.id).is_ok() {
+                if state.db.is_album_saved(&album.id) {
+                    let _ = state.db.toggle_save_album(&album);
+                }
+                converted += 1;
+            }
+        }
+    }
+    converted
 }
 
 #[tauri::command]
@@ -2329,6 +2475,103 @@ pub async fn lastfm_complete_auth(
     Ok(user)
 }
 
+fn emit_lastfm_auth(app: &AppHandle, status: &LastfmConnectStatus) {
+    let _ = app.emit("synapse://lastfm-auth", status);
+}
+
+/// One-click Last.fm connect: gets a token, opens the approval page in the default browser,
+/// then polls `auth.getSession` in the background until approved, expired, failed, cancelled
+/// or timed out. Progress is emitted on `synapse://lastfm-auth`. Explicit `api_key`/`api_secret`
+/// (the user's own Last.fm API account) override Synapse's built-in key.
+#[tauri::command]
+pub async fn lastfm_connect_browser(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    api_key: Option<String>,
+    api_secret: Option<String>,
+) -> Result<LastfmConnectStatus, String> {
+    use crate::integrations::lastfm::{SessionPoll, AUTH_POLL_INTERVAL, AUTH_POLL_TIMEOUT};
+    use tauri_plugin_opener::OpenerExt;
+
+    let lastfm = Arc::clone(&state.integrations.lastfm);
+    let (key, secret, own_key) = lastfm.resolve_connect_credentials(api_key, api_secret)?;
+
+    let pending = match lastfm.begin_browser_auth(key, secret, own_key).await {
+        Ok(p) => p,
+        Err(e) => {
+            emit_lastfm_auth(&app, &lastfm.connect_status());
+            return Err(e);
+        }
+    };
+
+    if let Err(e) = app.opener().open_url(pending.auth_url.as_str(), None::<&str>) {
+        // The UI still offers "Open again", so keep waiting.
+        warn!("Could not open the Last.fm approval page: {}", e);
+    }
+
+    let status = lastfm.connect_status();
+    emit_lastfm_auth(&app, &status);
+
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let deadline = Instant::now() + AUTH_POLL_TIMEOUT;
+        loop {
+            tokio::time::sleep(AUTH_POLL_INTERVAL).await;
+            if !lastfm.is_auth_current(pending.generation) {
+                return; // cancelled or superseded by a newer attempt
+            }
+            match lastfm.poll_browser_auth(&pending).await {
+                SessionPoll::Authorized(user) => {
+                    emit_lastfm_auth(&app, &lastfm.connect_status());
+                    st.emit_provider_status().await;
+                    st.emit_toast("success", &format!("Last.fm connected as {}", user));
+                    // Send anything queued while disconnected.
+                    let _ = lastfm.flush_scrobbles().await;
+                    st.emit_provider_status().await;
+                    return;
+                }
+                SessionPoll::Pending => {
+                    if Instant::now() >= deadline {
+                        lastfm.fail_browser_auth(
+                            pending.generation,
+                            "Timed out waiting for approval on last.fm.".to_string(),
+                        );
+                        emit_lastfm_auth(&app, &lastfm.connect_status());
+                        return;
+                    }
+                }
+                SessionPoll::Failed(msg) => {
+                    if lastfm.is_auth_current(pending.generation) {
+                        lastfm.fail_browser_auth(pending.generation, msg);
+                        emit_lastfm_auth(&app, &lastfm.connect_status());
+                    }
+                    return;
+                }
+            }
+        }
+    });
+
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn lastfm_cancel_connect(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<LastfmConnectStatus, String> {
+    state.integrations.lastfm.cancel_browser_auth();
+    let status = state.integrations.lastfm.connect_status();
+    emit_lastfm_auth(&app, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn lastfm_connect_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<LastfmConnectStatus, String> {
+    Ok(state.integrations.lastfm.connect_status())
+}
+
 #[tauri::command]
 pub async fn lastfm_disconnect(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.integrations.lastfm.disconnect();
@@ -2354,4 +2597,38 @@ pub async fn discord_set_enabled(
     let _ = state.db.save_settings(&settings);
     state.emit_provider_status().await;
     Ok(enabled)
+}
+
+#[cfg(test)]
+mod album_match_tests {
+    use super::*;
+
+    fn album(provider: &str, id: &str, title: &str, artist: &str, tracks: u32) -> AlbumSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "provider": provider, "providerId": id, "title": title,
+            "artistName": artist, "releaseType": "album", "trackCount": tracks
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn picks_same_album_on_spotify_and_prefers_matching_edition() {
+        let dz = album("deezer", "dz:1", "Modal Soul", "Nujabes", 14);
+        let cands = vec![
+            album("spotify", "sp:a", "Modal Soul (Deluxe)", "Nujabes", 20),
+            album("spotify", "sp:b", "Modal Soul", "Nujabes", 14),
+            album("spotify", "sp:c", "Metaphorical Music", "Nujabes", 15),
+        ];
+        assert_eq!(pick_spotify_album(&cands, &dz).map(|a| a.id), Some("sp:b".to_string()));
+    }
+
+    #[test]
+    fn rejects_other_artists_and_titles() {
+        let dz = album("deezer", "dz:1", "Modal Soul", "Nujabes", 14);
+        let cands = vec![
+            album("spotify", "sp:x", "Modal Soul", "Someone Else", 14),
+            album("spotify", "sp:y", "Modal Soul Classics", "Nujabes", 14),
+        ];
+        assert!(pick_spotify_album(&cands, &dz).is_none());
+    }
 }

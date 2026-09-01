@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 
+const KV_ALBUM_ALIASES: &str = "album_aliases_v1";
+
 pub struct Database {
     conn: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -577,7 +579,42 @@ impl Database {
     }
 
     /// Loads all saved album IDs in a single query to avoid N+1 lock/query loops during catalog hydration.
+    /// Catalog (Discover) album id -> the Spotify album id it was saved as.
+    pub fn album_aliases(&self) -> std::collections::HashMap<String, String> {
+        self.get_kv(KV_ALBUM_ALIASES)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_album_alias(&self, source_id: &str, target_id: &str) -> Result<(), String> {
+        let mut map = self.album_aliases();
+        map.insert(source_id.to_string(), target_id.to_string());
+        let raw = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+        self.set_kv(KV_ALBUM_ALIASES, &raw)
+    }
+
+    /// Catalog album ids whose Spotify counterpart is currently saved.
+    pub fn saved_alias_ids(&self) -> Vec<String> {
+        let saved = self.saved_album_id_set_raw();
+        self.album_aliases()
+            .into_iter()
+            .filter(|(_, target)| saved.contains(target))
+            .map(|(source, _)| source)
+            .collect()
+    }
+
+    /// Saved ids plus catalog ids that were saved as their Spotify counterpart.
     pub fn saved_album_id_set(&self) -> HashSet<String> {
+        let mut set = self.saved_album_id_set_raw();
+        for (source, target) in self.album_aliases() {
+            if set.contains(&target) {
+                set.insert(source);
+            }
+        }
+        set
+    }
+
+    fn saved_album_id_set_raw(&self) -> HashSet<String> {
         let conn = match self.conn.lock() {
             Ok(c) => c,
             Err(_) => return HashSet::new(),

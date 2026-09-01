@@ -2407,6 +2407,17 @@ export const bridge = {
     return getPreview().toggleSaveAlbum(album);
   },
 
+  /** Whether finished Spotify plays are reported to the account's listening history. */
+  async getSpotifyReportPlays(): Promise<boolean> {
+    if (isTauriRuntime()) return invoke<boolean>('get_spotify_report_plays');
+    return localStorage.getItem('synapse_preview_report_plays') !== '0';
+  },
+
+  async setSpotifyReportPlays(enabled: boolean): Promise<void> {
+    if (isTauriRuntime()) return invoke<void>('set_spotify_report_plays', { enabled });
+    localStorage.setItem('synapse_preview_report_plays', enabled ? '1' : '0');
+  },
+
   /** Discover album ids whose Spotify counterpart is saved (so their cards read as saved). */
   async getSavedAlbumAliasIds(): Promise<string[]> {
     if (isTauriRuntime()) return invoke<string[]>('get_saved_album_alias_ids');

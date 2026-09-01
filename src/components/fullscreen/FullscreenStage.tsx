@@ -776,6 +776,19 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
   const isCompactOrPortrait = viewportSize.w < 1040 || viewportSize.h > viewportSize.w;
+  // Hidden-HUD spread: song identity and lyrics read as one centered two-column group that
+  // scales with the screen, instead of a small block pinned to the edge and lyrics floating mid-screen.
+  const sideSpread = useMemo(() => {
+    const { w, h } = viewportSize;
+    const identityW = Math.round(Math.max(200, Math.min(w * 0.17, h * 0.38, 420)));
+    const gap = Math.round(Math.max(48, Math.min(w * 0.05, 128)));
+    const lyricsVisualW = Math.min(720, w * 0.38);
+    const inset = Math.round(Math.max(40, (w - (identityW + gap + lyricsVisualW)) / 2));
+    // No-lyrics corner plate: the art owns the canvas, the plate just scales with it.
+    const cornerInset = Math.round(Math.max(32, Math.min(w * 0.035, 88)));
+    const cornerCover = Math.round(Math.max(120, Math.min(w * 0.095, h * 0.2, 240)));
+    return { inset, identityW, lyricsLeft: inset + identityW + gap, cornerInset, cornerCover };
+  }, [viewportSize]);
 
   // Where the lyrics actually sit drives both the DOM veil and the shader's focal safe-zone,
   // so neither paints a dark band over art that has no lyrics on it.
@@ -790,11 +803,13 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     const engine = engineRef.current;
     if (!engine) return;
     if (isLyricsMode && lyricsVeilLayout === 'side') {
+      // A gentle nudge only: the DOM veil keeps lyrics legible, and a hard shader rail split the
+      // screen into a bright left half and a muddy right half.
       engine.setSafeZone({
-        focalOffsetX: -0.22,
+        focalOffsetX: -0.08,
         focalOffsetY: 0.0,
-        railWidth: 0.6,
-        veilStrength: 0.6,
+        railWidth: 0.0,
+        veilStrength: 0.0,
       });
     } else {
       engine.setSafeZone({
@@ -885,7 +900,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       return {
         position: 'absolute',
         top: layoutHud ? topBarHeight : 0,
-        left: 'clamp(400px, 34vw, 464px)',
+        // The lyric list has 40px of left padding in the non-centered layout.
+        left: layoutHud ? 'clamp(400px, 34vw, 464px)' : sideSpread.lyricsLeft - 40,
         right: rightPad,
         bottom: 0,
         zIndex: 210,
@@ -1256,7 +1272,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             showRomanization={showRomanization}
             onSeek={handleLyricSeek}
             paddingBottom={isCompactOrPortrait ? 24 : isSideDeckWorld ? 64 : 32}
-            centered={isCompactOrPortrait || !isSideDeckWorld}
+            centered={isCompactOrPortrait || (!isSideDeckWorld && lyricsLayoutHud)}
             fontOverride={resolvedLyricsFont}
           />
           </div>
@@ -1276,6 +1292,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           hasLyrics={showLyricsStage}
           compact={isCompactOrPortrait}
           reduceMotion={reduceMotion}
+          spread={sideSpread}
         />
         </div>
       )}
@@ -5052,6 +5069,7 @@ interface MonetIdentityOverlayProps {
   hasLyrics: boolean;
   compact: boolean;
   reduceMotion: boolean;
+  spread: { inset: number; identityW: number; cornerInset: number; cornerCover: number };
 }
 
 const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
@@ -5061,6 +5079,7 @@ const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
   hasLyrics,
   compact,
   reduceMotion,
+  spread,
 }) => {
   const albumMeta = [
     currentTrack.albumTitle || null,
@@ -5188,20 +5207,20 @@ const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
   }
 
   if (hasLyrics) {
-    // Monet Poster Left Column strictly bounded inside the left margin (never overlaps right-hand lyrics rail!)
+    // Left column of the hidden-HUD spread: cover + title stack, sized with the screen and
+    // vertically centred beside the lyrics (see sideSpread in FullscreenStage).
+    const size = spread.identityW;
     return (
       <div
         aria-label="Now Playing"
         style={{
           position: 'absolute',
-          left: 36,
+          left: spread.inset,
           top: '50%',
           transform: 'translateY(-50%)',
-          width: 'min(332px, calc(34vw - 60px))',
-          maxWidth: 332,
+          width: size,
           zIndex: 215,
           pointerEvents: 'none',
-          overflow: 'hidden',
         }}
       >
         <div
@@ -5210,26 +5229,159 @@ const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
           style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: 14,
+            gap: Math.round(size * 0.085),
             animation: settleAnimation,
           }}
         >
-        {/* Framed Album Cover with subtle bottom progress hairline */}
+          <div
+            style={{
+              position: 'relative',
+              width: size,
+              height: size,
+              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.5), 0 4px 14px rgba(0, 0, 0, 0.35)',
+              background: '#0D0C16',
+              borderRadius: 3,
+              overflow: 'hidden',
+            }}
+          >
+            <ArtworkPlate
+              url={currentTrack.artworkUrl}
+              alt={currentTrack.albumTitle || currentTrack.title}
+              size={size}
+              mode={artworkMode}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 3,
+                background: 'rgba(255, 255, 255, 0.14)',
+              }}
+            >
+              <div
+                style={{
+                  width: `${progressPct}%`,
+                  height: '100%',
+                  background: 'var(--accent-primary, #FF4D2A)',
+                }}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: Math.round(size * 0.02) }}>
+            <h1
+              style={{
+                fontFamily: 'var(--font-display)',
+                fontSize: Math.round(Math.min(44, Math.max(24, size * 0.1))),
+                fontWeight: 800,
+                lineHeight: 1.08,
+                letterSpacing: '-0.02em',
+                color: '#FAF6EE',
+                textShadow: '0 2px 18px rgba(0, 0, 0, 0.55)',
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+                paddingBlock: '0.08em',
+                marginBlock: '-0.08em',
+              }}
+            >
+              {currentTrack.title}
+            </h1>
+            <div
+              style={{
+                fontFamily: 'var(--font-editorial)',
+                fontStyle: 'italic',
+                fontSize: Math.round(Math.min(28, Math.max(17, size * 0.064))),
+                lineHeight: 1.2,
+                color: 'rgba(248, 239, 224, 0.9)',
+                textShadow: '0 2px 14px rgba(0, 0, 0, 0.55)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {currentTrack.artistName}
+            </div>
+            {albumMeta && (
+              <div
+                className="font-mono"
+                style={{
+                  fontSize: Math.round(Math.min(13, Math.max(10, size * 0.03))),
+                  letterSpacing: '0.12em',
+                  textTransform: 'uppercase',
+                  color: 'rgba(246, 241, 228, 0.74)',
+                  textShadow: '0 2px 10px rgba(0, 0, 0, 0.6)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  marginTop: Math.round(size * 0.02),
+                }}
+              >
+                {albumMeta}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Instrumental / no-lyrics: a corner plate that scales with the screen and leaves the
+  // canvas to the shader. A soft shadow pool keeps it legible over bright art.
+  const cover = spread.cornerCover;
+  return (
+    <div
+      aria-label="Now Playing"
+      style={{
+        position: 'absolute',
+        left: spread.cornerInset,
+        bottom: spread.cornerInset,
+        maxWidth: `min(${cover * 4.2}px, calc(100vw - ${spread.cornerInset * 2}px))`,
+        zIndex: 215,
+        pointerEvents: 'none',
+      }}
+    >
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          left: -spread.cornerInset * 2,
+          bottom: -spread.cornerInset * 2,
+          width: `calc(100% + ${spread.cornerInset * 5}px)`,
+          height: `calc(100% + ${spread.cornerInset * 4}px)`,
+          background: 'radial-gradient(ellipse at 18% 82%, rgba(6, 5, 12, 0.5) 0%, rgba(6, 5, 12, 0.22) 45%, transparent 72%)',
+          zIndex: -1,
+        }}
+      />
+      <div
+        key={currentTrack.id}
+        className="synapse-monet-plate"
+        style={{
+          display: 'flex',
+          alignItems: 'flex-end',
+          gap: Math.round(cover * 0.16),
+          animation: settleAnimation,
+        }}
+      >
         <div
           style={{
             position: 'relative',
-            width: 176,
-            height: 176,
-            border: '1px solid rgba(246, 241, 228, 0.30)',
-            boxShadow: '0 16px 42px rgba(0, 0, 0, 0.65), 3px 3px 0 rgba(0, 0, 0, 0.72)',
+            width: cover,
+            height: cover,
+            flexShrink: 0,
+            boxShadow: '0 20px 50px rgba(0, 0, 0, 0.5), 0 4px 12px rgba(0, 0, 0, 0.35)',
             background: '#0D0C16',
+            borderRadius: 3,
             overflow: 'hidden',
           }}
         >
           <ArtworkPlate
             url={currentTrack.artworkUrl}
             alt={currentTrack.albumTitle || currentTrack.title}
-            size={176}
+            size={cover}
             mode={artworkMode}
           />
           <div
@@ -5238,30 +5390,56 @@ const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
               left: 0,
               right: 0,
               bottom: 0,
-              height: 2,
-              background: 'rgba(255, 255, 255, 0.16)',
+              height: 3,
+              background: 'rgba(255, 255, 255, 0.14)',
             }}
           >
             <div
               style={{
                 width: `${progressPct}%`,
                 height: '100%',
-                background: '#FF4D2A',
+                background: 'var(--accent-primary, #FF4D2A)',
               }}
             />
           </div>
         </div>
 
-        {/* Folia Monet Editorial Typography Stack: Italic Artist -> Vertical Hairline -> Bold Title -> Uppercase Album */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: Math.round(cover * 0.03),
+            minWidth: 0,
+            paddingBottom: 2,
+          }}
+        >
+          <h1
+            style={{
+              fontFamily: 'var(--font-display)',
+              fontSize: Math.round(Math.min(52, Math.max(26, cover * 0.2))),
+              fontWeight: 800,
+              lineHeight: 1.06,
+              letterSpacing: '-0.02em',
+              color: '#FAF6EE',
+              textShadow: '0 2px 18px rgba(0, 0, 0, 0.55)',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+              paddingBlock: '0.08em',
+              marginBlock: '-0.08em',
+            }}
+          >
+            {currentTrack.title}
+          </h1>
           <div
             style={{
               fontFamily: 'var(--font-editorial)',
               fontStyle: 'italic',
-              fontSize: 'clamp(19px, 1.8vw, 25px)',
-              lineHeight: 1.15,
-              color: '#F8EFE0',
-              textShadow: '0 2px 14px rgba(0, 0, 0, 0.92)',
+              fontSize: Math.round(Math.min(28, Math.max(17, cover * 0.12))),
+              lineHeight: 1.2,
+              color: 'rgba(248, 239, 224, 0.9)',
+              textShadow: '0 2px 14px rgba(0, 0, 0, 0.55)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -5269,176 +5447,25 @@ const MonetIdentityOverlay: React.FC<MonetIdentityOverlayProps> = ({
           >
             {currentTrack.artistName}
           </div>
-
-          <div
-            aria-hidden="true"
-            style={{
-              width: 1,
-              height: 36,
-              background:
-                'linear-gradient(180deg, rgba(255, 163, 42, 0.85) 0%, rgba(255, 163, 42, 0.0) 100%)',
-            }}
-          />
-
-          <h1
-            style={{
-              fontFamily: 'var(--font-display)',
-              fontSize: 'clamp(24px, 2.6vw, 38px)',
-              fontWeight: 800,
-              lineHeight: 1.06,
-              letterSpacing: '-0.02em',
-              color: '#FAF6EE',
-              filter: 'drop-shadow(0 6px 18px rgba(0, 0, 0, 0.92))',
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-              paddingBlock: '0.12em',
-              marginBlock: '-0.12em',
-            }}
-          >
-            {currentTrack.title}
-          </h1>
-
           {albumMeta && (
             <div
               className="font-mono"
               style={{
-                fontSize: 11,
-                letterSpacing: '0.1em',
+                fontSize: Math.round(Math.min(13, Math.max(10, cover * 0.055))),
+                letterSpacing: '0.12em',
                 textTransform: 'uppercase',
-                color: 'rgba(246, 241, 228, 0.72)',
-                textShadow: '0 2px 10px rgba(0, 0, 0, 0.94)',
+                color: 'rgba(246, 241, 228, 0.74)',
+                textShadow: '0 2px 10px rgba(0, 0, 0, 0.6)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                marginTop: 2,
+                marginTop: Math.round(cover * 0.03),
               }}
             >
               {albumMeta}
             </div>
           )}
         </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Instrumental / No-Lyrics Monet Poster Corner (leaves 85%+ of canvas open for the live shader)
-  return (
-    <div
-      aria-label="Now Playing"
-      style={{
-        position: 'absolute',
-        left: 44,
-        bottom: 42,
-        maxWidth: 'min(560px, calc(100vw - 88px))',
-        zIndex: 215,
-        pointerEvents: 'none',
-      }}
-    >
-      <div
-        key={currentTrack.id}
-        className="synapse-monet-plate"
-        style={{
-          display: 'flex',
-          alignItems: 'flex-end',
-          gap: 20,
-          animation: settleAnimation,
-        }}
-      >
-      <div
-        style={{
-          position: 'relative',
-          width: 132,
-          height: 132,
-          flexShrink: 0,
-          border: '1px solid rgba(246, 241, 228, 0.30)',
-          boxShadow: '0 16px 42px rgba(0, 0, 0, 0.65), 3px 3px 0 rgba(0, 0, 0, 0.72)',
-          background: '#0D0C16',
-          overflow: 'hidden',
-        }}
-      >
-        <ArtworkPlate
-          url={currentTrack.artworkUrl}
-          alt={currentTrack.albumTitle || currentTrack.title}
-          size={132}
-          mode={artworkMode}
-        />
-        <div
-          style={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: 2,
-            background: 'rgba(255, 255, 255, 0.16)',
-          }}
-        >
-          <div style={{ width: `${progressPct}%`, height: '100%', background: '#FF4D2A' }} />
-        </div>
-      </div>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
-        <div
-          style={{
-            fontFamily: 'var(--font-editorial)',
-            fontStyle: 'italic',
-            fontSize: 21,
-            lineHeight: 1.12,
-            color: '#F8EFE0',
-            textShadow: '0 2px 14px rgba(0, 0, 0, 0.92)',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {currentTrack.artistName}
-        </div>
-        <div
-          aria-hidden="true"
-          style={{
-            width: 1,
-            height: 26,
-            background:
-              'linear-gradient(180deg, rgba(255, 163, 42, 0.85) 0%, rgba(255, 163, 42, 0.0) 100%)',
-          }}
-        />
-        <h1
-          style={{
-            fontFamily: 'var(--font-display)',
-            fontSize: 'clamp(24px, 2.5vw, 36px)',
-            fontWeight: 800,
-            lineHeight: 1.06,
-            letterSpacing: '-0.02em',
-            color: '#FAF6EE',
-            filter: 'drop-shadow(0 6px 18px rgba(0, 0, 0, 0.92))',
-            display: '-webkit-box',
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: 'vertical',
-            overflow: 'hidden',
-          }}
-        >
-          {currentTrack.title}
-        </h1>
-        {albumMeta && (
-          <div
-            className="font-mono"
-            style={{
-              fontSize: 11,
-              letterSpacing: '0.1em',
-              textTransform: 'uppercase',
-              color: 'rgba(246, 241, 228, 0.72)',
-              textShadow: '0 2px 10px rgba(0, 0, 0, 0.94)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {albumMeta}
-          </div>
-        )}
-      </div>
       </div>
     </div>
   );

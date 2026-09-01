@@ -2,6 +2,7 @@ pub mod discovery;
 pub mod local;
 pub mod netease;
 pub mod spotify;
+pub mod spotify_report;
 
 use crate::db::Database;
 use crate::models::{AlbumDetail, ArtistDetail, DiscoverPayload, SearchResults};

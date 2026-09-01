@@ -484,6 +484,8 @@ pub fn run() {
             commands::reveal_in_explorer,
             commands::toggle_save_album,
             commands::get_saved_album_alias_ids,
+            commands::get_spotify_report_plays,
+            commands::set_spotify_report_plays,
             commands::translate_lyrics,
             commands::get_saved_albums,
             commands::toggle_favorite_track,

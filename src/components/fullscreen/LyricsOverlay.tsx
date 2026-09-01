@@ -330,8 +330,9 @@ export function getLyricsVeilBackground(theme: ThemeId, layout: LyricsVeilLayout
   const c = (k: number) => `rgba(${rgb}, ${(alpha * k).toFixed(3)})`;
   switch (layout) {
     case 'side':
-      // Lyrics column on the right: clear over the art/identity, easing in across a wide band
-      return `linear-gradient(90deg, ${c(0)} 0%, ${c(0)} 20%, ${c(0.28)} 32%, ${c(0.62)} 46%, ${c(0.85)} 64%, ${c(0.92)} 100%)`;
+      // Identity + lyrics sit as one centred group: pool the veil behind the group instead of
+      // splitting the screen into a bright half and a dark half.
+      return `radial-gradient(ellipse 78% 82% at 50% 50%, ${c(1)} 0%, ${c(0.86)} 48%, ${c(0.5)} 82%, ${c(0.3)} 100%)`;
     case 'stacked':
       // Narrow / vertical windows: identity banner on top, lyrics below
       return `linear-gradient(180deg, ${c(0.15)} 0%, ${c(0.55)} 18%, ${c(0.85)} 38%, ${c(0.9)} 72%, ${c(0.7)} 100%)`;

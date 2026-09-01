@@ -27,6 +27,8 @@ const KV_WEB_API_TOKEN_KEY: &str = "spotify_web_api_token";
 pub const KV_SPOTIFY_LAST_SYNC_KEY: &str = "spotify_last_sync_ts";
 
 #[cfg(feature = "spotify-native")]
+pub use crate::providers::spotify_report::PlayReport;
+
 /// Result of [`SpotifyManager::ensure_session`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionHealth {
@@ -391,6 +393,10 @@ mod native {
         resolve_cache: RwLock<HashMap<String, ResolveCacheEntry>>,
         reconnect_lock: AsyncMutex<()>,
         last_reconnect_attempt: std::sync::Mutex<Option<Instant>>,
+        report_app_session_id: [u8; 16],
+        report_sequence_id: [u8; 20],
+        report_sequence: std::sync::atomic::AtomicI64,
+        report_clock: Instant,
     }
 
     impl SpotifyManager {
@@ -405,7 +411,122 @@ mod native {
                 resolve_cache: RwLock::new(HashMap::new()),
                 reconnect_lock: AsyncMutex::new(()),
                 last_reconnect_attempt: std::sync::Mutex::new(None),
+                report_app_session_id: rand::random(),
+                report_sequence_id: rand::random(),
+                report_sequence: std::sync::atomic::AtomicI64::new(0),
+                report_clock: Instant::now(),
             }
+        }
+
+        /// Reports a finished listen to the account's listening history (Recently played,
+        /// stats, Wrapped). librespot never does this on its own; see `spotify_report`.
+        pub async fn report_play(&self, report: &PlayReport) -> Result<(), String> {
+            use crate::providers::spotify_report as rep;
+
+            let (session, _) = self.active_session().await?;
+            let uri = SpotifyUri::from_uri(&report.track_uri)
+                .map_err(|e| format!("Invalid track URI '{}': {e}", report.track_uri))?;
+
+            let ext = session
+                .spclient()
+                .get_metadata(ExtensionKind::AUDIO_FILES, &uri)
+                .await
+                .map_err(|e| format!("AUDIO_FILES lookup failed: {e}"))?;
+            let audio_id = rep::parse_audio_id(&ext).ok_or("AUDIO_FILES response had no audio_id")?;
+
+            let track = SpTrack::get(&session, &uri)
+                .await
+                .map_err(|e| format!("Track metadata failed: {e}"))?;
+            use librespot_metadata::audio::AudioFileFormat as F;
+            let (file_id, audio_format) = [
+                (F::OGG_VORBIS_320, "Vorbis 320 kbps"),
+                (F::OGG_VORBIS_160, "Vorbis 160 kbps"),
+                (F::OGG_VORBIS_96, "Vorbis 96 kbps"),
+            ]
+            .iter()
+            .find_map(|(fmt, label)| track.files.0.get(fmt).map(|id| (id.0.to_vec(), *label)))
+            .ok_or("Track has no Vorbis file")?;
+
+            let device_id = session.device_id().to_string();
+            let mut installation_id = hex::decode(&device_id).unwrap_or_else(|_| device_id.clone().into_bytes());
+            installation_id.resize(16, 0);
+            let identity = rep::ReporterIdentity {
+                client_id: hex::decode(session.client_id()).unwrap_or_default(),
+                installation_id,
+                app_session_id: self.report_app_session_id,
+                device_id,
+                sequence_id: self.report_sequence_id,
+            };
+            let file = rep::StreamFile { file_id, audio_format, audio_id };
+            let message = rep::raw_core_stream(report, &file, &identity, rand::random(), rand::random());
+            let seq = self.report_sequence.fetch_add(1, Ordering::AcqRel) + 1;
+            let body = rep::publish_events_request(
+                &message,
+                &identity,
+                seq,
+                report.ended_at_ms,
+                self.report_clock.elapsed().as_millis() as i64,
+                "10.0",
+            );
+
+            let access_token = session
+                .login5()
+                .auth_token()
+                .await
+                .map_err(|e| format!("Spotify login5 auth token error: {e}"))?
+                .access_token;
+            let client_token = session.spclient().client_token().await.ok();
+            let post = |path: &str, body: Vec<u8>| {
+                let mut req = self
+                    .http
+                    .post(format!("https://spclient.wg.spotify.com{path}"))
+                    .bearer_auth(&access_token)
+                    .header(CONTENT_TYPE, "application/x-protobuf")
+                    .header("app-platform", "Win32")
+                    .header("spotify-app-version", rep::REPORTING_VERSION_CODE.to_string())
+                    .timeout(Duration::from_secs(20))
+                    .body(body);
+                if let Some(ref ct) = client_token {
+                    req = req.header("client-token", ct);
+                }
+                req.send()
+            };
+
+            let mut attempt = 0;
+            loop {
+                attempt += 1;
+                let resp = post("/gabo-receiver-service/v3/events/", body.clone())
+                    .await
+                    .map_err(|e| format!("Play event request failed: {e}"))?;
+                let status = resp.status();
+                let bytes = resp.bytes().await.unwrap_or_default();
+                if !status.is_success() {
+                    return Err(format!("Play event rejected with HTTP {status}"));
+                }
+                let rejections = rep::parse_rejections(&bytes);
+                if rejections.is_empty() {
+                    break;
+                }
+                if attempt < 3 && rejections.iter().all(|(_, transient, _)| *transient) {
+                    tokio::time::sleep(Duration::from_secs(attempt)).await;
+                    continue;
+                }
+                return Err(format!("Play event rejected: {rejections:?}"));
+            }
+
+            let history = rep::play_history_request(&report.track_uri, report.ended_at_ms);
+            match post(
+                "/herodotus/spotify.resumption.v1.ResumePointRevisionService/CreateResumePointRevision",
+                history,
+            )
+            .await
+            {
+                Ok(r) if r.status().is_success() => {}
+                Ok(r) => warn!("Play-history entry returned HTTP {}", r.status()),
+                Err(e) => warn!("Play-history entry failed: {e}"),
+            }
+            info!("Reported listen of {} ({} ms) to Spotify", report.track_uri, report.ms_played);
+            Ok(())
         }
 
         /// Makes sure a live session exists, reconnecting from stored credentials when the
@@ -2705,6 +2826,10 @@ mod stub {
             _only_if_previously_connected: bool,
         ) -> SessionHealth {
             SessionHealth::Unavailable
+        }
+
+        pub async fn report_play(&self, _report: &PlayReport) -> Result<(), String> {
+            Err("Built without 'spotify-native' feature".to_string())
         }
 
         pub fn set_pcm_tap(&self, _callback: PcmTapCallback) {}

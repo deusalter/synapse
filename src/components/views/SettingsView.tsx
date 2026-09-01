@@ -285,6 +285,19 @@ export const SettingsView: React.FC = () => {
   const [spotifyBusy, setSpotifyBusy] = useState(false);
   const [spotifySyncing, setSpotifySyncing] = useState(false);
   const [spotifyMsg, setSpotifyMsg] = useState<string | null>(null);
+  const [reportPlays, setReportPlays] = useState<boolean>(true);
+  useEffect(() => {
+    void bridge.getSpotifyReportPlays().then(setReportPlays).catch(() => {});
+  }, []);
+  const toggleReportPlays = async () => {
+    const next = !reportPlays;
+    setReportPlays(next);
+    try {
+      await bridge.setSpotifyReportPlays(next);
+    } catch {
+      setReportPlays(!next);
+    }
+  };
   const [spotifyClientId, setSpotifyClientId] = useState('');
 
   // NetEase QR state
@@ -620,6 +633,25 @@ export const SettingsView: React.FC = () => {
                       </>
                     )}
                   </div>
+
+                  {providerStatus?.spotifyConnected && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <button
+                        type="button"
+                        className={reportPlays ? 'btn btn--active' : 'btn'}
+                        onClick={() => void toggleReportPlays()}
+                        aria-pressed={reportPlays}
+                        style={{ padding: '8px 14px', fontSize: 12, boxShadow: 'none', width: 'fit-content' }}
+                      >
+                        <Activity size={13} />
+                        {reportPlays ? 'Count plays on Spotify: On' : 'Count plays on Spotify: Off'}
+                      </button>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', lineHeight: 1.45 }}>
+                        Songs you play here for 30 seconds or more show up in Spotify's Recently played,
+                        your stats and Wrapped.
+                      </div>
+                    </div>
+                  )}
 
                   {spotifyMsg && (
                     <div

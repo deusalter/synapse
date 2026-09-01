@@ -49,6 +49,29 @@ pub struct AppState {
     album_prewarm_in_flight: AtomicBool,
     shutdown_done: AtomicBool,
     self_weak: std::sync::OnceLock<std::sync::Weak<AppState>>,
+    /// Listening time of the Spotify track playing now, reported to Spotify when it ends.
+    spotify_listen: Mutex<Option<SpotifyListen>>,
+}
+
+/// KV flag: "0" turns off reporting Synapse plays to Spotify's listening history.
+pub const KV_SPOTIFY_REPORT_PLAYS: &str = "spotify_report_plays";
+
+struct SpotifyListen {
+    track_uri: String,
+    started_at_ms: i64,
+    played_ms: u64,
+    last_tick: Option<Instant>,
+    shuffle: bool,
+}
+
+fn spotify_track_uri(track: &Track) -> Option<String> {
+    match track.stream_uri.as_deref() {
+        Some(uri) if uri.starts_with("spotify:track:") => Some(uri.to_string()),
+        _ if track.provider == ProviderKind::Spotify => {
+            Some(format!("spotify:track:{}", track.provider_id))
+        }
+        _ => None,
+    }
 }
 
 impl AppState {
@@ -96,6 +119,7 @@ impl AppState {
             album_prewarm_in_flight: AtomicBool::new(false),
             shutdown_done: AtomicBool::new(false),
             self_weak: std::sync::OnceLock::new(),
+            spotify_listen: Mutex::new(None),
         });
         let _ = state.self_weak.set(Arc::downgrade(&state));
 
@@ -724,6 +748,9 @@ impl AppState {
                     }
                 }
                 ActiveBackend::Spotify => {
+                    self.tally_spotify_listen(
+                        rt.snapshot.is_playing && rt.spotify_anchor_instant.is_some(),
+                    );
                     if rt.snapshot.is_playing {
                         if let Some(anchor) = rt.spotify_anchor_instant {
                             let elapsed = anchor.elapsed().as_millis() as u64;
@@ -760,7 +787,52 @@ impl AppState {
         }
     }
 
+    /// Adds real playing time (not wall time while paused or buffering) to the current listen.
+    fn tally_spotify_listen(&self, playing: bool) {
+        let Ok(mut guard) = self.spotify_listen.lock() else { return };
+        let Some(listen) = guard.as_mut() else { return };
+        let now = Instant::now();
+        if playing {
+            if let Some(last) = listen.last_tick {
+                // Clamp so a stalled ticker (sleep, suspend) never counts as listening.
+                listen.played_ms += now.duration_since(last).as_millis().min(1_000) as u64;
+            }
+            listen.last_tick = Some(now);
+        } else {
+            listen.last_tick = None;
+        }
+    }
+
+    /// Ends the current listen; reports it to Spotify if it was a real stream (30s+).
+    fn finish_spotify_listen(&self, track_done: bool) {
+        let Some(listen) = self.spotify_listen.lock().ok().and_then(|mut g| g.take()) else {
+            return;
+        };
+        if listen.played_ms < crate::providers::spotify_report::MIN_REPORTED_MS {
+            return;
+        }
+        if self.db.get_kv(KV_SPOTIFY_REPORT_PLAYS).as_deref() == Some("0") {
+            return;
+        }
+        let report = crate::providers::spotify::PlayReport {
+            track_uri: listen.track_uri,
+            context_uri: None,
+            started_at_ms: listen.started_at_ms,
+            ended_at_ms: chrono::Utc::now().timestamp_millis(),
+            ms_played: listen.played_ms,
+            track_done,
+            shuffle: listen.shuffle,
+        };
+        let providers = Arc::clone(&self.providers);
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = providers.spotify.report_play(&report).await {
+                warn!("Could not report listen of {} to Spotify: {e}", report.track_uri);
+            }
+        });
+    }
+
     async fn handle_track_ended(&self) -> Result<(), String> {
+        self.finish_spotify_listen(true);
         let (repeat, queue_len, idx) = {
             let rt = self.runtime.lock().map_err(|e| e.to_string())?;
             (
@@ -1122,6 +1194,23 @@ impl AppState {
         } else {
             None
         };
+
+        // A new play ends whatever listen was running; start counting the new one.
+        self.finish_spotify_listen(false);
+        if backend_used == ActiveBackend::Spotify && play_error.is_none() {
+            if let Some(track_uri) = spotify_track_uri(&track) {
+                let shuffle = self.runtime.lock().map(|rt| rt.snapshot.shuffle).unwrap_or(false);
+                if let Ok(mut g) = self.spotify_listen.lock() {
+                    *g = Some(SpotifyListen {
+                        track_uri,
+                        started_at_ms: chrono::Utc::now().timestamp_millis(),
+                        played_ms: 0,
+                        last_tick: None,
+                        shuffle,
+                    });
+                }
+            }
+        }
 
         let mut next_track_for_preload: Option<Track> = None;
         let snap = {
@@ -2084,6 +2173,19 @@ pub async fn toggle_save_album(
     }
     let saved = db.toggle_save_album(&album)?;
     Ok(SaveAlbumOutcome { saved, album })
+}
+
+/// Whether Synapse reports finished Spotify plays to the account's listening history.
+#[tauri::command]
+pub fn get_spotify_report_plays(state: State<'_, Arc<AppState>>) -> bool {
+    state.db.get_kv(KV_SPOTIFY_REPORT_PLAYS).as_deref() != Some("0")
+}
+
+#[tauri::command]
+pub fn set_spotify_report_plays(state: State<'_, Arc<AppState>>, enabled: bool) -> Result<(), String> {
+    state
+        .db
+        .set_kv(KV_SPOTIFY_REPORT_PLAYS, if enabled { "1" } else { "0" })
 }
 
 #[tauri::command]

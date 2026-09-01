@@ -1,0 +1,354 @@
+/* ============================================================================
+   VISUALIZER LYRICS
+   Structure + the selectable text treatments. Colours come from the world theme
+   through custom properties set on .lyr-root:
+     --lyr-ink     "r, g, b" of the world's dark ink (also used for the veil)
+     --lyr-paper   lit paper colour         --lyr-accent / --lyr-accent2  two inks
+   Per-frame values written by the motion engine:
+     --gl  (per word, Glow bloom 0..~1.6)    --mis (per line, Riso misregistration)
+   The lit layer is clipped per frame (paint-only clip-path; masks and
+   background-clip:text glitch on the ANGLE D3D11 compositor, so none are used).
+   ============================================================================ */
+
+.synapse-lyrics-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.lyr-row {
+  position: relative;
+  will-change: transform;
+}
+.lyr-inner {
+  transition:
+    opacity 520ms ease,
+    transform var(--lyr-row-ms, 640ms) var(--lyr-row-ease, cubic-bezier(0.16, 1, 0.3, 1)),
+    border-color 360ms ease;
+}
+.lyr-list[data-browsing='1'] .lyr-inner {
+  opacity: 0.86 !important;
+}
+
+.lyr-text {
+  color: var(--lyr-base);
+  transform-origin: 0% 62%;
+  transition: color 420ms ease;
+}
+.lyr-g {
+  display: inline-block;
+  white-space: nowrap;
+}
+.lyr-w {
+  position: relative;
+  display: inline-block;
+  transform-origin: 50% 80%;
+}
+/* Width-locked while a variable font morphs, so the line never reflows */
+.lyr-w[data-lock='1'] {
+  text-align: center;
+  contain: layout style;
+}
+.lyr-lit {
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  color: var(--syl-lit);
+  clip-path: inset(0 100% 0 0);
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition:
+    opacity 560ms ease,
+    background-color 180ms ease,
+    color 300ms ease;
+}
+.lyr-inner[data-active='1'] .lyr-lit {
+  opacity: 1;
+  transition:
+    opacity 180ms ease,
+    background-color 180ms ease,
+    color 300ms ease;
+}
+
+/* ----------------------------------------------------------------------------
+   INK: a crisp dark keyline painted behind the letters plus a wide soft ink
+   pool, so paper-white type holds up on bright art without a muddy blur.
+   ---------------------------------------------------------------------------- */
+.lyr-root[data-lyr-style='ink'] .lyr-text,
+.lyr-root[data-lyr-style='ink'] .lyr-plain {
+  -webkit-text-stroke: 0.075em rgba(var(--lyr-ink), 0.62);
+  paint-order: stroke fill;
+  text-shadow:
+    0 1px 1px rgba(var(--lyr-ink), 0.55),
+    0 4px 24px rgba(var(--lyr-ink), 0.62);
+}
+.lyr-root[data-lyr-style='ink'] .lyr-w[data-state='singing'] .lyr-lit {
+  color: var(--syl-accent);
+  -webkit-text-stroke-color: rgba(var(--lyr-ink), 0.82);
+  text-shadow:
+    0 0 18px var(--syl-glow),
+    0 4px 24px rgba(var(--lyr-ink), 0.62);
+}
+.lyr-root[data-lyr-style='ink'] .lyr-w[data-long='1'][data-state='singing'] .lyr-lit {
+  text-shadow:
+    0 0 26px var(--syl-glow),
+    0 0 9px var(--syl-glow),
+    0 4px 24px rgba(var(--lyr-ink), 0.62);
+}
+.lyr-root[data-lyr-style='ink'] .lyr-text--nous_os .lyr-w[data-state='singing'] .lyr-lit,
+.lyr-root[data-lyr-style='ink'] .lyr-text--te_deck .lyr-w[data-state='singing'] .lyr-lit {
+  box-shadow: inset 0 -2px 0 var(--syl-under);
+}
+.lyr-root[data-lyr-style='ink'] .lyr-text--rgb .lyr-lit,
+.lyr-root[data-lyr-style='ink'] .lyr-text--rgb .lyr-w[data-state='singing'] .lyr-lit {
+  text-shadow:
+    -1.5px 0 0 rgba(0, 240, 255, 0.88),
+    1.5px 0 0 rgba(255, 46, 136, 0.88),
+    0 2px 12px rgba(6, 3, 16, 0.96);
+}
+/* Block worlds: the highlight block itself sweeps across the word being sung */
+.lyr-root[data-lyr-style='ink'] .lyr-text--block .lyr-w {
+  padding: 0 0.12em;
+}
+.lyr-root[data-lyr-style='ink'] .lyr-text--block .lyr-w[data-state='singing'] .lyr-lit {
+  background-color: var(--syl-block-bg);
+  color: var(--syl-block-ink);
+  -webkit-text-stroke: 0;
+  text-shadow: none;
+}
+.lyr-root[data-lyr-style='ink'] .lyr-text--acid_riso .lyr-w[data-state='singing'] .lyr-lit {
+  box-shadow: 0 2px 0 #ff2a85;
+}
+
+/* ----------------------------------------------------------------------------
+   GLOW: an ink pool for contrast, then a bloom in the world's accent that
+   swells with the held note, flares on kicks and lingers on what was just sung.
+   ---------------------------------------------------------------------------- */
+.lyr-root[data-lyr-style='glow'] .lyr-text,
+.lyr-root[data-lyr-style='glow'] .lyr-plain {
+  -webkit-text-stroke: 0.05em rgba(var(--lyr-ink), 0.4);
+  paint-order: stroke fill;
+  text-shadow:
+    0 0 2px rgba(var(--lyr-ink), 0.75),
+    0 3px 22px rgba(var(--lyr-ink), 0.7);
+}
+.lyr-root[data-lyr-style='glow'] .lyr-plain {
+  text-shadow:
+    0 0 14px color-mix(in srgb, var(--lyr-accent) 45%, transparent),
+    0 3px 22px rgba(var(--lyr-ink), 0.7);
+}
+.lyr-root[data-lyr-style='glow'] .lyr-w {
+  --gl-d: 0;
+}
+.lyr-root[data-lyr-style='glow'] .lyr-w[data-state='singing'] {
+  --gl-d: 0.9;
+}
+.lyr-root[data-lyr-style='glow'] .lyr-w[data-state='sung'] {
+  --gl-d: 0.32;
+}
+/* The bloom lives on the whole word (never clipped by the sweep), only once the
+   word has started: idle words carry just the ink pool. */
+.lyr-root[data-lyr-style='glow'] .lyr-inner[data-active='1'] .lyr-w:not([data-state='idle']) {
+  --g: var(--gl, var(--gl-d));
+  --gc: color-mix(in srgb, var(--lyr-accent) calc(min(var(--g), 1) * 100%), transparent);
+  /* Thin strokes spread thin under a wide blur, so the bloom is built from
+     stacked tight layers (a hot core) plus two wide ones (the halo). */
+  text-shadow:
+    0 0 calc(1px + var(--g) * 3px) var(--gc),
+    0 0 calc(3px + var(--g) * 7px) var(--gc),
+    0 0 calc(8px + var(--g) * 18px) var(--gc),
+    0 0 calc(16px + var(--g) * 44px) color-mix(in srgb, var(--lyr-accent) calc(min(var(--g), 1) * 70%), transparent),
+    0 3px 22px rgba(var(--lyr-ink), 0.6);
+}
+.lyr-root[data-lyr-style='glow'] .lyr-lit {
+  color: color-mix(in srgb, var(--lyr-paper) 70%, var(--lyr-accent));
+  -webkit-text-stroke: 0;
+  text-shadow:
+    0 0 2px color-mix(in srgb, var(--lyr-accent) 80%, transparent),
+    0 0 1px rgba(var(--lyr-ink), 0.35);
+}
+/* The note being sung burns white-hot at its core */
+.lyr-root[data-lyr-style='glow'] .lyr-w[data-state='singing'] .lyr-lit {
+  color: #fffdf4;
+}
+
+/* ----------------------------------------------------------------------------
+   OUTLINE: hollow keyline letters over a soft ink pool; the sweep fills them
+   solid, the sung word fills in the accent ink.
+   ---------------------------------------------------------------------------- */
+.lyr-root[data-lyr-style='outline'] .lyr-text,
+.lyr-root[data-lyr-style='outline'] .lyr-plain {
+  color: rgba(var(--lyr-ink), 0.82);
+  -webkit-text-stroke: 0.024em color-mix(in srgb, var(--lyr-paper) 95%, transparent);
+  text-shadow:
+    0.035em 0.045em 0 rgba(var(--lyr-ink), 0.55),
+    0 3px 20px rgba(var(--lyr-ink), 0.55);
+}
+.lyr-root[data-lyr-style='outline'] .lyr-lit {
+  color: var(--lyr-paper);
+  -webkit-text-stroke: 0.024em var(--lyr-paper);
+  text-shadow:
+    0 0 1px rgba(var(--lyr-ink), 0.9),
+    0 3px 20px rgba(var(--lyr-ink), 0.6);
+}
+.lyr-root[data-lyr-style='outline'] .lyr-w[data-state='singing'] .lyr-lit {
+  color: var(--syl-accent);
+  -webkit-text-stroke-color: var(--syl-accent);
+  text-shadow:
+    0 0 1px rgba(var(--lyr-ink), 0.9),
+    0 0 20px var(--syl-glow),
+    0 3px 20px rgba(var(--lyr-ink), 0.6);
+}
+
+/* ----------------------------------------------------------------------------
+   RISO: two inks printed slightly out of register. The second plate slips
+   further on every kick (the engine drives --mis on the active line).
+   ---------------------------------------------------------------------------- */
+.lyr-root[data-lyr-style='riso'] .lyr-text,
+.lyr-root[data-lyr-style='riso'] .lyr-plain {
+  --mx: calc(var(--mis, 1) * 0.055em);
+  color: color-mix(in srgb, var(--lyr-paper) 94%, transparent);
+  text-shadow:
+    var(--mx) calc(var(--mx) * 0.75) 0 color-mix(in srgb, var(--lyr-accent2) 88%, transparent),
+    0 0 2px rgba(var(--lyr-ink), 0.55),
+    0 4px 22px rgba(var(--lyr-ink), 0.66);
+}
+.lyr-root[data-lyr-style='riso'] .lyr-lit {
+  color: var(--lyr-accent);
+  text-shadow:
+    var(--mx) calc(var(--mx) * 0.75) 0 var(--lyr-accent2),
+    0 0 2px rgba(var(--lyr-ink), 0.55),
+    0 4px 22px rgba(var(--lyr-ink), 0.66);
+}
+.lyr-root[data-lyr-style='riso'] .lyr-w[data-state='singing'] .lyr-lit {
+  --mx: calc(var(--mis, 1) * 0.085em);
+  color: color-mix(in srgb, var(--lyr-accent) 70%, white);
+}
+
+/* ----------------------------------------------------------------------------
+   PLATE: each word printed on a cut block. The sweep flips the block to paper
+   (and the sung word to the accent ink); blocks sit slightly askew like
+   hand-set slugs.
+   ---------------------------------------------------------------------------- */
+.lyr-root[data-lyr-style='plate'] .lyr-text {
+  -webkit-text-stroke: 0;
+  text-shadow: none;
+}
+.lyr-root[data-lyr-style='plate'] .lyr-w {
+  padding: 0.04em 0.15em 0.07em;
+  margin: 0.05em 0.015em;
+  isolation: isolate;
+}
+/* The block is painted behind the word and widens (--grow, px per side) as a
+   variable face swells inside its width-locked box, so letters never spill off it. */
+.lyr-root[data-lyr-style='plate'] .lyr-w::before {
+  content: '';
+  position: absolute;
+  inset: 0 calc(-1 * var(--grow, 0px));
+  z-index: -1;
+  background: rgba(var(--lyr-ink), 0.86);
+  box-shadow: 0.07em 0.09em 0 rgba(0, 0, 0, 0.38);
+}
+.lyr-root[data-lyr-style='plate'] .lyr-g:nth-child(3n + 1) .lyr-w {
+  rotate: -0.7deg;
+}
+.lyr-root[data-lyr-style='plate'] .lyr-g:nth-child(3n + 2) .lyr-w {
+  rotate: 0.5deg;
+}
+.lyr-root[data-lyr-style='plate'] .lyr-lit {
+  left: calc(-1 * var(--grow, 0px));
+  right: calc(-1 * var(--grow, 0px));
+  background: var(--lyr-paper);
+  color: rgb(var(--lyr-ink));
+  text-shadow: none;
+}
+.lyr-root[data-lyr-style='plate'] .lyr-w[data-state='singing'] .lyr-lit {
+  background: var(--syl-accent);
+}
+.lyr-root[data-lyr-style='plate'] .lyr-plain {
+  text-shadow: none;
+}
+.lyr-root[data-lyr-style='plate'] .lyr-plain > span {
+  background: rgba(var(--lyr-ink), 0.86);
+  padding: 0.02em 0.18em 0.06em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  line-height: 1.6;
+}
+
+/* ----------------------------------------------------------------------------
+   Breath markers (intro / interlude)
+   ---------------------------------------------------------------------------- */
+.lyr-breath {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+  animation: lyr-breath-in 600ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.lyr-breath--intro {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+}
+.lyr-breath--gap {
+  position: absolute;
+  top: calc(100% + 4px);
+}
+.lyr-dots {
+  display: inline-flex;
+  gap: 6px;
+}
+.lyr-dots i {
+  width: 6px;
+  height: 6px;
+  display: inline-block;
+  animation: lyr-dot 1.6s ease-in-out infinite;
+}
+.lyr-dots i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.lyr-dots i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+@keyframes lyr-dot {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+@keyframes lyr-breath-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.lyr-root[data-lyr-motion='still'] .lyr-dots i,
+.lyr-root[data-lyr-motion='still'] .lyr-breath {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyr-row,
+  .lyr-inner,
+  .lyr-lit {
+    transition: none !important;
+  }
+  .lyr-w {
+    transform: none !important;
+  }
+  .lyr-dots i,
+  .lyr-breath {
+    animation: none !important;
+  }
+}

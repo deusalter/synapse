@@ -7,11 +7,12 @@ import { useVisualizerStore } from '../../stores/visualizerStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { ditherField } from '../../services/ditherField';
+import { LyricsStudioSection } from './lyrics/LyricsStudioSection';
 
 
 const STUDIO_EXIT_MS = 150;
 export type StageLayoutMode = 'world' | 'plaque';
-export type LyricsFontMode = 'auto' | 'serif' | 'grotesk';
+export type { LyricsFontChoice as LyricsFontMode } from './lyrics/lyricsPrefs';
 
 export interface VisualizerControlsProps {
   open: boolean;
@@ -21,8 +22,6 @@ export interface VisualizerControlsProps {
   onToggleLyrics: () => void;
   stageLayoutMode?: StageLayoutMode;
   onSetStageLayoutMode?: (mode: StageLayoutMode) => void;
-  lyricsFontMode?: LyricsFontMode;
-  onSetLyricsFontMode?: (mode: LyricsFontMode) => void;
 }
 
 export interface FamilyMeta {
@@ -341,8 +340,6 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
   onToggleLyrics,
   stageLayoutMode = 'world',
   onSetStageLayoutMode,
-  lyricsFontMode = 'auto',
-  onSetLyricsFontMode,
 }) => {
   const theme = useThemeStore((s) => s.theme);
   const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
@@ -962,50 +959,6 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
             </div>
           </div>
 
-          {onSetLyricsFontMode && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontFamily: 'var(--font-body)', fontSize: 11, color: st.muted }}>
-                Lyrics Type
-              </span>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
-                {(
-                  [
-                    { id: 'auto', label: 'Auto' },
-                    { id: 'serif', label: 'Serif' },
-                    { id: 'grotesk', label: 'Grotesk' },
-                  ] as Array<{ id: LyricsFontMode; label: string }>
-                ).map((opt) => {
-                  const active = lyricsFontMode === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => onSetLyricsFontMode(opt.id)}
-                      style={{
-                        padding: '5px 6px',
-                        border: active ? `1px solid ${st.accent}` : `1px solid ${st.border}`,
-                        background: active ? st.accent : st.cardBg,
-                        color: active ? st.accentInk : st.text,
-                        fontFamily:
-                          opt.id === 'serif'
-                            ? 'var(--font-editorial)'
-                            : opt.id === 'grotesk'
-                              ? 'var(--font-display)'
-                              : 'var(--font-mono)',
-                        fontSize: opt.id === 'serif' ? 13 : 10,
-                        fontWeight: active ? 700 : 500,
-                        borderRadius: st.radius,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           <StudioToggleRow
             icon={<AlignLeft size={12} />}
             label="Lyrics"
@@ -1047,6 +1000,9 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
             st={st}
           />
         </section>
+
+        {/* LYRICS: text style, motion preset, font */}
+        <LyricsStudioSection st={st} headerStyle={sectionHeaderStyle} />
       </div>
 
       {/* World-adapted range fader styles */}

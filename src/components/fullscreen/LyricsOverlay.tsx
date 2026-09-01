@@ -3,6 +3,17 @@ import type { LyricLine, LyricsDocument, ThemeId } from '../../types/synapse';
 import { useThemeStore } from '../../stores/themeStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { buildTimeline, type TimedLine } from './lyricTimeline';
+import { prefersReducedMotion } from '../../hooks/usePresence';
+import {
+  resolveLyricFont,
+  useLyricsPrefs,
+  type LyricFontSpec,
+  type LyricsFontChoice,
+  type LyricTextStyle,
+} from './lyrics/lyricsPrefs';
+import { analyzeLyrics, MOTION_PRESETS, type LineExpr, type MotionParams } from './lyrics/lyricExpression';
+import { LyricMotionEngine } from './lyrics/lyricMotionEngine';
+import './lyrics/lyricStyles.css';
 
 export interface LyricsOverlayProps {
   lyrics: LyricsDocument;
@@ -13,7 +24,8 @@ export interface LyricsOverlayProps {
   onSeek: (ms: number) => void;
   paddingBottom?: number;
   centered?: boolean;
-  fontOverride?: 'auto' | 'serif' | 'grotesk';
+  /** 'auto' (world face) or a font catalog id; the stage resolves layout-dependent auto. */
+  fontOverride?: LyricsFontChoice;
   hideControls?: boolean;
   /** Room kept free to the right of the sync/translation strip (window buttons share its row). */
   controlsRight?: number;
@@ -52,10 +64,6 @@ function writeTrackLyricOffset(trackId: string, ms: number): void {
 }
 
 const CJK_REGEX = /[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
-
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
 
 function findActiveLineIndex(lines: LyricLine[], ms: number): number {
   const n = lines.length;
@@ -377,8 +385,12 @@ interface LyricRowProps {
   opacity: number;
   theme: ThemeId;
   style: WorldLyricsTheme;
-  latinFont: string;
-  latinWeight: number;
+  font: LyricFontSpec;
+  textStyle: LyricTextStyle;
+  /** Morph variable-font axes on this line (font has axes and motion uses them). */
+  morphAxes: boolean;
+  activeScale: number;
+  activeShift: number;
   isMostlyCjk: boolean;
   isBlockWorld: boolean;
   showTranslations: boolean;
@@ -397,8 +409,11 @@ const LyricRow = React.memo(function LyricRow({
   opacity,
   theme,
   style,
-  latinFont,
-  latinWeight,
+  font,
+  textStyle,
+  morphAxes,
+  activeScale,
+  activeShift,
   isMostlyCjk,
   isBlockWorld,
   showTranslations,
@@ -410,13 +425,15 @@ const LyricRow = React.memo(function LyricRow({
   const lineHasCjk = isMostlyCjk || CJK_REGEX.test(line.text);
 
   // Single stable font size per line: zero glyph re-rasterization, zero reflow on activation
-  const fontSize = line.isBackground
+  const baseSize = line.isBackground
     ? 20
     : lineHasCjk
       ? 30
       : theme === 'tdr_y2k' || theme === 'acid_riso' || theme === 'prismatic'
         ? 32
         : 36;
+  const fontSize = lineHasCjk ? baseSize : Math.round(baseSize * font.sizeScale * 10) / 10;
+  const lineHeight = (lineHasCjk ? 1.36 : font.lineHeight) + (textStyle === 'plate' ? 0.16 : 0);
 
   const baseColor = isActive ? style.pastText : isPast ? style.pastText : style.upcomingText;
   const accentLeft = style.borderAccentLeft;
@@ -448,32 +465,26 @@ const LyricRow = React.memo(function LyricRow({
         data-active={isActive ? '1' : '0'}
         onClick={() => onSeekLine(line.startMs)}
         title={`Seek to ${formatStampMs(line.startMs)}`}
-        style={
-          {
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'flex-start',
-            gap: 5,
-            textAlign: 'left',
-            width: '100%',
-            maxWidth: '92%',
-            padding: accentLeft ? '6px 0 6px 18px' : '6px 0',
-            borderLeft: accentLeft
-              ? `3px solid ${isActive ? style.activeAccent : 'transparent'}`
-              : 'none',
-            opacity,
-            transform: isActive ? 'translate3d(6px, 0, 0) scale(1.04)' : 'translate3d(0, 0, 0) scale(1)',
-            transformOrigin: 'left center',
-            cursor: 'pointer',
-            position: 'relative',
-            '--syl-lit': style.activeText,
-            '--syl-accent': style.activeAccent,
-            '--syl-glow': style.activeGlow,
-            '--syl-under': style.activeUnderline ?? 'transparent',
-            '--syl-block-bg': style.blockHighlightBg ?? 'transparent',
-            '--syl-block-ink': style.blockHighlightInk ?? style.activeText,
-          } as React.CSSProperties
-        }
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: 5,
+          textAlign: 'left',
+          width: '100%',
+          maxWidth: '92%',
+          padding: accentLeft ? '6px 0 6px 18px' : '6px 0',
+          borderLeft: accentLeft
+            ? `3px solid ${isActive ? style.activeAccent : 'transparent'}`
+            : 'none',
+          opacity,
+          transform: isActive
+            ? `translate3d(${activeShift}px, 0, 0) scale(${activeScale})`
+            : 'translate3d(0, 0, 0) scale(1)',
+          transformOrigin: 'left center',
+          cursor: 'pointer',
+          position: 'relative',
+        }}
       >
         {/* TE Deck / TDR active timestamp micro-annotation (out-of-flow so zero vertical shift) */}
         {isActive && (theme === 'te_deck' || theme === 'tdr_y2k') && (
@@ -518,19 +529,22 @@ const LyricRow = React.memo(function LyricRow({
           className={`lyr-text lyr-text--${theme}${isBlockWorld ? ' lyr-text--block' : ''}${
             style.rgbSplit ? ' lyr-text--rgb' : ''
           }`}
-          style={{
-            display: 'block',
-            fontFamily: lineHasCjk ? 'var(--font-body)' : latinFont,
-            fontWeight: lineHasCjk ? 600 : latinWeight,
-            fontStyle: line.isBackground ? 'italic' : 'normal',
-            fontSize,
-            lineHeight: lineHasCjk ? 1.36 : 1.18,
-            letterSpacing: lineHasCjk ? '0.01em' : '-0.015em',
-            paddingBottom: 2,
-            color: baseColor,
-            wordBreak: 'break-word',
-            userSelect: 'text',
-          }}
+          data-axes={morphAxes && !lineHasCjk ? '1' : undefined}
+          style={
+            {
+              display: 'block',
+              fontFamily: lineHasCjk ? 'var(--font-body)' : font.family,
+              fontWeight: lineHasCjk ? 600 : font.weight,
+              fontStyle: line.isBackground ? 'italic' : 'normal',
+              fontSize,
+              lineHeight,
+              letterSpacing: lineHasCjk ? '0.01em' : font.tracking,
+              paddingBottom: 2,
+              '--lyr-base': baseColor,
+              wordBreak: 'break-word',
+              userSelect: 'text',
+            } as React.CSSProperties
+          }
         >
           {timed.groups.map((group, gIdx) => (
             <React.Fragment key={gIdx}>
@@ -598,22 +612,9 @@ const BreathDots: React.FC<{ color: string }> = ({ color }) => (
 
 /** Active line rests ~36% from the top of the lyrics viewport. */
 const FOCAL_RATIO = 0.36;
-const WORD_LIFT_PX = 2.4;
-const CLIP_HIDDEN = 'inset(0 100% 0 0)';
-const CLIP_FULL = 'inset(-0.5em -0.5em -0.5em -0.5em)';
 const EASE_OUT_EXPO = 'cubic-bezier(0.16, 1, 0.3, 1)';
 
 type ScrollMode = 'instant' | 'follow' | 'jump' | 'manual';
-
-interface ActiveWord {
-  w: HTMLElement;
-  lit: HTMLElement;
-  startMs: number;
-  durMs: number;
-  long: boolean;
-  p: number;
-  state: string;
-}
 
 export const LyricsOverlay = React.memo(function LyricsOverlay({
   lyrics,
@@ -629,15 +630,24 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
   controlsRight = 20,
 }: LyricsOverlayProps) {
   const theme = useThemeStore((s) => s.theme);
+  const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
   const style = useMemo(() => getWorldLyricsTheme(theme), [theme]);
-  const resolvedLatinFont =
-    fontOverride === 'serif'
-      ? 'var(--font-editorial)'
-      : fontOverride === 'grotesk'
-        ? 'var(--font-display)'
-        : style.lyricFontLatin;
-  const resolvedWeight =
-    fontOverride === 'serif' ? 400 : fontOverride === 'grotesk' ? 700 : style.lyricWeightActive;
+  const textStyle = useLyricsPrefs((s) => s.textStyle);
+  const motionPref = useLyricsPrefs((s) => s.motion);
+
+  // Reduced motion (OS setting or the hyperfocus sensory mode) always means Still.
+  const reducedMotion = useMemo(() => prefersReducedMotion(), [sensoryLevel]);
+  const motion: MotionParams = MOTION_PRESETS[reducedMotion ? 'still' : motionPref];
+
+  const font = useMemo(
+    () =>
+      resolveLyricFont(fontOverride, {
+        family: style.lyricFontLatin,
+        weight: style.lyricWeightActive,
+      }),
+    [fontOverride, style.lyricFontLatin, style.lyricWeightActive]
+  );
+  const morphAxes = motion.animate && motion.axis > 0 && font.axes !== null;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -657,7 +667,9 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     lastIdx: number;
     lastFollowAt: number;
   }>({ offset: 0, manualOffset: null, lastIdx: -2, lastFollowAt: 0 });
-  const activeWordsRef = useRef<ActiveWord[]>([]);
+
+  const engineRef = useRef<LyricMotionEngine | null>(null);
+  if (engineRef.current === null) engineRef.current = new LyricMotionEngine();
 
   const isSynced = (lyrics.hasLineSync || lyrics.hasWordSync) && lyrics.lines.length > 0;
   const hasAnyContent =
@@ -666,6 +678,10 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
   const timeline = useMemo(
     () => (isSynced ? buildTimeline(lyrics.lines) : []),
     [isSynced, lyrics.lines]
+  );
+  const expressions = useMemo<LineExpr[]>(
+    () => (isSynced ? analyzeLyrics(lyrics.lines, timeline) : []),
+    [isSynced, lyrics.lines, timeline]
   );
 
   // Per-track manual sync offset (ms): positive advances lyrics earlier, negative delays them
@@ -757,13 +773,13 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
       // Rapid-fire lines get a tighter, quicker wave so transitions never pile up
       const rapid = now - st.lastFollowAt < 900;
       if (mode === 'follow') st.lastFollowAt = now;
-      const step = rapid ? 14 : 38;
-      const duration = rapid ? 520 : 780;
+      const step = rapid ? Math.min(14, motion.scrollStep) : motion.scrollStep;
+      const duration = rapid ? Math.min(520, motion.scrollMs) : motion.scrollMs;
 
       for (let i = 0; i < rows.length; i++) {
         const el = rows[i];
         let transition: string;
-        if (mode === 'instant') {
+        if (mode === 'instant' || motion.scrollInstant) {
           transition = 'none';
         } else if (mode === 'manual') {
           transition = `transform 200ms ${EASE_OUT_EXPO}`;
@@ -773,13 +789,13 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
           // Staggered wave: lines below the new active line trail slightly behind
           const d = i - (anchorIdx - 1);
           const delay = d > 0 ? Math.min(d, 9) * step : 0;
-          transition = `transform ${duration}ms ${EASE_OUT_EXPO} ${delay}ms`;
+          transition = `transform ${duration}ms ${motion.scrollEase} ${delay}ms`;
         }
         if (el.style.transition !== transition) el.style.transition = transition;
         el.style.transform = transform;
       }
     },
-    [rowElements]
+    [motion, rowElements]
   );
 
   const setBrowsing = useCallback((on: boolean) => {
@@ -808,10 +824,25 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     isSynced,
     showRomanization,
     showTranslations,
-    resolvedLatinFont,
+    font,
+    textStyle,
     theme,
     timeline,
   ]);
+
+  // Re-measure the active line in place (word widths / wrap rows feed the motion engine)
+  const rebuildActiveLine = useCallback(() => {
+    const engine = engineRef.current;
+    const idx = activeLineIdxRef.current;
+    if (!engine) return;
+    engine.setLine(
+      idx >= 0 ? (rowElements()[idx] ?? null) : null,
+      timeline[idx] ?? null,
+      expressions[idx] ?? null,
+      performance.now(),
+      true
+    );
+  }, [expressions, rowElements, timeline]);
 
   // Keep the focal line pinned through window resizes and late font loads
   useEffect(() => {
@@ -824,6 +855,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         const st = scrollStateRef.current;
+        rebuildActiveLine();
         if (st.manualOffset !== null) return;
         st.offset = followOffsetFor(activeLineIdxRef.current);
         applyOffset(st.offset, 'instant', activeLineIdxRef.current);
@@ -837,7 +869,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [applyOffset, followOffsetFor, isSynced]);
+  }, [applyOffset, followOffsetFor, isSynced, rebuildActiveLine]);
 
   const handleWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
@@ -874,39 +906,47 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     [onSeek, setBrowsing]
   );
 
-  /* ------------------------ Active-line word cache ----------------------- */
+  /* ------------------------- Motion engine wiring ------------------------ */
+
+  // Anything that changes how the active line is built: on change the line is
+  // rebuilt in place instead of playing an exit/entrance.
+  const engineConfig = useMemo(
+    () => ({ motion, textStyle, font, timeline, expressions, showTranslations, showRomanization }),
+    [motion, textStyle, font, timeline, expressions, showTranslations, showRomanization]
+  );
+  const engineLineRef = useRef<{ idx: number; config: typeof engineConfig | null }>({
+    idx: -2,
+    config: null,
+  });
 
   useLayoutEffect(() => {
-    // Release the previous line's words: they glide back to baseline via CSS
-    for (const word of activeWordsRef.current) {
-      word.w.style.transform = '';
-    }
-    activeWordsRef.current = [];
+    const engine = engineRef.current;
+    if (!engine) return;
+    const prev = engineLineRef.current;
+    const rebuild = prev.config !== engineConfig || prev.idx === activeLineIdx;
+    prev.config = engineConfig;
+    prev.idx = activeLineIdx;
+    engine.configure(motion, textStyle, font.axes, font.weight, font.family);
+    const row = isSynced && activeLineIdx >= 0 ? rowElements()[activeLineIdx] : undefined;
+    engine.setLine(
+      row ?? null,
+      timeline[activeLineIdx] ?? null,
+      expressions[activeLineIdx] ?? null,
+      performance.now(),
+      rebuild
+    );
+  }, [activeLineIdx, engineConfig, expressions, font, isSynced, motion, rowElements, textStyle, timeline]);
 
-    if (!isSynced || activeLineIdx < 0) return;
-    const row = rowElements()[activeLineIdx];
-    const timed = timeline[activeLineIdx];
-    if (!row || !timed) return;
+  // Width locks are measured from real glyphs: re-measure once late fonts arrive.
+  useEffect(() => {
+    const fonts = document.fonts;
+    if (!fonts || !isSynced) return;
+    const onLoaded = () => rebuildActiveLine();
+    fonts.addEventListener('loadingdone', onLoaded);
+    return () => fonts.removeEventListener('loadingdone', onLoaded);
+  }, [isSynced, rebuildActiveLine]);
 
-    const wordEls = row.querySelectorAll<HTMLElement>('.lyr-w');
-    const syllables = timed.groups.flatMap((g) => g.syllables);
-    const words: ActiveWord[] = [];
-    for (let i = 0; i < wordEls.length && i < syllables.length; i++) {
-      const lit = wordEls[i].querySelector<HTMLElement>('.lyr-lit');
-      if (!lit) continue;
-      const syl = syllables[i];
-      words.push({
-        w: wordEls[i],
-        lit,
-        startMs: syl.startMs,
-        durMs: Math.max(1, syl.endMs - syl.startMs),
-        long: syl.long,
-        p: -1,
-        state: '',
-      });
-    }
-    activeWordsRef.current = words;
-  }, [activeLineIdx, isSynced, rowElements, timeline]);
+  useEffect(() => () => engineRef.current?.dispose(), []);
 
   /* ------------------------------ Frame loop ----------------------------- */
 
@@ -955,35 +995,8 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
         applyOffset(st.offset, 'jump', activeLineIdxRef.current);
       }
 
-      // 4. Continuous per-word sweep: clip the lit layer to the sung fraction of each word
-      const words = activeWordsRef.current;
-      for (let i = 0; i < words.length; i++) {
-        const word = words[i];
-        const p = clamp01((t - word.startMs) / word.durMs);
-        if (p === word.p || (Math.abs(p - word.p) < 0.002 && p > 0 && p < 1)) continue;
-        word.p = p;
-
-        word.lit.style.clipPath =
-          p <= 0
-            ? CLIP_HIDDEN
-            : p >= 1
-              ? CLIP_FULL
-              : `inset(-0.5em ${((1 - p) * 100).toFixed(2)}% -0.5em -0.5em)`;
-
-        const eased = 1 - (1 - p) * (1 - p) * (1 - p);
-        const lift = -WORD_LIFT_PX * eased;
-        const swell = word.long ? 1 + 0.05 * Math.sin(Math.PI * p) : 1;
-        word.w.style.transform =
-          swell !== 1
-            ? `translate3d(0, ${lift.toFixed(2)}px, 0) scale(${swell.toFixed(4)})`
-            : `translate3d(0, ${lift.toFixed(2)}px, 0)`;
-
-        const state = p <= 0 ? 'idle' : p >= 1 ? 'sung' : 'singing';
-        if (state !== word.state) {
-          word.state = state;
-          word.w.dataset.state = state;
-        }
-      }
+      // 4. Word sweep + expressive motion
+      engineRef.current?.frame(t, nowPerf, isPlayingRef.current);
     };
 
     rafId = requestAnimationFrame(tick);
@@ -1026,13 +1039,39 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     [lyrics.lines]
   );
 
+  const rootVars = useMemo(
+    () =>
+      ({
+        '--lyr-ink': (VEIL_TINT[theme] ?? VEIL_TINT.nous_os)[0],
+        '--lyr-paper': style.activeText,
+        '--lyr-accent': style.activeAccent,
+        '--lyr-accent2': style.secondaryAccent,
+        '--lyr-row-ms': `${motion.rowMs}ms`,
+        '--lyr-row-ease': motion.rowEase,
+        '--syl-lit': style.activeText,
+        '--syl-accent': style.activeAccent,
+        '--syl-glow': style.activeGlow,
+        '--syl-under': style.activeUnderline ?? 'transparent',
+        '--syl-block-bg': style.blockHighlightBg ?? 'transparent',
+        '--syl-block-ink': style.blockHighlightInk ?? style.activeText,
+      }) as React.CSSProperties,
+    [motion.rowEase, motion.rowMs, style, theme]
+  );
+
   // Zero empty lyrics message when instrumental or absent
   if (!hasAnyContent) return null;
 
   const isBlockWorld = Boolean(style.blockHighlightBg);
+  const activeExpr = activeLineIdx >= 0 ? expressions[activeLineIdx] : undefined;
+  // Emotional lines (shouts, exclamations, repeats) land bigger; whispers smaller.
+  const activeScale =
+    Math.round((1 + (motion.activeScale - 1) * Math.min(1.4, activeExpr?.intensity ?? 1)) * 10000) / 10000;
 
   return (
     <div
+      className="lyr-root"
+      data-lyr-style={textStyle}
+      data-lyr-motion={motion.id}
       style={{
         position: 'relative',
         width: '100%',
@@ -1044,6 +1083,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
         fontKerning: 'normal',
         textRendering: 'optimizeLegibility',
         WebkitFontSmoothing: 'antialiased',
+        ...rootVars,
       }}
     >
       {/* Compact Top-Right Lyrics Option Strip (Hidden when HUD is hidden — lyrics stay visible!) */}
@@ -1273,8 +1313,11 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                   opacity={opacity}
                   theme={theme}
                   style={style}
-                  latinFont={resolvedLatinFont}
-                  latinWeight={resolvedWeight}
+                  font={font}
+                  textStyle={textStyle}
+                  morphAxes={morphAxes}
+                  activeScale={isActive ? activeScale : 1}
+                  activeShift={isActive ? motion.activeShift : 0}
                   isMostlyCjk={isMostlyCjk}
                   isBlockWorld={isBlockWorld}
                   showTranslations={showTranslations}
@@ -1319,139 +1362,47 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                 return <div key={idx} style={{ height: 14 }} />;
               }
               const isSectionHeader = /^\[.*\]$/.test(trimmed);
+              if (isSectionHeader) {
+                return (
+                  <p
+                    key={idx}
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 11,
+                      letterSpacing: '0.14em',
+                      textTransform: 'uppercase',
+                      lineHeight: 1.8,
+                      color: style.activeAccent,
+                      marginTop: 14,
+                      textShadow: '0 2px 10px rgba(6, 5, 14, 0.92)',
+                      userSelect: 'text',
+                    }}
+                  >
+                    {trimmed}
+                  </p>
+                );
+              }
               return (
                 <p
                   key={idx}
+                  className="lyr-plain"
                   style={{
-                    fontFamily: isSectionHeader
-                      ? 'var(--font-mono)'
-                      : isMostlyCjk
-                        ? 'var(--font-body)'
-                        : resolvedLatinFont,
-                    fontSize: isSectionHeader ? 11 : isMostlyCjk ? 22 : 28,
-                    letterSpacing: isSectionHeader ? '0.14em' : '0em',
-                    textTransform: isSectionHeader ? 'uppercase' : 'none',
-                    lineHeight: isSectionHeader ? 1.8 : 1.42,
-                    color: isSectionHeader ? style.activeAccent : style.activeText,
-                    marginTop: isSectionHeader ? 14 : 0,
-                    textShadow: '0 2px 10px rgba(6, 5, 14, 0.92)',
+                    fontFamily: isMostlyCjk ? 'var(--font-body)' : font.family,
+                    fontWeight: isMostlyCjk ? 500 : font.weight,
+                    fontSize: isMostlyCjk ? 22 : Math.round(28 * font.sizeScale),
+                    letterSpacing: isMostlyCjk ? '0em' : font.tracking,
+                    lineHeight: textStyle === 'plate' ? 1.62 : 1.42,
+                    color: style.activeText,
                     userSelect: 'text',
                   }}
                 >
-                  {trimmed}
+                  <span>{trimmed}</span>
                 </p>
               );
             })}
           </div>
         </div>
       )}
-
-      {/* Per-word sweep styles. The lit layer is clipped per frame (paint-only clip-path, no
-          masks or background-clip, which glitch on the ANGLE D3D11 compositor). */}
-      <style>{`
-        .synapse-lyrics-scroll::-webkit-scrollbar { display: none; }
-
-        .lyr-row { position: relative; will-change: transform; }
-        .lyr-inner {
-          transition:
-            opacity 520ms ease,
-            transform 640ms ${EASE_OUT_EXPO},
-            border-color 360ms ease;
-        }
-        .lyr-list[data-browsing='1'] .lyr-inner { opacity: 0.86 !important; }
-
-        .lyr-text {
-          text-shadow: 0 2px 10px rgba(6, 5, 14, 0.9), 0 1px 2px rgba(0, 0, 0, 0.9);
-          transition: color 420ms ease;
-        }
-        .lyr-g { display: inline-block; white-space: nowrap; }
-        .lyr-w {
-          position: relative;
-          display: inline-block;
-          transform-origin: 50% 85%;
-        }
-        .lyr-inner:not([data-active='1']) .lyr-w {
-          transition: transform 560ms ${EASE_OUT_EXPO};
-        }
-        .lyr-lit {
-          position: absolute;
-          inset: 0;
-          padding: inherit;
-          color: var(--syl-lit);
-          clip-path: ${CLIP_HIDDEN};
-          opacity: 0;
-          pointer-events: none;
-          user-select: none;
-          text-shadow: 0 2px 10px rgba(6, 5, 14, 0.94), 0 1px 2px rgba(0, 0, 0, 0.96);
-          transition: opacity 560ms ease, background-color 180ms ease, color 300ms ease,
-            text-shadow 300ms ease, box-shadow 180ms ease;
-        }
-        .lyr-inner[data-active='1'] .lyr-lit {
-          opacity: 1;
-          transition: opacity 180ms ease, background-color 180ms ease, color 300ms ease,
-            text-shadow 300ms ease, box-shadow 180ms ease;
-        }
-        .lyr-w[data-state='singing'] .lyr-lit {
-          color: var(--syl-accent);
-          text-shadow: 0 0 16px var(--syl-glow), 0 2px 10px rgba(6, 5, 14, 0.94);
-        }
-        .lyr-w[data-long='1'][data-state='singing'] .lyr-lit {
-          text-shadow: 0 0 22px var(--syl-glow), 0 0 8px var(--syl-glow), 0 2px 10px rgba(6, 5, 14, 0.94);
-        }
-        .lyr-text--nous_os .lyr-w[data-state='singing'] .lyr-lit,
-        .lyr-text--te_deck .lyr-w[data-state='singing'] .lyr-lit {
-          box-shadow: inset 0 -2px 0 var(--syl-under);
-        }
-        .lyr-text--rgb .lyr-lit,
-        .lyr-text--rgb .lyr-w[data-state='singing'] .lyr-lit {
-          text-shadow: -1.5px 0 0 rgba(0, 240, 255, 0.88), 1.5px 0 0 rgba(255, 46, 136, 0.88), 0 2px 12px rgba(6, 3, 16, 0.96);
-        }
-
-        /* Block worlds: the highlight block itself sweeps across the word being sung */
-        .lyr-text--block .lyr-w { padding: 0 0.12em; }
-        .lyr-text--block .lyr-w[data-state='singing'] .lyr-lit {
-          background-color: var(--syl-block-bg);
-          color: var(--syl-block-ink);
-          text-shadow: none;
-        }
-        .lyr-text--acid_riso .lyr-w[data-state='singing'] .lyr-lit {
-          box-shadow: 0 2px 0 #FF2A85;
-        }
-
-        .lyr-breath {
-          display: inline-flex;
-          align-items: center;
-          gap: 10px;
-          letter-spacing: 0.06em;
-          pointer-events: none;
-          animation: lyr-breath-in 600ms ${EASE_OUT_EXPO} both;
-        }
-        .lyr-breath--intro { position: absolute; left: 0; bottom: calc(100% + 10px); }
-        .lyr-breath--gap { position: absolute; top: calc(100% + 4px); }
-        .lyr-dots { display: inline-flex; gap: 6px; }
-        .lyr-dots i {
-          width: 6px;
-          height: 6px;
-          display: inline-block;
-          animation: lyr-dot 1.6s ease-in-out infinite;
-        }
-        .lyr-dots i:nth-child(2) { animation-delay: 0.2s; }
-        .lyr-dots i:nth-child(3) { animation-delay: 0.4s; }
-        @keyframes lyr-dot {
-          0%, 100% { opacity: 0.25; transform: scale(0.8); }
-          50% { opacity: 1; transform: scale(1.15); }
-        }
-        @keyframes lyr-breath-in {
-          from { opacity: 0; transform: translate3d(0, 4px, 0); }
-          to { opacity: 1; transform: translate3d(0, 0, 0); }
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-          .lyr-row, .lyr-inner, .lyr-w, .lyr-lit { transition: none !important; }
-          .lyr-w { transform: none !important; }
-          .lyr-dots i, .lyr-breath { animation: none !important; }
-        }
-      `}</style>
     </div>
   );
 });

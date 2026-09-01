@@ -38,6 +38,7 @@ import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { AddToPlaylistButton } from '../views/_shared';
 import { LyricsOverlay, getLyricsVeilBackground, type LyricsVeilLayout } from './LyricsOverlay';
+import { useLyricsPrefs } from './lyrics/lyricsPrefs';
 import { formatSeekTime, hideSeekHover, showSeekHover, wheelSeek } from '../chrome/SeekAssist';
 import {
   VisualizerControls,
@@ -64,7 +65,6 @@ const STUDIO_INSPECTOR_CLEARANCE = 348;
 const VOLUME_STEPS = 8;
 const STAGE_LYRICS_PREF_KEY = 'synapse_stage_lyrics_pref';
 const STAGE_LAYOUT_PREF_KEY = 'synapse_stage_layout_mode';
-const STAGE_FONT_PREF_KEY = 'synapse_stage_lyrics_font';
 let persistedLyricsPref: boolean | null = null;
 
 function readStageLayoutPref(): StageLayoutMode {
@@ -75,16 +75,6 @@ function readStageLayoutPref(): StageLayoutMode {
     // ignore
   }
   return 'plaque';
-}
-
-function readLyricsFontPref(): LyricsFontMode {
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STAGE_FONT_PREF_KEY) : null;
-    if (raw === 'serif' || raw === 'grotesk' || raw === 'auto') return raw;
-  } catch {
-    // ignore
-  }
-  return 'auto';
 }
 
 function readPersistedLyricsPref(): boolean {
@@ -304,9 +294,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const [stageLayoutMode, setStageLayoutModeState] = useState<StageLayoutMode>(() =>
     readStageLayoutPref()
   );
-  const [lyricsFontMode, setLyricsFontModeState] = useState<LyricsFontMode>(() =>
-    readLyricsFontPref()
-  );
+  // Lyrics font / text style / motion live in the lyrics prefs store (persisted there)
+  const lyricsFontMode = useLyricsPrefs((s) => s.font);
   const isLyricsMode = hasDisplayableLyrics && lyricsVisible;
 
   const setStageLayoutMode = useCallback((mode: StageLayoutMode) => {
@@ -314,17 +303,6 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STAGE_LAYOUT_PREF_KEY, mode);
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const setLyricsFontMode = useCallback((mode: LyricsFontMode) => {
-    setLyricsFontModeState(mode);
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STAGE_FONT_PREF_KEY, mode);
       }
     } catch {
       // ignore
@@ -748,7 +726,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const topBarHeight =
     stageLayoutMode === 'plaque' ? 0 : theme === 'nous_os' ? 32 : theme === 'art_flood' ? 36 : 34;
   const resolvedLyricsFont: LyricsFontMode =
-    lyricsFontMode === 'auto' && stageLayoutMode === 'plaque' ? 'serif' : lyricsFontMode;
+    lyricsFontMode === 'auto' && stageLayoutMode === 'plaque' ? 'instrument-serif' : lyricsFontMode;
 
   // Responsive viewport detection so narrow non-fullscreen windows & vertical monitors NEVER overlap Monet identity & lyrics
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() => ({
@@ -1340,8 +1318,6 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         onToggleLyrics={handleToggleLyrics}
         stageLayoutMode={stageLayoutMode}
         onSetStageLayoutMode={setStageLayoutMode}
-        lyricsFontMode={lyricsFontMode}
-        onSetLyricsFontMode={setLyricsFontMode}
       />
     </div>
   );
@@ -1394,10 +1370,9 @@ const StageWindowControls: React.FC<StageWindowControlsProps> = ({
         display: 'flex',
         height,
         overflow: 'hidden',
-        background: inBar ? 'transparent' : 'rgba(12, 11, 22, 0.88)',
-        backdropFilter: inBar ? undefined : 'blur(14px)',
-        border: inBar ? '1px solid transparent' : '1px solid rgba(244, 241, 234, 0.24)',
-        boxShadow: inBar ? 'none' : '0 8px 28px rgba(0, 0, 0, 0.55)',
+        // Bare glyphs that blend into the art; only the hovered button gets a soft wash.
+        background: 'transparent',
+        borderRadius: 'var(--radius-btn)',
         opacity: shown ? 1 : 0,
         transform: shown || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, -8px, 0)',
         pointerEvents: shown ? 'auto' : 'none',
@@ -1408,7 +1383,7 @@ const StageWindowControls: React.FC<StageWindowControlsProps> = ({
     >
       <button
         type="button"
-        className="stage-caption-btn"
+        className={`stage-caption-btn${inBar ? '' : ' stage-caption-btn--float'}`}
         tabIndex={shown ? 0 : -1}
         onClick={(e) => {
           e.currentTarget.blur();
@@ -1422,7 +1397,7 @@ const StageWindowControls: React.FC<StageWindowControlsProps> = ({
       </button>
       <button
         type="button"
-        className="stage-caption-btn"
+        className={`stage-caption-btn${inBar ? '' : ' stage-caption-btn--float'}`}
         tabIndex={shown ? 0 : -1}
         onClick={(e) => {
           e.currentTarget.blur();
@@ -1436,7 +1411,7 @@ const StageWindowControls: React.FC<StageWindowControlsProps> = ({
       </button>
       <button
         type="button"
-        className="stage-caption-btn stage-caption-btn--close"
+        className={`stage-caption-btn stage-caption-btn--close${inBar ? '' : ' stage-caption-btn--float'}`}
         tabIndex={shown ? 0 : -1}
         onClick={() => void bridge.windowClose()}
         aria-label="Close"

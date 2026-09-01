@@ -19,6 +19,7 @@ Spotify, NetEase and your local FLAC library in one native Windows app, with a l
 </p>
 
 <p>
+  <a href="https://github.com/deusalter/synapse/releases/latest"><b>Download</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#getting-started">Getting started</a> ·
@@ -100,11 +101,15 @@ Most players are a list of files with a play button, or a web app locked to one 
 
 ## Getting started
 
+### Download
+
+Grab the latest installer from **[Releases](https://github.com/deusalter/synapse/releases/latest)** and run `SYNAPSE_<version>_x64-setup.exe`. No admin rights needed. The app isn't code-signed yet, so Windows SmartScreen will warn you: choose **More info → Run anyway**.
+
 ### Requirements
 - Windows 10 (2004 or later) or Windows 11, with the WebView2 runtime (preinstalled on Windows 11)
 - For building: Rust stable (MSVC) with the Visual Studio 2022 C++ build tools, and Node.js 22+
 
-### Build and run
+### Build from source
 
 ```powershell
 git clone https://github.com/deusalter/synapse.git

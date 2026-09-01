@@ -9,7 +9,9 @@ use crate::models::{
     ProviderStatus, RepeatMode, ScanReport, SearchResults, SpotifyHomePayload, SpotifySyncReport,
     Track,
 };
-use crate::providers::spotify::KV_SPOTIFY_LAST_SYNC_KEY;
+use crate::providers::spotify::{SessionHealth, KV_SPOTIFY_LAST_SYNC_KEY};
+
+const SPOTIFY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(60);
 use crate::providers::{local, ProviderHub};
 use rand::Rng;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -46,6 +48,7 @@ pub struct AppState {
     spotify_sync_in_flight: AtomicBool,
     album_prewarm_in_flight: AtomicBool,
     shutdown_done: AtomicBool,
+    self_weak: std::sync::OnceLock<std::sync::Weak<AppState>>,
 }
 
 impl AppState {
@@ -92,7 +95,9 @@ impl AppState {
             spotify_sync_in_flight: AtomicBool::new(false),
             album_prewarm_in_flight: AtomicBool::new(false),
             shutdown_done: AtomicBool::new(false),
+            self_weak: std::sync::OnceLock::new(),
         });
+        let _ = state.self_weak.set(Arc::downgrade(&state));
 
         // Wire natural track-ended auto-advance callback
         let weak = Arc::downgrade(&state);
@@ -128,6 +133,18 @@ impl AppState {
             }
         });
 
+        // Spotify sessions die on sleep / network drops; revive them from stored credentials
+        // so library and catalog playback keep using full tracks instead of 30s previews.
+        let st_watch = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(SPOTIFY_WATCHDOG_INTERVAL);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                st_watch.ensure_spotify_session(true).await;
+            }
+        });
+
         // 100ms playback telemetry, session persistence & social/SMTC ticker for tight lyrics sync
         let st_tick = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
@@ -137,6 +154,27 @@ impl AppState {
                 st_tick.tick_playback();
             }
         });
+    }
+
+    /// Returns whether a live Spotify session is available, reconnecting a dead one first.
+    /// A reconnect opens a new player, so its event channel gets a fresh listener.
+    async fn ensure_spotify_session(&self, only_if_previously_connected: bool) -> bool {
+        match self
+            .providers
+            .spotify
+            .ensure_session(&self.db, only_if_previously_connected)
+            .await
+        {
+            SessionHealth::Connected => true,
+            SessionHealth::Reconnected => {
+                if let Some(st) = self.self_weak.get().and_then(|w| w.upgrade()) {
+                    st.spawn_spotify_event_listener();
+                }
+                self.emit_provider_status().await;
+                true
+            }
+            SessionHealth::Unavailable => false,
+        }
     }
 
     pub fn spawn_spotify_event_listener(self: &Arc<Self>) {
@@ -854,7 +892,7 @@ impl AppState {
                     .stream_uri
                     .clone()
                     .unwrap_or_else(|| format!("spotify:track:{}", track.provider_id));
-                let connected = self.providers.spotify.is_connected_fast();
+                let connected = self.ensure_spotify_session(false).await;
                 if self.is_play_gen_stale(my_gen) {
                     return Ok(self.snapshot());
                 }
@@ -944,7 +982,7 @@ impl AppState {
             ProviderKind::Deezer | ProviderKind::Musicbrainz => {
                 // Auto-upgrade Deezer/MusicBrainz catalog tracks to full 320kbps Spotify playback
                 // whenever Spotify Premium is connected.
-                let sp_connected = self.providers.spotify.is_connected_fast();
+                let sp_connected = self.ensure_spotify_session(false).await;
                 if self.is_play_gen_stale(my_gen) {
                     return Ok(self.snapshot());
                 }
@@ -1000,9 +1038,25 @@ impl AppState {
                 if backend_used == ActiveBackend::None {
                     if let Some(ref preview) = track.preview_url {
                         if !preview.is_empty() {
-                            match self
+                            let mut attempt = self
                                 .play_http_url_guarded(preview.clone(), seed, my_gen)
+                                .await;
+                            // Stored Deezer preview links expire after ~15 minutes: fetch a fresh one.
+                            if attempt.is_err() && track.provider == ProviderKind::Deezer {
+                                if let Some(fresh) = crate::providers::discovery::fresh_deezer_preview_url(
+                                    &self.providers.http,
+                                    &track.provider_id,
+                                )
                                 .await
+                                {
+                                    if self.is_play_gen_stale(my_gen) {
+                                        return Ok(self.snapshot());
+                                    }
+                                    track.preview_url = Some(fresh.clone());
+                                    attempt = self.play_http_url_guarded(fresh, seed, my_gen).await;
+                                }
+                            }
+                            match attempt
                             {
                                 Ok(Some(dur)) => {
                                     if dur > 0 {

@@ -27,6 +27,22 @@ const KV_WEB_API_TOKEN_KEY: &str = "spotify_web_api_token";
 pub const KV_SPOTIFY_LAST_SYNC_KEY: &str = "spotify_last_sync_ts";
 
 #[cfg(feature = "spotify-native")]
+/// Result of [`SpotifyManager::ensure_session`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionHealth {
+    /// The existing session is alive.
+    Connected,
+    /// The session had died and a fresh one was opened: its player event channel is new.
+    Reconnected,
+    /// No usable session (never connected, no credentials, or reconnect failed).
+    Unavailable,
+}
+
+#[cfg(feature = "spotify-native")]
+const RECONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(20);
+#[cfg(feature = "spotify-native")]
+const RECONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 const PATHFINDER_URL: &str = "https://api-partner.spotify.com/pathfinder/v1/query";
 #[cfg(feature = "spotify-native")]
 const PATHFINDER_SEARCH_HASH: &str =
@@ -373,6 +389,8 @@ mod native {
         connected_flag: AtomicBool,
         last_volume_bits: AtomicU32,
         resolve_cache: RwLock<HashMap<String, ResolveCacheEntry>>,
+        reconnect_lock: AsyncMutex<()>,
+        last_reconnect_attempt: std::sync::Mutex<Option<Instant>>,
     }
 
     impl SpotifyManager {
@@ -385,6 +403,61 @@ mod native {
                 connected_flag: AtomicBool::new(false),
                 last_volume_bits: AtomicU32::new(u32::MAX),
                 resolve_cache: RwLock::new(HashMap::new()),
+                reconnect_lock: AsyncMutex::new(()),
+                last_reconnect_attempt: std::sync::Mutex::new(None),
+            }
+        }
+
+        /// Makes sure a live session exists, reconnecting from stored credentials when the
+        /// previous one died (sleep, network drop, server-side expiry). Without this a dead
+        /// session stays dead until restart and catalog tracks silently fall back to 30s previews.
+        /// `only_if_previously_connected` skips the attempt when no session was ever opened.
+        pub async fn ensure_session(
+            &self,
+            db: &Database,
+            only_if_previously_connected: bool,
+        ) -> SessionHealth {
+            {
+                let guard = self.state.lock().await;
+                match guard.as_ref() {
+                    Some(active) if !active.session.is_invalid() => {
+                        self.connected_flag.store(true, Ordering::Release);
+                        return SessionHealth::Connected;
+                    }
+                    Some(_) => self.connected_flag.store(false, Ordering::Release),
+                    None if only_if_previously_connected => return SessionHealth::Unavailable,
+                    None => {}
+                }
+            }
+
+            let _reconnecting = self.reconnect_lock.lock().await;
+            // Another caller may have reconnected while we waited.
+            {
+                let guard = self.state.lock().await;
+                if let Some(active) = guard.as_ref() {
+                    if !active.session.is_invalid() {
+                        self.connected_flag.store(true, Ordering::Release);
+                        return SessionHealth::Connected;
+                    }
+                }
+            }
+            if let Ok(mut last) = self.last_reconnect_attempt.lock() {
+                if last.is_some_and(|t| t.elapsed() < RECONNECT_COOLDOWN) {
+                    return SessionHealth::Unavailable;
+                }
+                *last = Some(Instant::now());
+            }
+
+            match tokio::time::timeout(RECONNECT_TIMEOUT, self.try_restore_session(db)).await {
+                Ok(Ok(true)) => {
+                    info!("Spotify session was dead; reconnected from stored credentials");
+                    SessionHealth::Reconnected
+                }
+                Ok(_) => SessionHealth::Unavailable,
+                Err(_) => {
+                    warn!("Spotify reconnect timed out");
+                    SessionHealth::Unavailable
+                }
             }
         }
 
@@ -2624,6 +2697,14 @@ mod stub {
 
         pub fn is_connected_fast(&self) -> bool {
             false
+        }
+
+        pub async fn ensure_session(
+            &self,
+            _db: &Database,
+            _only_if_previously_connected: bool,
+        ) -> SessionHealth {
+            SessionHealth::Unavailable
         }
 
         pub fn set_pcm_tap(&self, _callback: PcmTapCallback) {}

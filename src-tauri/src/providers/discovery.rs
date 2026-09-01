@@ -793,6 +793,20 @@ async fn fetch_deezer_json(http: &reqwest::Client, url: &str) -> Result<Value, S
     Ok(val)
 }
 
+/// Deezer signs preview links for ~15 minutes; this fetches a fresh one for a track id.
+pub async fn fresh_deezer_preview_url(http: &reqwest::Client, track_id: &str) -> Option<String> {
+    if track_id.is_empty() || !track_id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let val = fetch_deezer_json(http, &format!("https://api.deezer.com/track/{track_id}"))
+        .await
+        .ok()?;
+    val.get("preview")
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+}
+
 async fn fetch_deezer_chart_albums(
     http: &reqwest::Client,
     limit: usize,

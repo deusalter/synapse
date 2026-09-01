@@ -239,6 +239,7 @@ impl PlaybackDecoder {
                 hint.mime_type(mime.trim());
             }
         }
+        let bytes = strip_leading_id3v2(bytes);
         self.start_source(Box::new(Cursor::new(bytes)), hint)
     }
 
@@ -1054,4 +1055,56 @@ fn run_playback_worker(
     shared.is_playing.store(false, Ordering::Release);
     let _ = stream.pause();
     drop(stream);
+}
+
+
+/// Drops a leading ID3v2 tag from an in-memory stream. Catalog previews (Deezer)
+/// ship an empty ID3v2.4 header that symphonia's tag reader rejects with
+/// "out of bounds", failing the whole probe. Stream metadata comes from the
+/// provider, so the tag carries nothing we need.
+fn strip_leading_id3v2(mut bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.len() < 10 || &bytes[..3] != b"ID3" {
+        return bytes;
+    }
+    let size_bytes = &bytes[6..10];
+    if size_bytes.iter().any(|b| b & 0x80 != 0) {
+        return bytes;
+    }
+    let size = size_bytes
+        .iter()
+        .fold(0usize, |acc, b| (acc << 7) | (*b as usize));
+    let has_footer = bytes[3] == 4 && bytes[5] & 0x10 != 0;
+    let end = 10 + size + if has_footer { 10 } else { 0 };
+    if end >= bytes.len() {
+        return bytes;
+    }
+    bytes.drain(..end);
+    bytes
+}
+
+#[cfg(test)]
+mod id3_strip_tests {
+    use super::strip_leading_id3v2;
+
+    #[test]
+    fn strips_empty_id3v24_header() {
+        let mut data = b"ID3\x04\0\0\0\0\0\0".to_vec();
+        data.extend_from_slice(&[0xFF, 0xFB, 0x92, 0x64]);
+        assert_eq!(strip_leading_id3v2(data), vec![0xFF, 0xFB, 0x92, 0x64]);
+    }
+
+    #[test]
+    fn strips_sized_tag() {
+        let mut data = b"ID3\x03\0\0\0\0\0\x03abc".to_vec();
+        data.extend_from_slice(&[0xFF, 0xFB]);
+        assert_eq!(strip_leading_id3v2(data), vec![0xFF, 0xFB]);
+    }
+
+    #[test]
+    fn leaves_untagged_and_truncated_data() {
+        let plain = vec![0xFF, 0xFB, 0x92, 0x64];
+        assert_eq!(strip_leading_id3v2(plain.clone()), plain);
+        let truncated = b"ID3\x04\0\0\0\0\x7f\x7f".to_vec();
+        assert_eq!(strip_leading_id3v2(truncated.clone()), truncated);
+    }
 }

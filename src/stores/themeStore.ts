@@ -1,7 +1,12 @@
+import { flushSync } from 'react-dom';
 import { create } from 'zustand';
 import type { AppSettings, ArtworkMode, SensoryLevel, ThemeId } from '../types/synapse';
 import { DEFAULT_ALBUM_PALETTE, type AlbumPalette, type Rgb01 } from '../services/artPipeline';
 import { bridge } from '../services/bridge';
+
+type ViewTransitionDocument = Document & {
+  startViewTransition?: (update: () => void) => unknown;
+};
 
 export const THEME_ORDER: ThemeId[] = [
   'nous_os',
@@ -97,8 +102,24 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const spotA = state.hasAlbumSpotOverride ? state.activeSpotA : defaults.spotA;
     const spotB = state.hasAlbumSpotOverride ? state.activeSpotB : defaults.spotB;
 
-    applyThemeToDom(theme, state.sensoryLevel, spotA, spotB);
-    set({ theme, activeSpotA: spotA, activeSpotB: spotB });
+    const apply = () => {
+      applyThemeToDom(theme, state.sensoryLevel, spotA, spotB);
+      set({ theme, activeSpotA: spotA, activeSpotB: spotB });
+    };
+
+    // Cross-fade between worlds instead of swapping the whole shell in one frame.
+    const doc = typeof document !== 'undefined' ? (document as ViewTransitionDocument) : null;
+    const canCrossFade =
+      theme !== state.theme &&
+      Boolean(doc?.startViewTransition) &&
+      doc?.visibilityState === 'visible' &&
+      state.sensoryLevel !== 'hyperfocus' &&
+      !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (canCrossFade && doc?.startViewTransition) {
+      doc.startViewTransition(() => flushSync(apply));
+    } else {
+      apply();
+    }
 
     if (persist) {
       void bridge.patchSettings({ theme }).catch(() => {});

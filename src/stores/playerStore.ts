@@ -22,7 +22,11 @@ import { useThemeStore } from './themeStore';
 import { useVisualizerStore } from './visualizerStore';
 import { useNavigationStore } from './navigationStore';
 
+export const TOAST_EXIT_MS = 260;
+
 export interface ToastItem extends ToastEvent {
+  /** Set while the toast plays its exit animation, just before removal. */
+  leaving?: boolean;
   id: string;
   createdAt: number;
 }
@@ -906,7 +910,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     dismissToast: (id) => {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+      const target = get().toasts.find((t) => t.id === id);
+      if (!target || target.leaving) return;
+      // Play the exit (slide out, then collapse) before removing it.
+      set((s) => ({ toasts: s.toasts.map((t) => (t.id === id ? { ...t, leaving: true } : t)) }));
+      setTimeout(() => {
+        set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+      }, TOAST_EXIT_MS);
     },
   };
 });

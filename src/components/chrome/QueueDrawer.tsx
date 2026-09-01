@@ -1,3 +1,4 @@
+import { usePresence } from '../../hooks/usePresence';
 import React, { useEffect, useState } from 'react';
 import {
   ArrowDown,
@@ -58,7 +59,9 @@ export const QueueDrawer: React.FC = () => {
     }
   }, [queueDrawerOpen]);
 
-  if (!queueDrawerOpen) return null;
+  const presence = usePresence(queueDrawerOpen, 180);
+  if (!presence.mounted) return null;
+  const closing = presence.closing;
 
   const upNextEntries = queue
     .map((track, index) => ({ track, index }))
@@ -114,6 +117,7 @@ export const QueueDrawer: React.FC = () => {
       {/* Click-away scrim */}
       <div
         aria-hidden="true"
+        className={closing ? 'synapse-fade-out' : 'synapse-fade-in'}
         onClick={() => setQueueDrawer(false)}
         style={{
           position: 'fixed',
@@ -131,7 +135,7 @@ export const QueueDrawer: React.FC = () => {
       <aside
         role="dialog"
         aria-label="Up Next"
-        className="print-plate synapse-drawer-enter"
+        className={`print-plate ${closing ? 'synapse-drawer-exit' : 'synapse-drawer-enter'}`}
         style={{
           position: 'fixed',
           top: drawerTop,

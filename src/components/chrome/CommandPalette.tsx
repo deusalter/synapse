@@ -1,3 +1,4 @@
+import { usePresence } from '../../hooks/usePresence';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
@@ -398,7 +399,9 @@ export const CommandPalette: React.FC = () => {
     el?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex]);
 
-  if (!open) return null;
+  const presence = usePresence(open, 140);
+  if (!presence.mounted) return null;
+  const closing = presence.closing;
 
   const executeItem = (item: PaletteItem) => {
     setCommandPalette(false);
@@ -436,6 +439,7 @@ export const CommandPalette: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-label="Search and Command Palette"
+      className={closing ? 'synapse-fade-out' : 'synapse-fade-in'}
       onClick={() => setCommandPalette(false)}
       style={{
         position: 'fixed',
@@ -450,7 +454,7 @@ export const CommandPalette: React.FC = () => {
       }}
     >
       <div
-        className="print-plate synapse-modal-enter"
+        className={`print-plate ${closing ? 'synapse-modal-exit' : 'synapse-modal-enter'}`}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
         style={{

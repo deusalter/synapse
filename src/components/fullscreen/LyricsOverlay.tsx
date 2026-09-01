@@ -494,6 +494,7 @@ const LyricRow = React.memo(function LyricRow({
 
         {showRomanization && line.romanization && (
           <span
+            className="synapse-rise-in"
             style={{
               display: 'block',
               fontFamily: 'var(--font-body)',
@@ -548,6 +549,7 @@ const LyricRow = React.memo(function LyricRow({
 
         {showTranslations && line.translation && (
           <span
+            className="synapse-rise-in"
             style={{
               display: 'block',
               fontFamily:
@@ -1042,8 +1044,10 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
       }}
     >
       {/* Compact Top-Right Lyrics Option Strip (Hidden when HUD is hidden — lyrics stay visible!) */}
-      {!hideControls && (
+      {/* Kept mounted so it fades with the rest of the HUD */}
+      {(
         <div
+          aria-hidden={hideControls || undefined}
           style={{
             position: 'absolute',
             top: 14,
@@ -1055,7 +1059,10 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
             border: style.stripBorder,
             boxShadow: style.stripShadow,
             borderRadius: style.stripRadius,
-            pointerEvents: 'auto',
+            pointerEvents: hideControls ? 'none' : 'auto',
+            opacity: hideControls ? 0 : 1,
+            transform: hideControls ? 'translate3d(0, -6px, 0)' : 'none',
+            transition: 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
             clipPath:
               theme === 'tdr_y2k'
                 ? 'polygon(0 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%)'

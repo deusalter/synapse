@@ -1,3 +1,4 @@
+import { usePresence } from '../../hooks/usePresence';
 import { beginWindowDrag, isWindowDragTarget } from '../../services/windowDrag';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -153,7 +154,9 @@ function isEditableTextInput(target: EventTarget | null): boolean {
   return false;
 }
 
-const STAGE_EXIT_MS = 280;
+const STAGE_EXIT_MS = 340;
+const LYRICS_EXIT_MS = 260;
+const LYRICS_DIP_MS = 150;
 
 export const FullscreenStage: React.FC = () => {
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
@@ -502,12 +505,10 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     setShowRomanization(!showRomanization);
   }, [setShowRomanization, showRomanization]);
 
+  // Exit only closes the visualizer; the window keeps whatever fullscreen state it has.
   const handleExit = useCallback(() => {
     setControlsOpen(false);
     setHudVisible(true);
-    void bridge.windowIsFullscreen().then((fs) => {
-      if (fs) void bridge.windowSetFullscreen(false);
-    });
     setFullscreen(false);
   }, [setControlsOpen, setFullscreen, setHudVisible]);
 
@@ -528,9 +529,18 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           setControlsOpen(false);
           setHudVisible(true);
           wakeHud();
-        } else {
-          handleExit();
+          return;
         }
+        // Step down one level at a time: OS fullscreen first, then the visualizer.
+        void bridge.windowIsFullscreen().then((fs) => {
+          if (closingRef.current) return;
+          if (fs) {
+            void bridge.windowSetFullscreen(false).then(() => setIsOsFullscreen(false));
+            wakeHud();
+          } else {
+            handleExit();
+          }
+        });
         return;
       }
 
@@ -744,13 +754,50 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   }, [isLyricsMode, lyricsVeilLayout]);
 
   // Compute safe Lyrics Stage bounds per world & viewport orientation
+  // When the HUD hides or shows, the lyrics column moves to a different box. Fade it
+  // out, move it while invisible, then fade it back in, instead of teleporting.
+  const [lyricsLayoutHud, setLyricsLayoutHud] = useState<boolean>(hudVisible);
+  const [lyricsDipping, setLyricsDipping] = useState<boolean>(false);
+  useEffect(() => {
+    if (hudVisible === lyricsLayoutHud) {
+      setLyricsDipping(false);
+      return;
+    }
+    // Side-deck worlds with no top bar keep the same box either way: nothing to hide.
+    const boxMoves = isCompactOrPortrait || !isSideDeckWorld || topBarHeight !== 0;
+    if (reduceMotion || !showLyricsStage || !boxMoves) {
+      setLyricsLayoutHud(hudVisible);
+      return;
+    }
+    setLyricsDipping(true);
+    const timer = setTimeout(() => {
+      setLyricsLayoutHud(hudVisible);
+      setLyricsDipping(false);
+    }, LYRICS_DIP_MS);
+    return () => clearTimeout(timer);
+  }, [hudVisible, isCompactOrPortrait, isSideDeckWorld, lyricsLayoutHud, reduceMotion, showLyricsStage, topBarHeight]);
+
+  const lyricsPresence = usePresence(showLyricsStage, LYRICS_EXIT_MS);
+
+  // HUD-hidden extras (restore bar, song identity, bottom seek strip) ease in and out with the HUD.
+  const restoreBarShown = !hudVisible && (hudAwake || hudHovered);
+  const monetPresence = usePresence(!hudVisible && Boolean(currentTrack), 200);
+  const lastMonetTrackRef = useRef(currentTrack);
+  if (currentTrack) lastMonetTrackRef.current = currentTrack;
+  const monetTrack = currentTrack ?? lastMonetTrackRef.current;
+  const seekStripPresence = usePresence(!closing && (!hudVisible || stageLayoutMode === 'plaque'), 160);
+  const lastLyricsRef = useRef(matchedLyrics);
+  if (matchedLyrics) lastLyricsRef.current = matchedLyrics;
+  const renderedLyrics = matchedLyrics ?? lastLyricsRef.current;
+
   const lyricsStageStyle: React.CSSProperties = useMemo(() => {
-    const rightPad = controlsOpen && hudVisible ? STUDIO_INSPECTOR_CLEARANCE : 0;
+    const layoutHud = lyricsLayoutHud;
+    const rightPad = controlsOpen && layoutHud ? STUDIO_INSPECTOR_CLEARANCE : 0;
 
     // On narrow windows or vertical monitors, stack cleanly vertically so identity/plaque & lyrics NEVER collide!
     if (isCompactOrPortrait) {
-      const topReserve = !hudVisible ? 128 : topBarHeight;
-      const bottomReserve = !hudVisible
+      const topReserve = !layoutHud ? 128 : topBarHeight;
+      const bottomReserve = !layoutHud
         ? 16
         : stageLayoutMode === 'plaque'
           ? 216
@@ -766,22 +813,28 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         zIndex: 210,
         pointerEvents: 'auto',
         overflow: 'hidden',
-        transition: reduceMotion ? 'none' : 'right 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+        opacity: lyricsDipping ? 0 : 1,
+        transition: reduceMotion
+          ? 'none'
+          : `right 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${lyricsDipping ? LYRICS_DIP_MS : 260}ms ease`,
       };
     }
 
     // Wide landscape: whenever HUD is hidden OR in side-deck worlds, guarantee a strict non-overlapping left column
-    if (isSideDeckWorld || !hudVisible) {
+    if (isSideDeckWorld || !layoutHud) {
       return {
         position: 'absolute',
-        top: hudVisible ? topBarHeight : 0,
+        top: layoutHud ? topBarHeight : 0,
         left: 'clamp(400px, 34vw, 464px)',
         right: rightPad,
         bottom: 0,
         zIndex: 210,
         pointerEvents: 'auto',
         overflow: 'hidden',
-        transition: reduceMotion ? 'none' : 'right 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+        opacity: lyricsDipping ? 0 : 1,
+        transition: reduceMotion
+          ? 'none'
+          : `right 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${lyricsDipping ? LYRICS_DIP_MS : 260}ms ease`,
       };
     }
     const bottomReserve =
@@ -795,9 +848,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       zIndex: 210,
       pointerEvents: 'auto',
       overflow: 'hidden',
-      transition: reduceMotion ? 'none' : 'right 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+      opacity: lyricsDipping ? 0 : 1,
+        transition: reduceMotion
+          ? 'none'
+          : `right 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${lyricsDipping ? LYRICS_DIP_MS : 260}ms ease`,
     };
-  }, [controlsOpen, hudVisible, isCompactOrPortrait, isSideDeckWorld, reduceMotion, stageLayoutMode, theme, topBarHeight]);
+  }, [controlsOpen, lyricsLayoutHud, lyricsDipping, isCompactOrPortrait, isSideDeckWorld, reduceMotion, stageLayoutMode, theme, topBarHeight]);
 
   const commonControls = {
     theme,
@@ -857,7 +913,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         animation: reduceMotion
           ? undefined
           : closing
-            ? `synapse-stage-exit ${STAGE_EXIT_MS}ms cubic-bezier(0.4, 0, 0.2, 1) both`
+            ? `synapse-stage-exit ${STAGE_EXIT_MS}ms cubic-bezier(0.33, 0, 0.2, 1) both`
             : 'synapse-stage-enter 320ms cubic-bezier(0.16, 1, 0.3, 1) both',
       }}
     >
@@ -874,9 +930,17 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           from { opacity: 0; }
           to { opacity: 1; }
         }
+        @keyframes synapse-veil-out {
+          from { opacity: 1; }
+          to { opacity: 0; }
+        }
+        @keyframes synapse-lyrics-in {
+          from { opacity: 0; transform: translate3d(0, 10px, 0); }
+          to { opacity: 1; transform: none; }
+        }
         @keyframes synapse-stage-exit {
           from { opacity: 1; transform: scale(1); }
-          to { opacity: 0; transform: scale(1.008); }
+          to { opacity: 0; transform: scale(1.018); }
         }
         @keyframes synapse-monet-settle {
           from {
@@ -919,9 +983,13 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       />
 
       {/* FLOATING RESTORE BAR WHEN HUD IS HIDDEN (Mouse Move Reveals Immediately — Zero Cursor Lock) */}
-      {!hudVisible && (
+      {/* Kept mounted so it fades in when the HUD hides and out when it returns */}
+      {!closing && (
         <div
-          onMouseEnter={() => setHudHovered(true)}
+          aria-hidden={hudVisible || undefined}
+          onMouseEnter={() => {
+            if (!hudVisible) setHudHovered(true);
+          }}
           onMouseLeave={() => setHudHovered(false)}
           style={{
             position: 'absolute',
@@ -936,15 +1004,17 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             backdropFilter: 'blur(14px)',
             border: '1px solid rgba(244, 241, 234, 0.24)',
             boxShadow: '0 8px 28px rgba(0, 0, 0, 0.55)',
-            opacity: hudAwake || hudHovered ? 1 : 0,
+            opacity: restoreBarShown ? 1 : 0,
             transform:
-              hudAwake || hudHovered || reduceMotion
+              restoreBarShown || reduceMotion
                 ? 'translate3d(0, 0, 0)'
                 : 'translate3d(0, -6px, 0)',
-            pointerEvents: hudAwake || hudHovered ? 'auto' : 'none',
+            pointerEvents: restoreBarShown ? 'auto' : 'none',
+            // Fully hidden (not focusable) while the HUD itself is up, after the fade ends.
+            visibility: hudVisible ? 'hidden' : 'visible',
             transition: reduceMotion
               ? 'none'
-              : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+              : `opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear ${hudVisible ? 180 : 0}ms`,
           }}
         >
           <button
@@ -1010,7 +1080,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
               e.currentTarget.blur();
               handleExit();
             }}
-            title="Exit Fullscreen (Esc)"
+            title="Exit Visualizer (Esc)"
             style={{
               height: 28,
               padding: '0 11px',
@@ -1068,7 +1138,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       )}
 
       {/* KINETIC LYRICS STAGE (Keyed by trackId so stale lyrics NEVER glitch or overlay!) */}
-      {showLyricsStage && matchedLyrics && (
+      {lyricsPresence.mounted && renderedLyrics && (
         <div
           aria-hidden="true"
           className="synapse-lyrics-veil"
@@ -1078,16 +1148,32 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             zIndex: 205,
             pointerEvents: 'none',
             background: getLyricsVeilBackground(theme, lyricsVeilLayout),
-            animation: reduceMotion ? undefined : 'synapse-veil-in 600ms ease both',
+            animation: reduceMotion
+              ? undefined
+              : lyricsPresence.closing
+                ? `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
+                : 'synapse-veil-in 600ms ease both',
           }}
         />
       )}
 
-      {showLyricsStage && matchedLyrics && (
+      {lyricsPresence.mounted && renderedLyrics && (
         <div style={lyricsStageStyle}>
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              pointerEvents: lyricsPresence.closing ? 'none' : undefined,
+              animation: reduceMotion
+                ? undefined
+                : lyricsPresence.closing
+                  ? `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
+                  : 'synapse-lyrics-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both',
+            }}
+          >
           <LyricsOverlay
-            key={matchedLyrics.trackId}
-            lyrics={matchedLyrics}
+            key={renderedLyrics.trackId}
+            lyrics={renderedLyrics}
             showTranslations={showTranslations}
             showRomanization={showRomanization}
             onToggleTranslations={handleToggleTranslations}
@@ -1098,19 +1184,25 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             fontOverride={resolvedLyricsFont}
             hideControls={!hudVisible}
           />
+          </div>
         </div>
       )}
 
       {/* FOLIA MONET-INSPIRED ALWAYS-VISIBLE SONG IDENTITY (Shown whenever HUD controls are hidden so you ALWAYS know what song is playing!) */}
-      {!hudVisible && currentTrack && (
+      {monetPresence.mounted && monetTrack && (
+        <div
+          className={monetPresence.closing ? 'synapse-fade-out' : undefined}
+          style={{ position: 'absolute', inset: 0, zIndex: 215, pointerEvents: 'none' }}
+        >
         <MonetIdentityOverlay
-          currentTrack={currentTrack}
+          currentTrack={monetTrack}
           artworkMode={artworkMode}
           progressPct={progressPct}
           hasLyrics={showLyricsStage}
           compact={isCompactOrPortrait}
           reduceMotion={reduceMotion}
         />
+        </div>
       )}
 
       {/* WORLD-NATIVE BOTTOM PLAYER DECK / MINI-WINDOW OR MATTE EDITORIAL PLAQUE (kept mounted so HUD hide transitions smoothly) */}
@@ -1141,7 +1233,11 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       )}
 
       {/* FULL-WIDTH BOTTOM-EDGE SEEK STRIP: always reachable, even with the HUD hidden */}
-      {!closing && (!hudVisible || stageLayoutMode === 'plaque') && (
+      {seekStripPresence.mounted && (
+        <div
+          className={seekStripPresence.closing ? 'synapse-fade-out' : 'synapse-fade-in'}
+          style={{ position: 'absolute', inset: 0, zIndex: 232, pointerEvents: 'none' }}
+        >
         <StageSeekStrip
           accent={stageLayoutMode === 'plaque' ? '#FF4D2A' : STAGE_SEEK_ACCENT[theme]}
           awake={hudAwake || hudHovered || isScrubbing}
@@ -1152,6 +1248,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           onCommit={handleScrubCommit}
           onActivity={wakeHud}
         />
+        </div>
       )}
 
       {/* WORLD-NATIVE FLOATING SHADER LAB / PATCH STUDIO WINDOW ([C]) */}

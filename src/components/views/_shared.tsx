@@ -1,3 +1,4 @@
+import { usePresence } from '../../hooks/usePresence';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ListStart,
@@ -178,6 +179,7 @@ interface AddToPlaylistPopoverProps {
   align: 'right' | 'left';
   wrapRef: React.RefObject<HTMLDivElement | null>;
   onClose: () => void;
+  closing?: boolean;
 }
 
 const AddToPlaylistPopover: React.FC<AddToPlaylistPopoverProps> = ({
@@ -187,6 +189,7 @@ const AddToPlaylistPopover: React.FC<AddToPlaylistPopoverProps> = ({
   align,
   wrapRef,
   onClose,
+  closing = false,
 }) => {
   const playlists = usePlayerStore((s) => s.playlists);
   const addTrackToPlaylist = usePlayerStore((s) => s.addTrackToPlaylist);
@@ -288,7 +291,7 @@ const AddToPlaylistPopover: React.FC<AddToPlaylistPopoverProps> = ({
 
   return (
     <div
-      className="print-plate print-plate--offset synapse-popover-enter"
+      className={`print-plate print-plate--offset ${closing ? 'synapse-popover-exit' : 'synapse-popover-enter'}`}
       style={{
         position: 'absolute',
         ...(placement === 'up'
@@ -444,6 +447,7 @@ const AddToPlaylistButtonInner: React.FC<AddToPlaylistButtonProps> = ({
   buttonStyle,
 }) => {
   const [open, setOpen] = useState(false);
+  const popoverPresence = usePresence(open, 120);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   const targetCount = tracks ? tracks.length : track ? 1 : 0;
@@ -492,7 +496,7 @@ const AddToPlaylistButtonInner: React.FC<AddToPlaylistButtonProps> = ({
         {label && <span>{label}</span>}
       </button>
 
-      {open && (
+      {popoverPresence.mounted && (
         <AddToPlaylistPopover
           track={track}
           tracks={tracks}
@@ -500,6 +504,7 @@ const AddToPlaylistButtonInner: React.FC<AddToPlaylistButtonProps> = ({
           align={align}
           wrapRef={wrapRef}
           onClose={handleClose}
+          closing={popoverPresence.closing}
         />
       )}
     </div>

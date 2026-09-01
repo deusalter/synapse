@@ -1,3 +1,4 @@
+import { usePresence } from '../../hooks/usePresence';
 import React, { useMemo } from 'react';
 import { RotateCcw, X, Radio, Type, Eye, EyeOff, Languages, AlignLeft } from 'lucide-react';
 import type { AudioCaptureMode, DitherMode, ThemeId, VisualizerFamily } from '../../types/synapse';
@@ -7,6 +8,8 @@ import { useThemeStore } from '../../stores/themeStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { ditherField } from '../../services/ditherField';
 
+
+const STUDIO_EXIT_MS = 150;
 export type StageLayoutMode = 'world' | 'plaque';
 export type LyricsFontMode = 'auto' | 'serif' | 'grotesk';
 
@@ -344,6 +347,7 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
   const theme = useThemeStore((s) => s.theme);
   const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
   const reduceMotion = sensoryLevel === 'hyperfocus' || ditherField.isReducedMotion();
+  const presence = usePresence(open, STUDIO_EXIT_MS);
   const st = useMemo(() => getStudioPalette(theme), [theme]);
 
   const family = useVisualizerStore((s) => s.family);
@@ -387,7 +391,8 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
         ]
       : null;
 
-  if (!open) return null;
+  if (!presence.mounted) return null;
+  const closing = presence.closing;
 
   const sectionHeaderStyle: React.CSSProperties = {
     display: 'flex',
@@ -452,9 +457,12 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
+        pointerEvents: closing ? 'none' : undefined,
         animation: reduceMotion
           ? undefined
-          : 'synapse-studio-drawer-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both',
+          : closing
+            ? `synapse-studio-drawer-out ${STUDIO_EXIT_MS}ms cubic-bezier(0.4, 0, 1, 1) both`
+            : 'synapse-studio-drawer-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both',
         clipPath: st.chamfered
           ? 'polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px)'
           : undefined,
@@ -1004,6 +1012,16 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
 
       {/* World-adapted range fader styles */}
       <style>{`
+        @keyframes synapse-studio-drawer-out {
+          from {
+            opacity: 1;
+            transform: translate3d(0, 0, 0);
+          }
+          to {
+            opacity: 0;
+            transform: translate3d(10px, 6px, 0);
+          }
+        }
         @keyframes synapse-studio-drawer-in {
           from {
             opacity: 0;

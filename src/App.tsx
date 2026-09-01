@@ -1,3 +1,4 @@
+import { usePresence } from './hooks/usePresence';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, FileAudio, X } from 'lucide-react';
 import type { NavRoute } from './types/synapse';
@@ -166,6 +167,7 @@ export default function App() {
   const mainRef = useRef<HTMLElement | null>(null);
   const didMountRouteRef = useRef(false);
   const [dragOver, setDragOver] = useState(false);
+  const dragPresence = usePresence(dragOver, 160);
   const [lastLibraryTab, setLastLibraryTab] = useState<LibraryTab>(
     currentRoute.view === 'library' && currentRoute.tab ? currentRoute.tab : 'albums'
   );
@@ -500,8 +502,10 @@ export default function App() {
 
   const renderActiveView = () => (
     <>
+      {/* Animations restart when display flips back from none, so Library enters like other views */}
       <div
         aria-hidden={!isLibrary || undefined}
+        className="synapse-view-enter"
         style={{ display: isLibrary ? 'block' : 'none', minHeight: '100%' }}
       >
         <ViewErrorBoundary resetKey="library-persistent">
@@ -642,9 +646,10 @@ export default function App() {
       <SeekHoverBubble />
 
       {/* Global Drag-and-Drop Overlay */}
-      {dragOver && (
+      {dragPresence.mounted && (
         <div
           aria-live="assertive"
+          className={dragPresence.closing ? 'synapse-fade-out' : 'synapse-fade-in'}
           style={{
             position: 'fixed',
             inset: 0,
@@ -723,7 +728,6 @@ export default function App() {
             zIndex: 9500,
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
             maxWidth: 360,
             pointerEvents: 'none',
           }}
@@ -731,9 +735,20 @@ export default function App() {
           {toasts.map((toast) => {
             const accentColor = TOAST_ACCENT_COLOR[toast.level] ?? TOAST_ACCENT_COLOR.info;
             return (
+              // Grid row collapse lets the toasts above glide down when one leaves.
               <div
                 key={toast.id}
-                className="print-plate synapse-toast-enter"
+                style={{
+                  display: 'grid',
+                  gridTemplateRows: toast.leaving ? '0fr' : '1fr',
+                  paddingTop: toast.leaving ? 0 : 8,
+                  transition:
+                    'grid-template-rows 200ms cubic-bezier(0.4, 0, 0.2, 1) 60ms, padding-top 200ms cubic-bezier(0.4, 0, 0.2, 1) 60ms',
+                }}
+              >
+              <div style={{ minHeight: 0, overflowY: toast.leaving ? 'clip' : 'visible' }}>
+              <div
+                className={`print-plate ${toast.leaving ? 'synapse-toast-exit' : 'synapse-toast-enter'}`}
                 style={{
                   pointerEvents: 'auto',
                   display: 'flex',
@@ -771,6 +786,8 @@ export default function App() {
                 >
                   <X size={14} />
                 </button>
+              </div>
+              </div>
               </div>
             );
           })}

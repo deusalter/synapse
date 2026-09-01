@@ -1,3 +1,4 @@
+import { usePresence } from '../../hooks/usePresence';
 import { beginWindowDrag, isWindowDragTarget, toggleWindowZoom } from '../../services/windowDrag';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -89,6 +90,7 @@ export const TitleBar: React.FC = () => {
   // Spotify-style inline live search dropdown state (never yanks you away to a separate page!)
   const [searchValue, setSearchValue] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const searchPresence = usePresence(searchOpen, 120);
   const [searchProvider, setSearchProvider] = useState<SearchProviderTab>('all');
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
@@ -1163,11 +1165,11 @@ export const TitleBar: React.FC = () => {
       </header>
 
       {/* SPOTIFY-STYLE INLINE INSTANT SEARCH DROPDOWN (Never leaves your current screen!) */}
-      {searchOpen && popoverRect && (
+      {searchPresence.mounted && popoverRect && (
         <div
           ref={popoverRef}
           data-no-drag="true"
-          className="print-plate synapse-popover-enter"
+          className={`print-plate ${searchPresence.closing ? 'synapse-popover-exit' : 'synapse-popover-enter'}`}
           style={{
             position: 'fixed',
             left: popoverRect.left,

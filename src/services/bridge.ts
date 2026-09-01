@@ -4,6 +4,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { withWindowVeil } from './windowVeil';
 import type {
   AlbumDetail,
   AlbumSummary,
@@ -1878,7 +1879,7 @@ export async function windowMinimize(): Promise<void> {
 
 export async function windowToggleMaximize(): Promise<void> {
   if (!isTauriRuntime()) return;
-  await getCurrentWindow().toggleMaximize();
+  await withWindowVeil(() => getCurrentWindow().toggleMaximize());
 }
 
 export async function windowIsMaximized(): Promise<boolean> {
@@ -1909,7 +1910,9 @@ export async function windowIsFullscreen(): Promise<boolean> {
 
 export async function windowSetFullscreen(fullscreen: boolean): Promise<void> {
   if (isTauriRuntime()) {
-    await getCurrentWindow().setFullscreen(fullscreen);
+    const win = getCurrentWindow();
+    if ((await win.isFullscreen().catch(() => !fullscreen)) === fullscreen) return;
+    await withWindowVeil(() => win.setFullscreen(fullscreen));
     return;
   }
   if (typeof document !== 'undefined') {

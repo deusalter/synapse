@@ -1,5 +1,6 @@
 import { cursorPosition, getCurrentWindow, PhysicalPosition } from '@tauri-apps/api/window';
 import { isTauriRuntime } from './bridge';
+import { withWindowVeil } from './windowVeil';
 
 // Window dragging for the frameless window.
 //
@@ -100,9 +101,9 @@ export async function toggleWindowZoom(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   const win = getCurrentWindow();
   if (await win.isFullscreen().catch(() => false)) {
-    await win.setFullscreen(false);
+    await withWindowVeil(() => win.setFullscreen(false));
     return false;
   }
-  await win.toggleMaximize();
+  await withWindowVeil(() => win.toggleMaximize());
   return win.isMaximized();
 }

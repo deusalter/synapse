@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { prefersReducedMotion } from '../../hooks/usePresence';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Disc3, Play } from 'lucide-react';
 import type { ArtworkMode } from '../../types/synapse';
 import { renderDitheredArtwork } from '../../services/artPipeline';
@@ -152,6 +153,8 @@ export function prewarmArtworkUrls(
   }
 }
 
+const ART_FADE_MS = 240;
+
 const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
   url,
   alt,
@@ -247,9 +250,35 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
       : activeSourceUrl;
 
   const isAlreadyLoaded = Boolean(displaySrc && loadedArtUrls.has(displaySrc));
+
+  // Cross-fade: a new image fades in over the previous one (which stays underneath
+  // only until the new one has loaded), instead of a hard swap on track change or
+  // when the dithered render replaces the raw image.
+  const [revealedSrc, setRevealedSrc] = useState<string | null>(() =>
+    isAlreadyLoaded ? displaySrc : null
+  );
+  const lastRevealedRef = useRef<string | null>(revealedSrc);
+  const [underSrc, setUnderSrc] = useState<string | null>(null);
+  const fadeArt = !prefersReducedMotion();
+
+  useLayoutEffect(() => {
+    if (!displaySrc || displaySrc === lastRevealedRef.current) return;
+    if (!fadeArt) {
+      setRevealedSrc(displaySrc);
+      return;
+    }
+    setUnderSrc(lastRevealedRef.current);
+    // Never let the old art outstay a slow load.
+    const timer = setTimeout(() => setUnderSrc(null), 900);
+    return () => clearTimeout(timer);
+  }, [displaySrc, fadeArt]);
+
   const handleImgLoad = useCallback(() => {
     if (displaySrc) {
       markArtUrlLoaded(displaySrc);
+      lastRevealedRef.current = displaySrc;
+      setRevealedSrc(displaySrc);
+      setTimeout(() => setUnderSrc(null), ART_FADE_MS + 40);
     }
   }, [displaySrc]);
 
@@ -289,6 +318,23 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
         justifyContent: 'center',
       }}
     >
+      {hasValidImage && underSrc && underSrc !== displaySrc && (
+        <img
+          aria-hidden="true"
+          src={underSrc}
+          alt=""
+          draggable={false}
+          className={effectiveMode !== 'raw' ? 'pixelated' : undefined}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+          }}
+        />
+      )}
       {hasValidImage ? (
         <img
           src={displaySrc!}
@@ -304,7 +350,14 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
             height: '100%',
             objectFit: 'cover',
             display: 'block',
-            transition: onQuickPlay ? 'transform 220ms ease' : undefined,
+            position: 'relative',
+            opacity: !fadeArt || revealedSrc === displaySrc ? 1 : 0,
+            transition: [
+              onQuickPlay ? 'transform 220ms ease' : null,
+              fadeArt && revealedSrc === displaySrc ? `opacity ${ART_FADE_MS}ms ease` : null,
+            ]
+              .filter(Boolean)
+              .join(', ') || undefined,
             transform: onQuickPlay && hovered ? 'scale(1.025)' : 'scale(1)',
           }}
         />

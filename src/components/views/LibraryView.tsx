@@ -512,7 +512,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* TAB 1: SAVED ALBUMS */}
       {tab === 'albums' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <section className="synapse-view-enter" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ position: 'relative', width: '100%', maxWidth: 340 }}>
               <Search
@@ -588,7 +588,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* TAB 2: LIKED TRACKS */}
       {tab === 'tracks' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <section className="synapse-view-enter" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
             <div style={{ display: 'inline-flex', alignItems: 'stretch' }}>
               <button
@@ -771,7 +771,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* TAB 3: PLAYLISTS */}
       {tab === 'playlists' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <section className="synapse-view-enter" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <form
             onSubmit={handleCreatePlaylist}
             className="print-plate print-plate--offset"
@@ -965,7 +965,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* TAB 4: LOCAL FOLDERS & ALBUMS */}
       {tab === 'local' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        <section className="synapse-view-enter" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div className="print-plate print-plate--offset" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1267,7 +1267,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* TAB 5: LISTENING HISTORY */}
       {tab === 'history' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <section className="synapse-view-enter" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Clock size={16} style={{ color: 'var(--accent-primary)' }} />

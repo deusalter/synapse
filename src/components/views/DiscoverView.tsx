@@ -469,6 +469,8 @@ export const DiscoverView: React.FC = () => {
             </div>
 
             <div
+              key={activeFeatured.id}
+              className="synapse-rise-in"
               style={{
                 display: 'flex',
                 flexDirection: 'column',

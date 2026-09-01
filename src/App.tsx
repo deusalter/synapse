@@ -635,11 +635,9 @@ export default function App() {
       {/* Overlays */}
       {theme !== 'nous_os' && <QueueDrawer />}
       <CommandPalette />
-      {fullscreenOpen && (
-        <ViewErrorBoundary resetKey="fullscreen-stage">
-          <FullscreenStage />
-        </ViewErrorBoundary>
-      )}
+      <ViewErrorBoundary resetKey="fullscreen-stage">
+        <FullscreenStage />
+      </ViewErrorBoundary>
 
       {/* Global Drag-and-Drop Overlay */}
       {dragOver && (

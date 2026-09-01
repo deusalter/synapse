@@ -61,8 +61,29 @@ pub async fn fetch_lyrics(
             return doc;
         }
     } else {
-        let lrc_doc = fetch_lrclib_lyrics(client, track).await;
+        // Query both concurrently so the NetEase lookup never adds latency on top of LRCLIB.
+        // NetEase is capped so an unreachable region can't stall lyrics for long.
+        let (lrc_doc, netease_doc) = tokio::join!(
+            fetch_lrclib_lyrics(client, track),
+            async {
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(5_000),
+                    fetch_netease_lyrics(client, track),
+                )
+                .await
+                .ok()
+                .flatten()
+            }
+        );
+
         if let Some(mut doc) = lrc_doc.clone() {
+            if doc.has_line_sync && !doc.has_word_sync && !doc.is_instrumental {
+                // LRCLIB only carries line timing. Borrow real word-by-word timing from
+                // NetEase YRC when (and only when) its lines line up with LRCLIB's master.
+                if let Some(netease_doc) = netease_doc.as_ref() {
+                    adopt_aligned_word_timing(&mut doc, netease_doc);
+                }
+            }
             if doc.is_instrumental || doc.has_line_sync || doc.has_word_sync {
                 finalize_document(&mut doc);
                 db.set_cached_lyrics(&cache_key, &doc);
@@ -72,7 +93,7 @@ pub async fn fetch_lyrics(
 
         // Fall back to NetEase only if LRCLIB had no synced lyrics
         let mut netease_plain_fallback: Option<LyricsDocument> = None;
-        if let Some(mut doc) = fetch_netease_lyrics(client, track).await {
+        if let Some(mut doc) = netease_doc {
             if doc.has_line_sync || doc.has_word_sync || doc.is_instrumental {
                 finalize_document(&mut doc);
                 db.set_cached_lyrics(&cache_key, &doc);
@@ -105,10 +126,10 @@ pub async fn fetch_lyrics(
 
 fn lyrics_cache_key(track: &Track) -> String {
     if !track.id.is_empty() {
-        format!("lyrics:v2:{}", track.id)
+        format!("lyrics:v3:{}", track.id)
     } else {
         format!(
-            "lyrics:v2:{}:{}",
+            "lyrics:v3:{}:{}",
             normalize_for_match(&track.artist_name),
             normalize_for_match(&track.title)
         )
@@ -1504,6 +1525,148 @@ fn romanize_chinese(input: &str) -> String {
 // Document Finalization & Utility Helpers
 // ============================================================================
 
+/// Lowercased alphanumeric-only fingerprint of a lyric line (keeps parenthesized backing vocals).
+fn lyric_fingerprint(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Groups syllables into whitespace-delimited words, returning `(start_ms, end_ms)` per word.
+fn group_syllables_into_words(syls: &[LyricSyllable]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut current: Option<(u64, u64)> = None;
+    for syl in syls {
+        if syl.text.starts_with(char::is_whitespace) {
+            if let Some(c) = current.take() {
+                out.push(c);
+            }
+        }
+        if !syl.text.trim().is_empty() {
+            current = Some(match current {
+                Some((s, _)) => (s, syl.end_ms),
+                None => (syl.start_ms, syl.end_ms),
+            });
+        }
+        if syl.text.ends_with(char::is_whitespace) {
+            if let Some(c) = current.take() {
+                out.push(c);
+            }
+        }
+    }
+    if let Some(c) = current {
+        out.push(c);
+    }
+    out
+}
+
+/// Copies word-by-word timing from `source` (NetEase YRC) onto the line-synced `target` (LRCLIB),
+/// but only after verifying both timelines agree on one consistent offset. The target's text and
+/// line timing stay authoritative; word timing is shifted onto its timeline.
+/// Returns the number of lines that received word timing.
+fn adopt_aligned_word_timing(target: &mut LyricsDocument, source: &LyricsDocument) -> usize {
+    const PAIR_WINDOW_MS: i64 = 4_000;
+    const MAX_OFFSET_MS: i64 = 2_500;
+    const CONSISTENCY_MS: i64 = 450;
+
+    if !source.has_word_sync || target.lines.is_empty() || source.lines.is_empty() {
+        return 0;
+    }
+    let src_prints: Vec<String> = source.lines.iter().map(|l| lyric_fingerprint(&l.text)).collect();
+
+    // 1. Pair lines with identical text inside a generous window, collecting timeline offsets
+    let mut pairs: Vec<(usize, usize, i64)> = Vec::new();
+    let mut text_lines = 0usize;
+    for (ti, line) in target.lines.iter().enumerate() {
+        let fp = lyric_fingerprint(&line.text);
+        if fp.is_empty() {
+            continue;
+        }
+        text_lines += 1;
+        let mut best: Option<(usize, i64)> = None;
+        for (si, sfp) in src_prints.iter().enumerate() {
+            if *sfp != fp
+                || source.lines[si].syllables.as_ref().map_or(true, |s| s.is_empty())
+            {
+                continue;
+            }
+            let delta = line.start_ms as i64 - source.lines[si].start_ms as i64;
+            if delta.abs() <= PAIR_WINDOW_MS && best.map_or(true, |(_, d)| delta.abs() < d.abs()) {
+                best = Some((si, delta));
+            }
+        }
+        if let Some((si, delta)) = best {
+            pairs.push((ti, si, delta));
+        }
+    }
+    if pairs.len() < 3 || pairs.len() * 2 < text_lines {
+        return 0;
+    }
+
+    // 2. Both timelines must agree on a single offset (regional masters may be shifted)
+    let mut deltas: Vec<i64> = pairs.iter().map(|p| p.2).collect();
+    deltas.sort_unstable();
+    let median = deltas[deltas.len() / 2];
+    if median.abs() > MAX_OFFSET_MS {
+        return 0;
+    }
+    let consistent = deltas
+        .iter()
+        .filter(|d| (**d - median).abs() <= CONSISTENCY_MS)
+        .count();
+    if consistent * 4 < deltas.len() * 3 {
+        return 0;
+    }
+
+    // 3. Transfer word timing onto the target timeline
+    let shift = |ms: u64| (ms as i64 + median).max(0) as u64;
+    let mut adopted = 0usize;
+    for (ti, si, delta) in pairs {
+        if (delta - median).abs() > CONSISTENCY_MS {
+            continue;
+        }
+        let Some(src_syls) = source.lines[si].syllables.as_ref() else {
+            continue;
+        };
+        let line = &mut target.lines[ti];
+        let words: Vec<&str> = line.text.split_whitespace().collect();
+        let groups = group_syllables_into_words(src_syls);
+        let new_syls: Vec<LyricSyllable> = if words.len() > 1 && groups.len() == words.len() {
+            // Same word count: keep the target's spelling, take source timing per word
+            words
+                .iter()
+                .zip(groups.iter())
+                .enumerate()
+                .map(|(i, (word, &(start, end)))| LyricSyllable {
+                    start_ms: shift(start),
+                    end_ms: shift(end).max(shift(start) + 40),
+                    text: if i + 1 < words.len() {
+                        format!("{word} ")
+                    } else {
+                        (*word).to_string()
+                    },
+                })
+                .collect()
+        } else {
+            src_syls
+                .iter()
+                .map(|s| LyricSyllable {
+                    start_ms: shift(s.start_ms),
+                    end_ms: shift(s.end_ms).max(shift(s.start_ms) + 40),
+                    text: s.text.clone(),
+                })
+                .collect()
+        };
+        line.syllables = Some(new_syls);
+        adopted += 1;
+    }
+    if adopted > 0 {
+        target.has_word_sync = true;
+    }
+    adopted
+}
+
 fn build_doc(
     track_id: &str,
     source: &str,
@@ -1850,6 +2013,44 @@ mod tests {
         assert_eq!(doc.lines[0].translation, None);
         assert_eq!(doc.lines[1].translation, None);
         assert_eq!(doc.language, None);
+    }
+
+    #[test]
+    fn test_adopts_aligned_netease_word_timing_onto_lrclib_lines() {
+        // LRCLIB master (line-only) and a NetEase YRC that runs 300ms early
+        let lrc = parse_lrc(
+            "[00:10.30]Hello there world\n[00:14.30]Second line here\n[00:18.30]Third line now\n[00:22.30]Only on lrclib\n",
+        );
+        let mut target = build_doc("t:1", "lrclib", lrc, None, false);
+        let yrc = "[10000,3000](10000,500,0)hello (10500,600,0)there (11100,900,0)world\n\
+                   [14000,3000](14000,400,0)Second (14400,400,0)line (14800,800,0)here\n\
+                   [18000,3000](18000,700,0)Third (18700,300,0)line (19000,900,0)now";
+        let source = build_doc("t:1", "netease", parse_yrc(yrc), None, false);
+
+        let adopted = adopt_aligned_word_timing(&mut target, &source);
+        assert_eq!(adopted, 3);
+        assert!(target.has_word_sync);
+        let syls = target.lines[0].syllables.as_ref().unwrap();
+        assert_eq!(syls.len(), 3);
+        // LRCLIB spelling kept, NetEase timing shifted +300ms onto the LRCLIB timeline
+        assert_eq!(syls[0].text, "Hello ");
+        assert_eq!(syls[0].start_ms, 10_300);
+        assert_eq!(syls[2].text, "world");
+        assert_eq!(syls[2].end_ms, 12_300);
+        assert!(target.lines[3].syllables.is_none());
+    }
+
+    #[test]
+    fn test_rejects_misaligned_netease_word_timing() {
+        let lrc = parse_lrc("[00:10.00]Alpha beta\n[00:20.00]Gamma delta\n[00:30.00]Epsilon zeta\n");
+        let mut target = build_doc("t:2", "lrclib", lrc, None, false);
+        // Offsets disagree wildly line to line -> different master / bad match
+        let yrc = "[7000,2000](7000,500,0)Alpha (7500,500,0)beta\n\
+                   [20000,2000](20000,500,0)Gamma (20500,500,0)delta\n\
+                   [33500,2000](33500,500,0)Epsilon (34000,500,0)zeta";
+        let source = build_doc("t:2", "netease", parse_yrc(yrc), None, false);
+        assert_eq!(adopt_aligned_word_timing(&mut target, &source), 0);
+        assert!(!target.has_word_sync);
     }
 
     #[test]

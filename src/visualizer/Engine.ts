@@ -104,6 +104,15 @@ interface CompiledProgram {
   uniforms: Record<string, WebGLUniformLocation | null>;
 }
 
+interface PendingProgram {
+  label: string;
+  program: WebGLProgram;
+  frag: WebGLShader;
+  uniformNames: string[];
+  samplers: [string, number][];
+  assign: (prog: CompiledProgram | null) => void;
+}
+
 function disposeTarget(gl: WebGL2RenderingContext, rt: RenderTarget | null): void {
   if (!rt) return;
   gl.deleteFramebuffer(rt.fbo);
@@ -206,6 +215,13 @@ export class SynapseVisualizerEngine {
   private readonly canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext | null = null;
   private resizeObserver: ResizeObserver | null = null;
+
+  // Non-blocking (KHR_parallel_shader_compile) program compilation state
+  private parallelCompileExt: { COMPLETION_STATUS_KHR: number } | null = null;
+  private pendingPrograms: PendingProgram[] = [];
+  private sharedVertShader: WebGLShader | null = null;
+  private readonly readyListeners = new Set<() => void>();
+  private hasSignaledReady = false;
 
   private config: VisualizerConfig;
   private albumPaletteStops: FiveStopPalette;
@@ -515,9 +531,11 @@ export class SynapseVisualizerEngine {
     if (!gl || this.contextLost || this.isDisposed) return;
 
     const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
+    // Layout size (clientWidth) ignores CSS transforms, so the stage's scale-in/out
+    // animations never resize the backing store mid-transition.
     const rect = this.canvas.getBoundingClientRect();
-    const cssW = Math.max(1, Math.floor(rect.width || this.canvas.clientWidth || 1280));
-    const cssH = Math.max(1, Math.floor(rect.height || this.canvas.clientHeight || 720));
+    const cssW = Math.max(1, Math.floor(this.canvas.clientWidth || rect.width || 1280));
+    const cssH = Math.max(1, Math.floor(this.canvas.clientHeight || rect.height || 720));
 
     // Cap backing store at 2560x1440 for crispness + locked 60fps on 4K displays
     let targetW = Math.floor(cssW * dpr);
@@ -557,6 +575,7 @@ export class SynapseVisualizerEngine {
     if (this.isDisposed) return;
     this.stop();
     this.isDisposed = true;
+    this.readyListeners.clear();
 
     this.canvas.removeEventListener('webglcontextlost', this.onContextLostBound, false);
     this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound, false);
@@ -672,47 +691,208 @@ export class SynapseVisualizerEngine {
     return tex;
   }
 
-  private compileShader(gl: WebGL2RenderingContext, type: number, src: string, label: string): WebGLShader | null {
+  private createShaderNoWait(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
     const shader = gl.createShader(type);
     if (!shader) return null;
     gl.shaderSource(shader, src);
+    // NOTE: never query COMPILE_STATUS here: that forces a synchronous driver compile and
+    // stalls the main thread (hundreds of ms on ANGLE D3D11) right as the stage fades in.
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      const log = gl.getShaderInfoLog(shader) || 'Unknown compile error';
-      console.error(`[SYNAPSE Shader Compile Error: ${label}]\n${log}`);
-      gl.deleteShader(shader);
-      return null;
-    }
     return shader;
   }
 
-  private compileProgram(
-    gl: WebGL2RenderingContext,
-    vertShader: WebGLShader,
-    fragSource: string,
-    label: string,
-    uniformNames: string[]
-  ): CompiledProgram | null {
-    const fragShader = this.compileShader(gl, gl.FRAGMENT_SHADER, fragSource, label);
-    if (!fragShader) return null;
+  /**
+   * Queues every shader program for compilation without blocking. With
+   * KHR_parallel_shader_compile the driver compiles/links on worker threads and
+   * pollPendingPrograms() finalizes each program once COMPLETION_STATUS_KHR flips.
+   */
+  private compileAllPrograms(gl: WebGL2RenderingContext): void {
+    this.parallelCompileExt = gl.getExtension('KHR_parallel_shader_compile') as
+      | { COMPLETION_STATUS_KHR: number }
+      | null;
 
-    const program = gl.createProgram();
-    if (!program) {
-      gl.deleteShader(fragShader);
-      return null;
+    const vert = this.createShaderNoWait(gl, gl.VERTEX_SHADER, FULLSCREEN_VERT);
+    if (!vert) return;
+    this.sharedVertShader = vert;
+
+    const queue = (
+      label: string,
+      fragSource: string,
+      uniformNames: string[],
+      samplers: [string, number][],
+      assign: (prog: CompiledProgram | null) => void
+    ) => {
+      const frag = this.createShaderNoWait(gl, gl.FRAGMENT_SHADER, fragSource);
+      const program = frag ? gl.createProgram() : null;
+      if (!frag || !program) {
+        if (frag) gl.deleteShader(frag);
+        assign(null);
+        return;
+      }
+      gl.attachShader(program, vert);
+      gl.attachShader(program, frag);
+      gl.linkProgram(program);
+      this.pendingPrograms.push({ label, program, frag, uniformNames, samplers, assign });
+    };
+
+    queue('MORPH_INIT', MORPHOGENESIS_INIT_FRAG, [], [], (p) => (this.progMorphInit = p));
+    queue(
+      'MORPH_SIM',
+      MORPHOGENESIS_SIM_FRAG,
+      ['u_prevState', 'u_simTexel', 'u_substepIdx'],
+      [['u_prevState', 0]],
+      (p) => (this.progMorphSim = p)
+    );
+    queue(
+      'MORPH_RENDER',
+      MORPHOGENESIS_RENDER_FRAG,
+      ['u_simTex', 'u_simTexel'],
+      [['u_simTex', 0]],
+      (p) => (this.progMorphRender = p)
+    );
+    queue(
+      'TOPO_SIM',
+      TOPOGRAPHY_SIM_FRAG,
+      ['u_prevField', 'u_firstFrame'],
+      [['u_prevField', 0]],
+      (p) => (this.progTopoSim = p)
+    );
+    queue(
+      'TOPO_RENDER',
+      TOPOGRAPHY_RENDER_FRAG,
+      ['u_fieldTex'],
+      [['u_fieldTex', 0]],
+      (p) => (this.progTopoRender = p)
+    );
+    queue('FLUID_INIT', FLUID_INIT_FRAG, [], [], (p) => (this.progFluidInit = p));
+    queue(
+      'FLUID_VEL',
+      FLUID_VEL_FRAG,
+      ['u_velTex', 'u_velTexel'],
+      [['u_velTex', 0]],
+      (p) => (this.progFluidVel = p)
+    );
+    queue(
+      'FLUID_DIV',
+      FLUID_DIV_FRAG,
+      ['u_velTex', 'u_velTexel'],
+      [['u_velTex', 0]],
+      (p) => (this.progFluidDiv = p)
+    );
+    queue(
+      'FLUID_PRESSURE',
+      FLUID_PRESSURE_FRAG,
+      ['u_pressureTex', 'u_divTex', 'u_velTexel'],
+      [
+        ['u_pressureTex', 0],
+        ['u_divTex', 1],
+      ],
+      (p) => (this.progFluidPressure = p)
+    );
+    queue(
+      'FLUID_GRADSUB',
+      FLUID_GRADSUB_FRAG,
+      ['u_velTex', 'u_pressureTex', 'u_velTexel'],
+      [
+        ['u_velTex', 0],
+        ['u_pressureTex', 1],
+      ],
+      (p) => (this.progFluidGradSub = p)
+    );
+    queue(
+      'FLUID_DYE',
+      FLUID_DYE_FRAG,
+      ['u_dyeTex', 'u_velTex'],
+      [
+        ['u_dyeTex', 0],
+        ['u_velTex', 1],
+      ],
+      (p) => (this.progFluidDye = p)
+    );
+    queue(
+      'FLUID_RENDER',
+      FLUID_RENDER_FRAG,
+      ['u_dyeTex', 'u_velTex', 'u_dyeTexel'],
+      [
+        ['u_dyeTex', 0],
+        ['u_velTex', 1],
+      ],
+      (p) => (this.progFluidRender = p)
+    );
+    queue('LATTICE_RAY', LATTICE_RAYMARCH_FRAG, [], [], (p) => (this.progLatticeRay = p));
+    queue(
+      'LATTICE_COMP',
+      LATTICE_COMPOSITE_FRAG,
+      ['u_raymarchTex', 'u_rayTexel'],
+      [['u_raymarchTex', 0]],
+      (p) => (this.progLatticeComp = p)
+    );
+    queue(
+      'CELL_FEEDBACK',
+      CELLULAR_FEEDBACK_FRAG,
+      ['u_prevFeedback', 'u_firstFrame'],
+      [['u_prevFeedback', 0]],
+      (p) => (this.progCellFeedback = p)
+    );
+    queue(
+      'CELL_RENDER',
+      CELLULAR_RENDER_FRAG,
+      ['u_feedbackTex'],
+      [['u_feedbackTex', 0]],
+      (p) => (this.progCellRender = p)
+    );
+    queue(
+      'OPTICAL_PRINT',
+      OPTICAL_PRINT_FRAG,
+      ['u_sceneTex', 'u_prevTex', 'u_blueNoiseTex', 'u_palette', 'u_paletteLab'],
+      [
+        ['u_sceneTex', 0],
+        ['u_prevTex', 1],
+        ['u_blueNoiseTex', 2],
+      ],
+      (p) => (this.progOpticalPrint = p)
+    );
+  }
+
+  /**
+   * Finalizes programs whose parallel compile has completed. Without the KHR extension,
+   * a few programs are finalized per frame so the unavoidable sync stalls are spread out
+   * instead of landing in a single long frame.
+   */
+  private pollPendingPrograms(gl: WebGL2RenderingContext): void {
+    const ext = this.parallelCompileExt;
+    let syncBudget = 3;
+    for (let i = this.pendingPrograms.length - 1; i >= 0; i--) {
+      const pending = this.pendingPrograms[i];
+      if (ext) {
+        if (!gl.getProgramParameter(pending.program, ext.COMPLETION_STATUS_KHR)) continue;
+      } else if (syncBudget-- <= 0) {
+        break;
+      }
+      this.pendingPrograms.splice(i, 1);
+      pending.assign(this.finalizeProgram(gl, pending));
     }
+    if (this.pendingPrograms.length === 0 && this.sharedVertShader) {
+      gl.deleteShader(this.sharedVertShader);
+      this.sharedVertShader = null;
+    }
+  }
 
-    gl.attachShader(program, vertShader);
-    gl.attachShader(program, fragShader);
-    gl.linkProgram(program);
-    gl.deleteShader(fragShader);
+  private finalizeProgram(gl: WebGL2RenderingContext, pending: PendingProgram): CompiledProgram | null {
+    const { program, frag, label, uniformNames, samplers } = pending;
 
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      const log = gl.getProgramInfoLog(program) || 'Unknown link error';
-      console.error(`[SYNAPSE Program Link Error: ${label}]\n${log}`);
+      const fragLog = gl.getShaderInfoLog(frag);
+      const vertLog = this.sharedVertShader ? gl.getShaderInfoLog(this.sharedVertShader) : null;
+      const linkLog = gl.getProgramInfoLog(program);
+      console.error(
+        `[SYNAPSE Shader Program Error: ${label}]\n${fragLog || ''}${vertLog ? `\n[vert] ${vertLog}` : ''}${linkLog ? `\n[link] ${linkLog}` : ''}`
+      );
+      gl.deleteShader(frag);
       gl.deleteProgram(program);
       return null;
     }
+    gl.deleteShader(frag);
 
     // Bind UBO blocks safely (ignore INVALID_INDEX when a pass doesn't reference a block)
     const audioBlock = gl.getUniformBlockIndex(program, 'AudioUniforms');
@@ -732,128 +912,48 @@ export class SynapseVisualizerEngine {
         gl.getUniformLocation(program, `${name}[0]`);
     }
 
+    // Bind fixed sampler texture-unit uniforms ONCE (persists for program lifetime)
+    if (samplers.length > 0) {
+      gl.useProgram(program);
+      this.activeProgram = program;
+      for (let i = 0; i < samplers.length; i++) {
+        const loc = uniforms[samplers[i][0]];
+        if (loc !== null && loc !== undefined) {
+          gl.uniform1i(loc, samplers[i][1]);
+        }
+      }
+    }
+
     return { program, uniforms };
   }
 
-  private compileAllPrograms(gl: WebGL2RenderingContext): void {
-    const vert = this.compileShader(gl, gl.VERTEX_SHADER, FULLSCREEN_VERT, 'FULLSCREEN_VERT');
-    if (!vert) return;
+  /** True once every shader program has finished compiling and the first frame has been drawn. */
+  public isReady(): boolean {
+    return this.hasSignaledReady;
+  }
 
-    this.progMorphInit = this.compileProgram(gl, vert, MORPHOGENESIS_INIT_FRAG, 'MORPH_INIT', []);
-    this.progMorphSim = this.compileProgram(gl, vert, MORPHOGENESIS_SIM_FRAG, 'MORPH_SIM', [
-      'u_prevState',
-      'u_simTexel',
-      'u_substepIdx',
-    ]);
-    this.progMorphRender = this.compileProgram(gl, vert, MORPHOGENESIS_RENDER_FRAG, 'MORPH_RENDER', [
-      'u_simTex',
-      'u_simTexel',
-    ]);
-
-    this.progTopoSim = this.compileProgram(gl, vert, TOPOGRAPHY_SIM_FRAG, 'TOPO_SIM', [
-      'u_prevField',
-      'u_firstFrame',
-    ]);
-    this.progTopoRender = this.compileProgram(gl, vert, TOPOGRAPHY_RENDER_FRAG, 'TOPO_RENDER', [
-      'u_fieldTex',
-    ]);
-
-    this.progFluidInit = this.compileProgram(gl, vert, FLUID_INIT_FRAG, 'FLUID_INIT', []);
-    this.progFluidVel = this.compileProgram(gl, vert, FLUID_VEL_FRAG, 'FLUID_VEL', [
-      'u_velTex',
-      'u_velTexel',
-    ]);
-    this.progFluidDiv = this.compileProgram(gl, vert, FLUID_DIV_FRAG, 'FLUID_DIV', [
-      'u_velTex',
-      'u_velTexel',
-    ]);
-    this.progFluidPressure = this.compileProgram(gl, vert, FLUID_PRESSURE_FRAG, 'FLUID_PRESSURE', [
-      'u_pressureTex',
-      'u_divTex',
-      'u_velTexel',
-    ]);
-    this.progFluidGradSub = this.compileProgram(gl, vert, FLUID_GRADSUB_FRAG, 'FLUID_GRADSUB', [
-      'u_velTex',
-      'u_pressureTex',
-      'u_velTexel',
-    ]);
-    this.progFluidDye = this.compileProgram(gl, vert, FLUID_DYE_FRAG, 'FLUID_DYE', [
-      'u_dyeTex',
-      'u_velTex',
-    ]);
-    this.progFluidRender = this.compileProgram(gl, vert, FLUID_RENDER_FRAG, 'FLUID_RENDER', [
-      'u_dyeTex',
-      'u_velTex',
-      'u_dyeTexel',
-    ]);
-
-    this.progLatticeRay = this.compileProgram(gl, vert, LATTICE_RAYMARCH_FRAG, 'LATTICE_RAY', []);
-    this.progLatticeComp = this.compileProgram(gl, vert, LATTICE_COMPOSITE_FRAG, 'LATTICE_COMP', [
-      'u_raymarchTex',
-      'u_rayTexel',
-    ]);
-
-    this.progCellFeedback = this.compileProgram(gl, vert, CELLULAR_FEEDBACK_FRAG, 'CELL_FEEDBACK', [
-      'u_prevFeedback',
-      'u_firstFrame',
-    ]);
-    this.progCellRender = this.compileProgram(gl, vert, CELLULAR_RENDER_FRAG, 'CELL_RENDER', [
-      'u_feedbackTex',
-    ]);
-
-    this.progOpticalPrint = this.compileProgram(gl, vert, OPTICAL_PRINT_FRAG, 'OPTICAL_PRINT', [
-      'u_sceneTex',
-      'u_prevTex',
-      'u_blueNoiseTex',
-      'u_palette',
-      'u_paletteLab',
-    ]);
-
-    gl.deleteShader(vert);
-
-    // Bind fixed sampler texture-unit uniforms ONCE per program (persists for program lifetime)
-    const bindSamplers = (prog: CompiledProgram | null, pairs: [string, number][]) => {
-      if (!prog) return;
-      gl.useProgram(prog.program);
-      this.activeProgram = prog.program;
-      for (let i = 0; i < pairs.length; i++) {
-        const loc = prog.uniforms[pairs[i][0]];
-        if (loc !== null && loc !== undefined) {
-          gl.uniform1i(loc, pairs[i][1]);
-        }
-      }
+  /** Subscribe to the first fully rendered frame (fires immediately if already reached). */
+  public onReady(fn: () => void): () => void {
+    if (this.hasSignaledReady) {
+      queueMicrotask(fn);
+      return () => {};
+    }
+    this.readyListeners.add(fn);
+    return () => {
+      this.readyListeners.delete(fn);
     };
+  }
 
-    bindSamplers(this.progMorphSim, [['u_prevState', 0]]);
-    bindSamplers(this.progMorphRender, [['u_simTex', 0]]);
-    bindSamplers(this.progTopoSim, [['u_prevField', 0]]);
-    bindSamplers(this.progTopoRender, [['u_fieldTex', 0]]);
-    bindSamplers(this.progFluidVel, [['u_velTex', 0]]);
-    bindSamplers(this.progFluidDiv, [['u_velTex', 0]]);
-    bindSamplers(this.progFluidPressure, [
-      ['u_pressureTex', 0],
-      ['u_divTex', 1],
-    ]);
-    bindSamplers(this.progFluidGradSub, [
-      ['u_velTex', 0],
-      ['u_pressureTex', 1],
-    ]);
-    bindSamplers(this.progFluidDye, [
-      ['u_dyeTex', 0],
-      ['u_velTex', 1],
-    ]);
-    bindSamplers(this.progFluidRender, [
-      ['u_dyeTex', 0],
-      ['u_velTex', 1],
-    ]);
-    bindSamplers(this.progLatticeComp, [['u_raymarchTex', 0]]);
-    bindSamplers(this.progCellFeedback, [['u_prevFeedback', 0]]);
-    bindSamplers(this.progCellRender, [['u_feedbackTex', 0]]);
-    bindSamplers(this.progOpticalPrint, [
-      ['u_sceneTex', 0],
-      ['u_prevTex', 1],
-      ['u_blueNoiseTex', 2],
-    ]);
+  private discardPendingPrograms(gl: WebGL2RenderingContext | null): void {
+    if (gl) {
+      for (const pending of this.pendingPrograms) {
+        gl.deleteShader(pending.frag);
+        gl.deleteProgram(pending.program);
+      }
+      if (this.sharedVertShader) gl.deleteShader(this.sharedVertShader);
+    }
+    this.pendingPrograms.length = 0;
+    this.sharedVertShader = null;
   }
 
   private createRenderTarget(
@@ -1094,6 +1194,7 @@ export class SynapseVisualizerEngine {
     if (!gl) return;
 
     this.disposeFramebuffers(gl);
+    this.discardPendingPrograms(gl);
 
     const programs: (CompiledProgram | null)[] = [
       this.progMorphInit,
@@ -1168,6 +1269,7 @@ export class SynapseVisualizerEngine {
     // so handleContextRestored() -> initWebGL() -> resize() always rebuilds FBOs cleanly.
     this.currSceneFbo = null;
     this.prevSceneFbo = null;
+    this.discardPendingPrograms(null);
 
     this.morphSim = null;
     this.morphInitialized = false;
@@ -1252,9 +1354,24 @@ export class SynapseVisualizerEngine {
     this.lastFrameMs = nowMs;
     const dt = clamp(rawDt > 0 ? rawDt : 0.01667, 0.001, 0.05);
 
+    if (this.pendingPrograms.length > 0) {
+      this.pollPendingPrograms(this.gl);
+      if (this.pendingPrograms.length > 0) {
+        // Shaders still compiling off-thread: keep the main thread free, draw nothing yet
+        return;
+      }
+    }
+
     this.updateGovernor(rawDt, dt);
     this.updateAudioAndState(nowMs, dt);
     this.renderFrame();
+
+    if (!this.hasSignaledReady && this.progOpticalPrint) {
+      this.hasSignaledReady = true;
+      const listeners = Array.from(this.readyListeners);
+      this.readyListeners.clear();
+      for (const fn of listeners) fn();
+    }
   }
 
   private updateGovernor(rawDt: number, dt: number): void {

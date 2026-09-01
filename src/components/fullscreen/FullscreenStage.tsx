@@ -148,16 +148,41 @@ function isEditableTextInput(target: EventTarget | null): boolean {
   return false;
 }
 
+const STAGE_EXIT_MS = 280;
+
 export const FullscreenStage: React.FC = () => {
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
-  if (!fullscreenOpen) return null;
-  return <FullscreenStageActive />;
+  // Stay mounted briefly after close so the stage can fade out instead of vanishing
+  const [lingering, setLingering] = useState<boolean>(false);
+  const wasOpenRef = useRef<boolean>(fullscreenOpen);
+
+  useEffect(() => {
+    if (fullscreenOpen) {
+      wasOpenRef.current = true;
+      setLingering(false);
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    const instant =
+      useThemeStore.getState().sensoryLevel === 'hyperfocus' || ditherField.isReducedMotion();
+    if (instant) return;
+    setLingering(true);
+    const timer = setTimeout(() => setLingering(false), STAGE_EXIT_MS);
+    return () => clearTimeout(timer);
+  }, [fullscreenOpen]);
+
+  if (!fullscreenOpen && !lingering) return null;
+  return <FullscreenStageActive closing={!fullscreenOpen} />;
 };
 
-const FullscreenStageActive: React.FC = () => {
+const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<SynapseVisualizerEngine | null>(null);
   const latestFrameRef = useRef<Float32Array | null>(null);
+  const [visualReady, setVisualReady] = useState<boolean>(false);
+  const closingRef = useRef<boolean>(closing);
+  closingRef.current = closing;
 
   // Store selectors
   const theme = useThemeStore((s) => s.theme);
@@ -380,6 +405,17 @@ const FullscreenStageActive: React.FC = () => {
 
     engine.start();
 
+    // Reveal the canvas only after the first real frame (shaders compile off the main thread).
+    // Fallback timer guarantees the stage never stays dark if WebGL is unavailable.
+    let revealed = false;
+    const reveal = () => {
+      if (revealed) return;
+      revealed = true;
+      requestAnimationFrame(() => setVisualReady(true));
+    };
+    const unsubscribeReady = engine.onReady(reveal);
+    const revealFallback = setTimeout(reveal, 2500);
+
     let rafId = 0;
     let lastPerf = performance.now();
 
@@ -407,6 +443,8 @@ const FullscreenStageActive: React.FC = () => {
     }, 250);
 
     return () => {
+      unsubscribeReady();
+      clearTimeout(revealFallback);
       cancelAnimationFrame(rafId);
       clearInterval(telemetryTimer);
       engine.dispose();
@@ -494,6 +532,7 @@ const FullscreenStageActive: React.FC = () => {
   // 5. Dedicated Fullscreen Keyboard Shortcuts (capture phase, zero Space focus trap)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (closingRef.current) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -644,6 +683,13 @@ const FullscreenStageActive: React.FC = () => {
     }
   }, []);
 
+  const handleLyricSeek = useCallback(
+    (ms: number) => {
+      void seek(ms);
+    },
+    [seek]
+  );
+
   const handleScrubCommit = useCallback(
     (ms: number) => {
       setIsScrubbing(false);
@@ -777,9 +823,12 @@ const FullscreenStageActive: React.FC = () => {
         overflow: 'hidden',
         userSelect: 'none',
         cursor: hideCursor ? 'none' : 'default',
+        pointerEvents: closing ? 'none' : undefined,
         animation: reduceMotion
           ? undefined
-          : 'synapse-stage-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both',
+          : closing
+            ? `synapse-stage-exit ${STAGE_EXIT_MS}ms cubic-bezier(0.4, 0, 0.2, 1) both`
+            : 'synapse-stage-enter 320ms cubic-bezier(0.16, 1, 0.3, 1) both',
       }}
     >
       <style>{`
@@ -788,8 +837,12 @@ const FullscreenStageActive: React.FC = () => {
           cursor: none !important;
         }
         @keyframes synapse-stage-enter {
-          from { opacity: 0; }
-          to { opacity: 1; }
+          from { opacity: 0; transform: scale(1.012); }
+          to { opacity: 1; transform: scale(1); }
+        }
+        @keyframes synapse-stage-exit {
+          from { opacity: 1; transform: scale(1); }
+          to { opacity: 0; transform: scale(1.008); }
         }
         @keyframes synapse-monet-settle {
           from {
@@ -823,6 +876,11 @@ const FullscreenStageActive: React.FC = () => {
           width: '100%',
           height: '100%',
           display: 'block',
+          opacity: visualReady ? 1 : 0,
+          transform: visualReady || reduceMotion ? 'scale(1)' : 'scale(1.035)',
+          transition: reduceMotion
+            ? 'opacity 200ms linear'
+            : 'opacity 900ms cubic-bezier(0.22, 1, 0.36, 1), transform 1400ms cubic-bezier(0.16, 1, 0.3, 1)',
         }}
       />
 
@@ -953,13 +1011,11 @@ const FullscreenStageActive: React.FC = () => {
           <LyricsOverlay
             key={matchedLyrics.trackId}
             lyrics={matchedLyrics}
-            positionMs={positionMs}
-            isPlaying={isPlaying}
             showTranslations={showTranslations}
             showRomanization={showRomanization}
             onToggleTranslations={handleToggleTranslations}
             onToggleRomanization={handleToggleRomanization}
-            onSeek={(ms) => void seek(ms)}
+            onSeek={handleLyricSeek}
             paddingBottom={isCompactOrPortrait ? 24 : isSideDeckWorld ? 64 : 32}
             centered={isCompactOrPortrait || !isSideDeckWorld}
             fontOverride={resolvedLyricsFont}

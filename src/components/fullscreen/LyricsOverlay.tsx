@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LyricLine, LyricsDocument, ThemeId } from '../../types/synapse';
 import { useThemeStore } from '../../stores/themeStore';
+import { usePlayerStore } from '../../stores/playerStore';
+import { buildTimeline, type TimedLine } from './lyricTimeline';
 
 export interface LyricsOverlayProps {
   lyrics: LyricsDocument;
-  positionMs: number;
-  isPlaying: boolean;
   showTranslations: boolean;
   showRomanization: boolean;
   onToggleTranslations?: () => void;
@@ -329,10 +329,257 @@ function getWorldLyricsTheme(theme: ThemeId): WorldLyricsTheme {
   }
 }
 
-export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
+/* ============================================================================
+   LINE ROW (memoized: only rows whose visual state changes re-render)
+   ============================================================================ */
+
+interface LyricRowProps {
+  idx: number;
+  line: LyricLine;
+  timed: TimedLine;
+  isActive: boolean;
+  isPast: boolean;
+  opacity: number;
+  theme: ThemeId;
+  style: WorldLyricsTheme;
+  latinFont: string;
+  latinWeight: number;
+  isMostlyCjk: boolean;
+  isBlockWorld: boolean;
+  showTranslations: boolean;
+  showRomanization: boolean;
+  showInterlude: boolean;
+  showIntro: boolean;
+  onSeekLine: (startMs: number) => void;
+}
+
+const LyricRow = React.memo(function LyricRow({
+  idx,
+  line,
+  timed,
+  isActive,
+  isPast,
+  opacity,
+  theme,
+  style,
+  latinFont,
+  latinWeight,
+  isMostlyCjk,
+  isBlockWorld,
+  showTranslations,
+  showRomanization,
+  showInterlude,
+  showIntro,
+  onSeekLine,
+}: LyricRowProps) {
+  const lineHasCjk = isMostlyCjk || CJK_REGEX.test(line.text);
+
+  // Single stable font size per line: zero glyph re-rasterization, zero reflow on activation
+  const fontSize = line.isBackground
+    ? 20
+    : lineHasCjk
+      ? 30
+      : theme === 'tdr_y2k' || theme === 'acid_riso' || theme === 'prismatic'
+        ? 32
+        : 36;
+
+  const baseColor = isActive ? style.pastText : isPast ? style.pastText : style.upcomingText;
+  const accentLeft = style.borderAccentLeft;
+
+  return (
+    <div className="lyr-row" data-line-idx={idx}>
+      {showIntro && (
+        <div
+          className="lyr-breath lyr-breath--intro"
+          style={{
+            paddingLeft: accentLeft ? 18 : 0,
+            fontFamily:
+              theme === 'tdr_y2k' || theme === 'nous_os'
+                ? 'var(--font-pixel-micro)'
+                : 'var(--font-editorial)',
+            fontStyle: theme === 'art_flood' ? 'italic' : 'normal',
+            fontSize: theme === 'tdr_y2k' || theme === 'nous_os' ? 11 : 17,
+            color: style.activeAccent,
+          }}
+        >
+          <BreathDots color={style.activeAccent} />
+          {theme === 'tdr_y2k' && <span>PRELUDE // SYNC</span>}
+        </div>
+      )}
+
+      <button
+        type="button"
+        className="lyr-inner"
+        data-active={isActive ? '1' : '0'}
+        onClick={() => onSeekLine(line.startMs)}
+        title={`Seek to ${formatStampMs(line.startMs)}`}
+        style={
+          {
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-start',
+            gap: 5,
+            textAlign: 'left',
+            width: '100%',
+            maxWidth: '92%',
+            padding: accentLeft ? '6px 0 6px 18px' : '6px 0',
+            borderLeft: accentLeft
+              ? `3px solid ${isActive ? style.activeAccent : 'transparent'}`
+              : 'none',
+            opacity,
+            transform: isActive ? 'translate3d(6px, 0, 0) scale(1.04)' : 'translate3d(0, 0, 0) scale(1)',
+            transformOrigin: 'left center',
+            cursor: 'pointer',
+            position: 'relative',
+            '--syl-lit': style.activeText,
+            '--syl-accent': style.activeAccent,
+            '--syl-glow': style.activeGlow,
+            '--syl-under': style.activeUnderline ?? 'transparent',
+            '--syl-block-bg': style.blockHighlightBg ?? 'transparent',
+            '--syl-block-ink': style.blockHighlightInk ?? style.activeText,
+          } as React.CSSProperties
+        }
+      >
+        {/* TE Deck / TDR active timestamp micro-annotation (out-of-flow so zero vertical shift) */}
+        {isActive && (theme === 'te_deck' || theme === 'tdr_y2k') && (
+          <span
+            style={{
+              position: 'absolute',
+              top: -10,
+              left: accentLeft ? 18 : 0,
+              fontFamily: theme === 'tdr_y2k' ? 'var(--font-pixel-micro)' : 'var(--font-mono)',
+              fontSize: 9.5,
+              letterSpacing: '0.08em',
+              color: style.secondaryAccent,
+              fontVariantNumeric: 'tabular-nums',
+              pointerEvents: 'none',
+            }}
+          >
+            {formatStampMs(line.startMs)}
+          </span>
+        )}
+
+        {showRomanization && line.romanization && (
+          <span
+            style={{
+              display: 'block',
+              fontFamily: 'var(--font-body)',
+              fontSize: 12,
+              fontWeight: 500,
+              letterSpacing: '0.02em',
+              color: isActive ? style.romanActive : style.romanIdle,
+              lineHeight: 1.38,
+              textShadow: '0 1px 6px rgba(0, 0, 0, 0.9)',
+              userSelect: 'text',
+              transition: 'color 420ms ease',
+            }}
+          >
+            {line.romanization}
+          </span>
+        )}
+
+        <span
+          className={`lyr-text lyr-text--${theme}${isBlockWorld ? ' lyr-text--block' : ''}${
+            style.rgbSplit ? ' lyr-text--rgb' : ''
+          }`}
+          style={{
+            display: 'block',
+            fontFamily: lineHasCjk ? 'var(--font-body)' : latinFont,
+            fontWeight: lineHasCjk ? 600 : latinWeight,
+            fontStyle: line.isBackground ? 'italic' : 'normal',
+            fontSize,
+            lineHeight: lineHasCjk ? 1.36 : 1.18,
+            letterSpacing: lineHasCjk ? '0.01em' : '-0.015em',
+            paddingBottom: 2,
+            color: baseColor,
+            wordBreak: 'break-word',
+            userSelect: 'text',
+          }}
+        >
+          {timed.groups.map((group, gIdx) => (
+            <React.Fragment key={gIdx}>
+              {group.spaceBefore ? ' ' : null}
+              <span className="lyr-g">
+                {group.syllables.map((syl, sIdx) => (
+                  <span key={sIdx} className="lyr-w" data-long={syl.long ? '1' : undefined}>
+                    {syl.text}
+                    <span className="lyr-lit" aria-hidden="true">
+                      {syl.text}
+                    </span>
+                  </span>
+                ))}
+              </span>
+            </React.Fragment>
+          ))}
+        </span>
+
+        {showTranslations && line.translation && (
+          <span
+            style={{
+              display: 'block',
+              fontFamily:
+                theme === 'tdr_y2k' || theme === 'te_deck' ? 'var(--font-body)' : 'var(--font-editorial)',
+              fontStyle: theme === 'tdr_y2k' || theme === 'te_deck' ? 'normal' : 'italic',
+              fontSize: 17,
+              lineHeight: 1.38,
+              color: isActive ? style.translationActive : style.translationIdle,
+              marginTop: 2,
+              textShadow: '0 2px 10px rgba(6, 5, 14, 0.92)',
+              userSelect: 'text',
+              transition: 'color 420ms ease',
+            }}
+          >
+            {line.translation}
+          </span>
+        )}
+
+        {/* Interlude breath indicator: out of flow so it never shifts the lines below */}
+        {showInterlude && (
+          <span
+            className="lyr-breath lyr-breath--gap"
+            style={{ left: accentLeft ? 18 : 0, color: style.activeAccent }}
+          >
+            <BreathDots color={style.activeAccent} />
+          </span>
+        )}
+      </button>
+    </div>
+  );
+});
+
+const BreathDots: React.FC<{ color: string }> = ({ color }) => (
+  <span className="lyr-dots" aria-hidden="true">
+    <i style={{ background: color }} />
+    <i style={{ background: color }} />
+    <i style={{ background: color }} />
+  </span>
+);
+
+/* ============================================================================
+   OVERLAY
+   ============================================================================ */
+
+/** Active line rests ~36% from the top of the lyrics viewport. */
+const FOCAL_RATIO = 0.36;
+const WORD_LIFT_PX = 2.4;
+const CLIP_HIDDEN = 'inset(0 100% 0 0)';
+const CLIP_FULL = 'inset(-0.5em -0.5em -0.5em -0.5em)';
+const EASE_OUT_EXPO = 'cubic-bezier(0.16, 1, 0.3, 1)';
+
+type ScrollMode = 'instant' | 'follow' | 'jump' | 'manual';
+
+interface ActiveWord {
+  w: HTMLElement;
+  lit: HTMLElement;
+  startMs: number;
+  durMs: number;
+  long: boolean;
+  p: number;
+  state: string;
+}
+
+export const LyricsOverlay = React.memo(function LyricsOverlay({
   lyrics,
-  positionMs,
-  isPlaying,
   showTranslations,
   showRomanization,
   onToggleTranslations,
@@ -342,7 +589,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
   centered = false,
   fontOverride = 'auto',
   hideControls = false,
-}) => {
+}: LyricsOverlayProps) {
   const theme = useThemeStore((s) => s.theme);
   const style = useMemo(() => getWorldLyricsTheme(theme), [theme]);
   const resolvedLatinFont =
@@ -352,32 +599,39 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
         ? 'var(--font-display)'
         : style.lyricFontLatin;
   const resolvedWeight =
-    fontOverride === 'serif'
-      ? 400
-      : fontOverride === 'grotesk'
-        ? 700
-        : style.lyricWeightActive;
+    fontOverride === 'serif' ? 400 : fontOverride === 'grotesk' ? 700 : style.lyricWeightActive;
 
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const lineMapRef = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const activeSyllableMapRef = useRef<Map<string, HTMLSpanElement>>(new Map());
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
-  // Anchor refs for zero-re-render 60-144fps position interpolation
-  const anchorPosMsRef = useRef<number>(positionMs);
+  // Position clock: anchored to the player store and interpolated per display frame.
+  // Subscribing directly (instead of via props) keeps the 10Hz playback ticks from
+  // re-rendering the whole lyric sheet.
+  const initialPlayer = usePlayerStore.getState();
+  const anchorPosMsRef = useRef<number>(initialPlayer.positionMs);
   const anchorPerfMsRef = useRef<number>(performance.now());
-  const isPlayingRef = useRef<boolean>(isPlaying);
+  const isPlayingRef = useRef<boolean>(initialPlayer.isPlaying);
 
-  // Manual scroll override so user can freely read ahead without fighting auto-scroll
   const userScrollingUntilRef = useRef<number>(0);
+  const scrollStateRef = useRef<{
+    offset: number;
+    manualOffset: number | null;
+    lastIdx: number;
+    lastFollowAt: number;
+  }>({ offset: 0, manualOffset: null, lastIdx: -2, lastFollowAt: 0 });
+  const activeWordsRef = useRef<ActiveWord[]>([]);
 
   const isSynced = (lyrics.hasLineSync || lyrics.hasWordSync) && lyrics.lines.length > 0;
   const hasAnyContent =
     !lyrics.isInstrumental && (lyrics.lines.length > 0 || Boolean(lyrics.plainText?.trim()));
 
-  // Per-track manual sync offset (ms): positive advances lyrics earlier, negative delays them
-  const [syncOffsetMs, setSyncOffsetMs] = useState<number>(() =>
-    readTrackLyricOffset(lyrics.trackId)
+  const timeline = useMemo(
+    () => (isSynced ? buildTimeline(lyrics.lines) : []),
+    [isSynced, lyrics.lines]
   );
+
+  // Per-track manual sync offset (ms): positive advances lyrics earlier, negative delays them
+  const [syncOffsetMs, setSyncOffsetMs] = useState<number>(() => readTrackLyricOffset(lyrics.trackId));
   const syncOffsetRef = useRef<number>(syncOffsetMs);
   syncOffsetRef.current = syncOffsetMs;
 
@@ -397,181 +651,315 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
     writeTrackLyricOffset(lyrics.trackId, 0);
   }, [lyrics.trackId]);
 
+  const currentTimeMs = useCallback((nowPerf: number) => {
+    const elapsed = isPlayingRef.current ? Math.max(0, nowPerf - anchorPerfMsRef.current) : 0;
+    return Math.max(0, anchorPosMsRef.current + elapsed + syncOffsetRef.current);
+  }, []);
+
   const [activeLineIdx, setActiveLineIdx] = useState<number>(() =>
-    isSynced ? findActiveLineIndex(lyrics.lines, Math.max(0, positionMs + syncOffsetMs)) : -1
+    isSynced ? findActiveLineIndex(lyrics.lines, currentTimeMs(performance.now())) : -1
   );
+  const activeLineIdxRef = useRef<number>(activeLineIdx);
   const [inInterlude, setInInterlude] = useState<boolean>(false);
   const inInterludeRef = useRef<boolean>(false);
 
-  const activeLineIdxRef = useRef<number>(activeLineIdx);
-  activeLineIdxRef.current = activeLineIdx;
-
   // Drift-resistant monotonic anchor sync: ignore tiny backward jitters (<350ms while playing)
-  // so Spotify PositionCorrection never bounces activeLineIdx backward, while immediately snapping
-  // on genuine seeks (>350ms drift/jump) or play/pause changes.
+  // so position corrections never bounce the sweep backward, while snapping on genuine seeks.
   useEffect(() => {
-    const nowPerf = performance.now();
-    const prevPlaying = isPlayingRef.current;
-    const predictedMs = prevPlaying
-      ? anchorPosMsRef.current + Math.max(0, nowPerf - anchorPerfMsRef.current)
-      : anchorPosMsRef.current;
-    const signedDrift = positionMs - predictedMs;
-    const absDrift = Math.abs(signedDrift);
+    const applyPlayback = (positionMs: number, isPlaying: boolean) => {
+      const nowPerf = performance.now();
+      const prevPlaying = isPlayingRef.current;
+      const predictedMs = prevPlaying
+        ? anchorPosMsRef.current + Math.max(0, nowPerf - anchorPerfMsRef.current)
+        : anchorPosMsRef.current;
+      const signedDrift = positionMs - predictedMs;
 
-    if (!isPlaying || !prevPlaying || absDrift > 350) {
-      anchorPosMsRef.current = positionMs;
-      anchorPerfMsRef.current = nowPerf;
-    } else if (signedDrift > 20) {
-      // Gentle forward phase lock (25% pull) to stay dead-on without backward jitter
-      anchorPosMsRef.current = predictedMs + signedDrift * 0.25;
-      anchorPerfMsRef.current = nowPerf;
-    }
-    // Minor backward jitter (-350ms <= signedDrift < 0) while playing is intentionally ignored
-    isPlayingRef.current = isPlaying;
-
-    if (isSynced) {
-      const currentElapsed = isPlaying ? Math.max(0, nowPerf - anchorPerfMsRef.current) : 0;
-      const effectiveMs = Math.max(0, anchorPosMsRef.current + currentElapsed + syncOffsetRef.current);
-      const idx = findActiveLineIndex(lyrics.lines, effectiveMs);
-      if (idx !== activeLineIdxRef.current) {
-        activeLineIdxRef.current = idx;
-        setActiveLineIdx(idx);
+      if (!isPlaying || !prevPlaying || Math.abs(signedDrift) > 350) {
+        anchorPosMsRef.current = positionMs;
+        anchorPerfMsRef.current = nowPerf;
+      } else if (signedDrift > 20) {
+        // Gentle forward phase lock (25% pull) to stay dead-on without backward jitter
+        anchorPosMsRef.current = predictedMs + signedDrift * 0.25;
+        anchorPerfMsRef.current = nowPerf;
       }
-    }
-  }, [positionMs, isPlaying, isSynced, lyrics.lines, syncOffsetMs]);
+      isPlayingRef.current = isPlaying;
+    };
 
-  // Reset scroll, offset & active line when lyrics document changes (new track)
-  // NOTE: Never clear lineMapRef / activeSyllableMapRef inside useEffect — ref cleanups own map entries.
+    return usePlayerStore.subscribe((state, prev) => {
+      if (state.positionMs !== prev.positionMs || state.isPlaying !== prev.isPlaying) {
+        applyPlayback(state.positionMs, state.isPlaying);
+      }
+    });
+  }, []);
+
+  /* ---------------------------- Scroll engine ---------------------------- */
+
+  const rowElements = useCallback((): HTMLElement[] => {
+    const list = listRef.current;
+    return list ? (Array.from(list.children) as HTMLElement[]) : [];
+  }, []);
+
+  const followOffsetFor = useCallback(
+    (idx: number): number => {
+      const viewport = viewportRef.current;
+      const rows = rowElements();
+      const row = rows[Math.max(0, Math.min(rows.length - 1, idx))];
+      if (!viewport || !row) return 0;
+      return row.offsetTop + row.offsetHeight / 2 - viewport.clientHeight * FOCAL_RATIO;
+    },
+    [rowElements]
+  );
+
+  const applyOffset = useCallback(
+    (offset: number, mode: ScrollMode, anchorIdx: number) => {
+      const rows = rowElements();
+      const transform = `translate3d(0, ${(-offset).toFixed(1)}px, 0)`;
+      const now = performance.now();
+      const st = scrollStateRef.current;
+      // Rapid-fire lines get a tighter, quicker wave so transitions never pile up
+      const rapid = now - st.lastFollowAt < 900;
+      if (mode === 'follow') st.lastFollowAt = now;
+      const step = rapid ? 14 : 38;
+      const duration = rapid ? 520 : 780;
+
+      for (let i = 0; i < rows.length; i++) {
+        const el = rows[i];
+        let transition: string;
+        if (mode === 'instant') {
+          transition = 'none';
+        } else if (mode === 'manual') {
+          transition = `transform 200ms ${EASE_OUT_EXPO}`;
+        } else if (mode === 'jump') {
+          transition = `transform 520ms ${EASE_OUT_EXPO}`;
+        } else {
+          // Staggered wave: lines below the new active line trail slightly behind
+          const d = i - (anchorIdx - 1);
+          const delay = d > 0 ? Math.min(d, 9) * step : 0;
+          transition = `transform ${duration}ms ${EASE_OUT_EXPO} ${delay}ms`;
+        }
+        if (el.style.transition !== transition) el.style.transition = transition;
+        el.style.transform = transform;
+      }
+    },
+    [rowElements]
+  );
+
+  const setBrowsing = useCallback((on: boolean) => {
+    const list = listRef.current;
+    if (!list) return;
+    if (on) list.dataset.browsing = '1';
+    else delete list.dataset.browsing;
+  }, []);
+
+  // Follow the active line (and re-measure whenever layout-affecting options change)
+  useLayoutEffect(() => {
+    if (!isSynced) return;
+    const st = scrollStateRef.current;
+    const delta = activeLineIdx - st.lastIdx;
+    const mode: ScrollMode =
+      st.lastIdx === -2 ? 'instant' : delta >= 1 && delta <= 2 ? 'follow' : 'jump';
+    st.lastIdx = activeLineIdx;
+    if (st.manualOffset !== null) return;
+    const offset = followOffsetFor(activeLineIdx);
+    st.offset = offset;
+    applyOffset(offset, mode, activeLineIdx);
+  }, [
+    activeLineIdx,
+    applyOffset,
+    followOffsetFor,
+    isSynced,
+    showRomanization,
+    showTranslations,
+    resolvedLatinFont,
+    theme,
+    timeline,
+  ]);
+
+  // Keep the focal line pinned through window resizes and late font loads
   useEffect(() => {
-    const savedOffset = readTrackLyricOffset(lyrics.trackId);
-    setSyncOffsetMs(savedOffset);
-    syncOffsetRef.current = savedOffset;
-    userScrollingUntilRef.current = 0;
-    anchorPosMsRef.current = positionMs;
-    anchorPerfMsRef.current = performance.now();
-    const idx = isSynced
-      ? findActiveLineIndex(lyrics.lines, Math.max(0, positionMs + savedOffset))
-      : -1;
-    activeLineIdxRef.current = idx;
-    setActiveLineIdx(idx);
-    inInterludeRef.current = false;
-    setInInterlude(false);
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
-    }
-  }, [lyrics.trackId, isSynced]);
+    if (!isSynced) return;
+    const viewport = viewportRef.current;
+    const list = listRef.current;
+    if (!viewport || !list || typeof ResizeObserver === 'undefined') return;
+    let raf = 0;
+    const realign = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const st = scrollStateRef.current;
+        if (st.manualOffset !== null) return;
+        st.offset = followOffsetFor(activeLineIdxRef.current);
+        applyOffset(st.offset, 'instant', activeLineIdxRef.current);
+      });
+    };
+    const ro = new ResizeObserver(realign);
+    ro.observe(viewport);
+    ro.observe(list);
+    void document.fonts?.ready.then(realign);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [applyOffset, followOffsetFor, isSynced]);
 
-  // Dedicated 60-144fps rAF loop for sub-millisecond word state & active-line advance
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!isSynced) return;
+      const viewport = viewportRef.current;
+      const rows = rowElements();
+      if (!viewport || rows.length === 0) return;
+      const dy =
+        e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * viewport.clientHeight : e.deltaY;
+      const st = scrollStateRef.current;
+      const minOffset = followOffsetFor(0);
+      const maxOffset = followOffsetFor(rows.length - 1);
+      const base = st.manualOffset ?? st.offset;
+      st.manualOffset = Math.max(minOffset, Math.min(maxOffset, base + dy));
+      userScrollingUntilRef.current = performance.now() + 3200;
+      setBrowsing(true);
+      applyOffset(st.manualOffset, 'manual', 0);
+    },
+    [applyOffset, followOffsetFor, isSynced, rowElements, setBrowsing]
+  );
+
+  const handleLineClick = useCallback(
+    (startMs: number) => {
+      const st = scrollStateRef.current;
+      userScrollingUntilRef.current = 0;
+      if (st.manualOffset !== null) {
+        st.manualOffset = null;
+        setBrowsing(false);
+      }
+      anchorPosMsRef.current = Math.max(0, startMs - syncOffsetRef.current);
+      anchorPerfMsRef.current = performance.now();
+      onSeek(Math.max(0, startMs - syncOffsetRef.current));
+    },
+    [onSeek, setBrowsing]
+  );
+
+  /* ------------------------ Active-line word cache ----------------------- */
+
+  useLayoutEffect(() => {
+    // Release the previous line's words: they glide back to baseline via CSS
+    for (const word of activeWordsRef.current) {
+      word.w.style.transform = '';
+    }
+    activeWordsRef.current = [];
+
+    if (!isSynced || activeLineIdx < 0) return;
+    const row = rowElements()[activeLineIdx];
+    const timed = timeline[activeLineIdx];
+    if (!row || !timed) return;
+
+    const wordEls = row.querySelectorAll<HTMLElement>('.lyr-w');
+    const syllables = timed.groups.flatMap((g) => g.syllables);
+    const words: ActiveWord[] = [];
+    for (let i = 0; i < wordEls.length && i < syllables.length; i++) {
+      const lit = wordEls[i].querySelector<HTMLElement>('.lyr-lit');
+      if (!lit) continue;
+      const syl = syllables[i];
+      words.push({
+        w: wordEls[i],
+        lit,
+        startMs: syl.startMs,
+        durMs: Math.max(1, syl.endMs - syl.startMs),
+        long: syl.long,
+        p: -1,
+        state: '',
+      });
+    }
+    activeWordsRef.current = words;
+  }, [activeLineIdx, isSynced, rowElements, timeline]);
+
+  /* ------------------------------ Frame loop ----------------------------- */
+
   useEffect(() => {
     if (!isSynced || !hasAnyContent) return;
     let rafId = 0;
+    const lines = lyrics.lines;
 
     const tick = (nowPerf: number) => {
       rafId = requestAnimationFrame(tick);
+      const t = currentTimeMs(nowPerf);
 
-      const elapsed = isPlayingRef.current ? Math.max(0, nowPerf - anchorPerfMsRef.current) : 0;
-      const interpMs = Math.max(0, anchorPosMsRef.current + elapsed + syncOffsetRef.current);
-
-      // 1. Check active line transitions immediately at display refresh rate
-      const nextIdx = findActiveLineIndex(lyrics.lines, interpMs);
+      // 1. Active line transitions at display refresh rate
+      const nextIdx = findActiveLineIndex(lines, t);
       if (nextIdx !== activeLineIdxRef.current) {
         activeLineIdxRef.current = nextIdx;
         setActiveLineIdx(nextIdx);
       }
 
-      // 2. Detect long instrumental intro or interlude gap
-      const firstLine = lyrics.lines[0];
+      // 2. Instrumental intro / interlude detection (uses the estimated vocal end)
       let interlude = false;
-      if (nextIdx < 0 && firstLine && firstLine.startMs - interpMs > 1800) {
-        interlude = true;
-      } else if (nextIdx >= 0) {
-        const curLine = lyrics.lines[nextIdx];
-        const following = lyrics.lines[nextIdx + 1];
-        if (
-          curLine.endMs > curLine.startMs &&
+      const firstLine = lines[0];
+      if (nextIdx < 0) {
+        interlude = Boolean(firstLine && firstLine.startMs - t > 1800);
+      } else {
+        const following = lines[nextIdx + 1];
+        const vocalEnd = timeline[nextIdx]?.vocalEndMs ?? lines[nextIdx].endMs;
+        interlude = Boolean(
           following &&
-          interpMs > curLine.endMs + 1400 &&
-          following.startMs - interpMs > 1600
-        ) {
-          interlude = true;
-        }
+            following.startMs - vocalEnd > 4500 &&
+            t > vocalEnd + 1200 &&
+            following.startMs - t > 1400
+        );
       }
       if (interlude !== inInterludeRef.current) {
         inInterludeRef.current = interlude;
         setInInterlude(interlude);
       }
 
-      // 3. Drive rock-solid 60-144fps per-word state + subtle lift directly via DOM
-      const curIdx = activeLineIdxRef.current;
-      if (curIdx >= 0 && lyrics.hasWordSync) {
-        const line = lyrics.lines[curIdx];
-        const syllables = line?.syllables;
-        if (syllables && syllables.length > 0) {
-          const map = activeSyllableMapRef.current;
-          const prefix = `${lyrics.trackId}:${curIdx}:`;
-          for (let i = 0; i < syllables.length; i++) {
-            const el = map.get(`${prefix}${i}`);
-            if (!el) continue;
-            const syl = syllables[i];
-            const dur = Math.max(1, syl.endMs - syl.startMs);
-            const progress = clamp01((interpMs - syl.startMs) / dur);
-            const isSinging = progress > 0 && progress < 1;
-            const nextState = isSinging ? 'singing' : progress >= 1 ? 'sung' : 'idle';
-            const nextLift = isSinging
-              ? `${(-2.2 * Math.sin(progress * Math.PI)).toFixed(2)}px`
-              : '0px';
+      // 3. Return to auto-follow after the user stops browsing
+      const st = scrollStateRef.current;
+      if (st.manualOffset !== null && nowPerf > userScrollingUntilRef.current) {
+        st.manualOffset = null;
+        setBrowsing(false);
+        st.offset = followOffsetFor(activeLineIdxRef.current);
+        applyOffset(st.offset, 'jump', activeLineIdxRef.current);
+      }
 
-            if (el.dataset.state !== nextState) {
-              el.dataset.state = nextState;
-            }
-            if (el.dataset.lift !== nextLift) {
-              el.style.setProperty('--syl-lift', nextLift);
-              el.dataset.lift = nextLift;
-            }
-          }
+      // 4. Continuous per-word sweep: clip the lit layer to the sung fraction of each word
+      const words = activeWordsRef.current;
+      for (let i = 0; i < words.length; i++) {
+        const word = words[i];
+        const p = clamp01((t - word.startMs) / word.durMs);
+        if (p === word.p || (Math.abs(p - word.p) < 0.002 && p > 0 && p < 1)) continue;
+        word.p = p;
+
+        word.lit.style.clipPath =
+          p <= 0
+            ? CLIP_HIDDEN
+            : p >= 1
+              ? CLIP_FULL
+              : `inset(-0.5em ${((1 - p) * 100).toFixed(2)}% -0.5em -0.5em)`;
+
+        const eased = 1 - (1 - p) * (1 - p) * (1 - p);
+        const lift = -WORD_LIFT_PX * eased;
+        const swell = word.long ? 1 + 0.05 * Math.sin(Math.PI * p) : 1;
+        word.w.style.transform =
+          swell !== 1
+            ? `translate3d(0, ${lift.toFixed(2)}px, 0) scale(${swell.toFixed(4)})`
+            : `translate3d(0, ${lift.toFixed(2)}px, 0)`;
+
+        const state = p <= 0 ? 'idle' : p >= 1 ? 'sung' : 'singing';
+        if (state !== word.state) {
+          word.state = state;
+          word.w.dataset.state = state;
         }
       }
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isSynced, hasAnyContent, lyrics]);
-
-  // Smoothly center active line into the focal band (~36% from top) after layout settles
-  useEffect(() => {
-    if (!isSynced || activeLineIdx < 0) return;
-    if (performance.now() < userScrollingUntilRef.current) return;
-
-    const rafId = requestAnimationFrame(() => {
-      if (performance.now() < userScrollingUntilRef.current) return;
-      const container = scrollContainerRef.current;
-      const activeEl = lineMapRef.current.get(`${lyrics.trackId}:${activeLineIdx}`);
-      if (!container || !activeEl) return;
-
-      const targetTop =
-        activeEl.offsetTop - container.clientHeight * 0.36 + activeEl.clientHeight * 0.5;
-      container.scrollTo({
-        top: Math.max(0, targetTop),
-        behavior: 'smooth',
-      });
-    });
-
-    return () => cancelAnimationFrame(rafId);
-  }, [activeLineIdx, isSynced, lyrics.trackId, showTranslations, showRomanization]);
-
-  const handleUserScroll = useCallback(() => {
-    userScrollingUntilRef.current = performance.now() + 4200;
-  }, []);
-
-  const handleLineClick = useCallback(
-    (startMs: number) => {
-      userScrollingUntilRef.current = 0;
-      anchorPosMsRef.current = startMs;
-      anchorPerfMsRef.current = performance.now();
-      onSeek(startMs);
-    },
-    [onSeek]
-  );
+  }, [
+    applyOffset,
+    currentTimeMs,
+    followOffsetFor,
+    hasAnyContent,
+    isSynced,
+    lyrics.lines,
+    setBrowsing,
+    timeline,
+  ]);
 
   const sourceCaption = useMemo(() => formatSourceCaption(lyrics), [lyrics]);
 
@@ -615,7 +1003,6 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
         flexDirection: 'column',
         overflow: 'hidden',
         isolation: 'isolate',
-        transform: 'translateZ(0)',
         background: style.veilBg,
         fontKerning: 'normal',
         textRendering: 'optimizeLegibility',
@@ -624,230 +1011,191 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
     >
       {/* Compact Top-Right Lyrics Option Strip (Hidden when HUD is hidden — lyrics stay visible!) */}
       {!hideControls && (
-      <div
-        style={{
-          position: 'absolute',
-          top: 14,
-          right: 20,
-          zIndex: 10,
-          display: 'inline-flex',
-          alignItems: 'stretch',
-          background: style.stripBg,
-          border: style.stripBorder,
-          boxShadow: style.stripShadow,
-          borderRadius: style.stripRadius,
-          pointerEvents: 'auto',
-          clipPath:
-            theme === 'tdr_y2k'
-              ? 'polygon(0 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%)'
-              : undefined,
-        }}
-      >
-        {onToggleTranslations && hasAnyTranslation && (
-          <button
-            type="button"
-            onClick={onToggleTranslations}
-            title="Toggle Translations (T)"
-            aria-pressed={showTranslations}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontFamily: style.stripFont,
-              fontSize: theme === 'nous_os' || theme === 'tdr_y2k' ? 9.5 : 10.5,
-              fontWeight: showTranslations ? 700 : 500,
-              letterSpacing: '0.03em',
-              padding: '4px 9px',
-              border: 'none',
-              borderRight: '1px solid rgba(255, 255, 255, 0.14)',
-              background: showTranslations ? style.stripActiveBg : 'transparent',
-              color: showTranslations ? style.stripActiveInk : style.stripText,
-              borderRadius: style.stripRadius,
-              cursor: 'pointer',
-              transition: 'background 110ms ease, color 110ms ease',
-            }}
-          >
-            <span>Translations</span>
-            <span style={{ opacity: 0.72 }}>[T]</span>
-          </button>
-        )}
-        {onToggleRomanization && hasAnyRomanization && (
-          <button
-            type="button"
-            onClick={onToggleRomanization}
-            title="Toggle Romanization (R)"
-            aria-pressed={showRomanization}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontFamily: style.stripFont,
-              fontSize: theme === 'nous_os' || theme === 'tdr_y2k' ? 9.5 : 10.5,
-              fontWeight: showRomanization ? 700 : 500,
-              letterSpacing: '0.03em',
-              padding: '4px 9px',
-              border: 'none',
-              borderRight: '1px solid rgba(255, 255, 255, 0.14)',
-              background: showRomanization ? style.stripActiveBg : 'transparent',
-              color: showRomanization ? style.stripActiveInk : style.stripText,
-              borderRadius: style.stripRadius,
-              cursor: 'pointer',
-              transition: 'background 110ms ease, color 110ms ease',
-            }}
-          >
-            <span>Romanization</span>
-            <span style={{ opacity: 0.72 }}>[R]</span>
-          </button>
-        )}
-        {isSynced && (
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              borderRight: '1px solid rgba(255, 255, 255, 0.14)',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => nudgeSyncOffset(-200)}
-              title="Delay lyrics by 0.2s"
-              aria-label="Delay lyrics by 0.2 seconds"
-              style={{
-                padding: '4px 7px',
-                fontFamily: 'var(--font-mono)',
-                fontSize: 10.5,
-                fontWeight: 700,
-                color: style.stripText,
-                cursor: 'pointer',
-              }}
-            >
-              −
-            </button>
-            <button
-              type="button"
-              onClick={resetSyncOffset}
-              title="Lyrics sync offset (click to reset to 0.0s)"
-              style={{
-                padding: '4px 4px',
-                fontFamily: 'var(--font-mono)',
-                fontSize: 9.5,
-                fontWeight: 600,
-                fontVariantNumeric: 'tabular-nums',
-                color: syncOffsetMs !== 0 ? style.activeAccent : style.stripMuted,
-                cursor: 'pointer',
-                minWidth: 42,
-                textAlign: 'center',
-              }}
-            >
-              {syncOffsetMs === 0
-                ? 'Sync'
-                : `${syncOffsetMs > 0 ? '+' : ''}${(syncOffsetMs / 1000).toFixed(1)}s`}
-            </button>
-            <button
-              type="button"
-              onClick={() => nudgeSyncOffset(200)}
-              title="Advance lyrics by 0.2s"
-              aria-label="Advance lyrics by 0.2 seconds"
-              style={{
-                padding: '4px 7px',
-                fontFamily: 'var(--font-mono)',
-                fontSize: 10.5,
-                fontWeight: 700,
-                color: style.stripText,
-                cursor: 'pointer',
-              }}
-            >
-              +
-            </button>
-          </div>
-        )}
-        <span
+        <div
           style={{
+            position: 'absolute',
+            top: 14,
+            right: 20,
+            zIndex: 10,
             display: 'inline-flex',
-            alignItems: 'center',
-            fontFamily: 'var(--font-mono)',
-            fontSize: 10,
-            fontWeight: 500,
-            color: style.stripMuted,
-            padding: '4px 10px',
-            whiteSpace: 'nowrap',
+            alignItems: 'stretch',
+            background: style.stripBg,
+            border: style.stripBorder,
+            boxShadow: style.stripShadow,
+            borderRadius: style.stripRadius,
+            pointerEvents: 'auto',
+            clipPath:
+              theme === 'tdr_y2k'
+                ? 'polygon(0 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%)'
+                : undefined,
           }}
         >
-          {sourceCaption}
-        </span>
-      </div>
+          {onToggleTranslations && hasAnyTranslation && (
+            <button
+              type="button"
+              onClick={onToggleTranslations}
+              title="Toggle Translations (T)"
+              aria-pressed={showTranslations}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontFamily: style.stripFont,
+                fontSize: theme === 'nous_os' || theme === 'tdr_y2k' ? 9.5 : 10.5,
+                fontWeight: showTranslations ? 700 : 500,
+                letterSpacing: '0.03em',
+                padding: '4px 9px',
+                border: 'none',
+                borderRight: '1px solid rgba(255, 255, 255, 0.14)',
+                background: showTranslations ? style.stripActiveBg : 'transparent',
+                color: showTranslations ? style.stripActiveInk : style.stripText,
+                borderRadius: style.stripRadius,
+                cursor: 'pointer',
+                transition: 'background 110ms ease, color 110ms ease',
+              }}
+            >
+              <span>Translations</span>
+              <span style={{ opacity: 0.72 }}>[T]</span>
+            </button>
+          )}
+          {onToggleRomanization && hasAnyRomanization && (
+            <button
+              type="button"
+              onClick={onToggleRomanization}
+              title="Toggle Romanization (R)"
+              aria-pressed={showRomanization}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontFamily: style.stripFont,
+                fontSize: theme === 'nous_os' || theme === 'tdr_y2k' ? 9.5 : 10.5,
+                fontWeight: showRomanization ? 700 : 500,
+                letterSpacing: '0.03em',
+                padding: '4px 9px',
+                border: 'none',
+                borderRight: '1px solid rgba(255, 255, 255, 0.14)',
+                background: showRomanization ? style.stripActiveBg : 'transparent',
+                color: showRomanization ? style.stripActiveInk : style.stripText,
+                borderRadius: style.stripRadius,
+                cursor: 'pointer',
+                transition: 'background 110ms ease, color 110ms ease',
+              }}
+            >
+              <span>Romanization</span>
+              <span style={{ opacity: 0.72 }}>[R]</span>
+            </button>
+          )}
+          {isSynced && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                borderRight: '1px solid rgba(255, 255, 255, 0.14)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => nudgeSyncOffset(-200)}
+                title="Delay lyrics by 0.2s"
+                aria-label="Delay lyrics by 0.2 seconds"
+                style={{
+                  padding: '4px 7px',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  color: style.stripText,
+                  cursor: 'pointer',
+                }}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={resetSyncOffset}
+                title="Lyrics sync offset (click to reset to 0.0s)"
+                style={{
+                  padding: '4px 4px',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 9.5,
+                  fontWeight: 600,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: syncOffsetMs !== 0 ? style.activeAccent : style.stripMuted,
+                  cursor: 'pointer',
+                  minWidth: 42,
+                  textAlign: 'center',
+                }}
+              >
+                {syncOffsetMs === 0
+                  ? 'Sync'
+                  : `${syncOffsetMs > 0 ? '+' : ''}${(syncOffsetMs / 1000).toFixed(1)}s`}
+              </button>
+              <button
+                type="button"
+                onClick={() => nudgeSyncOffset(200)}
+                title="Advance lyrics by 0.2s"
+                aria-label="Advance lyrics by 0.2 seconds"
+                style={{
+                  padding: '4px 7px',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  color: style.stripText,
+                  cursor: 'pointer',
+                }}
+              >
+                +
+              </button>
+            </div>
+          )}
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 10,
+              fontWeight: 500,
+              color: style.stripMuted,
+              padding: '4px 10px',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {sourceCaption}
+          </span>
+        </div>
       )}
 
-      {/* Scrollable Kinetic Typography Stage (unmasked for zero D3D11 compositor glitches) */}
-      <div
-        ref={scrollContainerRef}
-        onWheel={handleUserScroll}
-        onTouchMove={handleUserScroll}
-        className="synapse-lyrics-scroll"
-        style={{
-          flex: 1,
-          overflowY: 'auto',
-          overflowX: 'hidden',
-          padding: centered
-            ? `22vh 56px ${Math.max(240, paddingBottom + 160)}px 56px`
-            : `22vh 48px ${Math.max(240, paddingBottom + 160)}px 40px`,
-          scrollbarWidth: 'none',
-          msOverflowStyle: 'none',
-        }}
-      >
-        {isSynced ? (
+      {isSynced ? (
+        /* Kinetic lyric stage: lines glide on compositor transforms (no native scroll) */
+        <div
+          ref={viewportRef}
+          onWheel={handleWheel}
+          style={{
+            flex: 1,
+            position: 'relative',
+            overflow: 'hidden',
+            padding: centered ? '0 56px' : '0 48px 0 40px',
+          }}
+        >
           <div
+            ref={listRef}
+            className="lyr-list"
             style={{
+              position: 'relative',
               display: 'flex',
               flexDirection: 'column',
               gap: 26,
               maxWidth: centered ? 860 : 820,
               margin: centered ? '0 auto' : undefined,
+              paddingBottom: Math.max(120, paddingBottom),
             }}
           >
-            {/* Subtle Instrumental Intro Pulse */}
-            {inInterlude && activeLineIdx < 0 && (
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  paddingLeft: style.borderAccentLeft ? 16 : 0,
-                  fontFamily:
-                    theme === 'tdr_y2k' || theme === 'nous_os'
-                      ? 'var(--font-pixel-micro)'
-                      : 'var(--font-editorial)',
-                  fontStyle: theme === 'art_flood' ? 'italic' : 'normal',
-                  fontSize: theme === 'tdr_y2k' || theme === 'nous_os' ? 11 : 17,
-                  letterSpacing: '0.06em',
-                  color: style.activeAccent,
-                }}
-              >
-                <span
-                  className="led-live"
-                  style={{
-                    width: 6,
-                    height: 6,
-                    background: style.activeAccent,
-                    display: 'inline-block',
-                  }}
-                />
-                <span>{theme === 'tdr_y2k' ? 'PRELUDE // SYNC' : '···'}</span>
-              </div>
-            )}
-
             {lyrics.lines.map((line, idx) => {
               const isActive = idx === activeLineIdx;
               const isPast = activeLineIdx >= 0 && idx < activeLineIdx;
               const dist = activeLineIdx >= 0 ? Math.abs(idx - activeLineIdx) : idx;
-              const lineHasCjk = isMostlyCjk || CJK_REGEX.test(line.text);
-              const lineHasSyllables =
-                lyrics.hasWordSync &&
-                Array.isArray(line.syllables) &&
-                line.syllables.length > 0;
-              const useWordSyllables = isActive && lineHasSyllables;
 
-              // Distance-based smooth focal falloff (Apple Music / Folia Major style — zero CSS mask glitches)
+              // Distance-based focal falloff
               const opacity = isActive
                 ? 1
                 : activeLineIdx < 0
@@ -857,7 +1205,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
                       ? 0.54
                       : idx === 2
                         ? 0.36
-                        : 0.20
+                        : 0.2
                   : dist === 1
                     ? isPast
                       ? 0.44
@@ -869,253 +1217,49 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
                       : dist === 3
                         ? isPast
                           ? 0.22
-                          : 0.30
+                          : 0.3
                         : 0.18;
 
-              // Single stable font size per line: zero glyph re-rasterization, zero line re-wrap, zero reflow!
-              const fontSize = line.isBackground
-                ? 20
-                : lineHasCjk
-                  ? 30
-                  : theme === 'tdr_y2k' || theme === 'acid_riso' || theme === 'prismatic'
-                    ? 32
-                    : 36;
-
-              const activeLineTextShadow = style.rgbSplit
-                ? '-1.5px 0 0 rgba(0, 240, 255, 0.88), 1.5px 0 0 rgba(255, 46, 136, 0.88), 0 2px 12px rgba(6, 3, 16, 0.96)'
-                : isBlockWorld && isActive && !useWordSyllables
-                  ? 'none'
-                  : '0 2px 10px rgba(6, 5, 14, 0.94), 0 1px 2px rgba(0, 0, 0, 0.96)';
-
-              const lineMapKey = `${lyrics.trackId}:${idx}`;
-
               return (
-                <React.Fragment key={`${lyrics.trackId}-${line.startMs}-${idx}`}>
-                  <button
-                    ref={(el) => {
-                      if (el) {
-                        lineMapRef.current.set(lineMapKey, el);
-                      } else {
-                        lineMapRef.current.delete(lineMapKey);
-                      }
-                    }}
-                    type="button"
-                    onClick={() => handleLineClick(line.startMs)}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'flex-start',
-                      gap: 5,
-                      textAlign: 'left',
-                      width: '100%',
-                      maxWidth: '92%',
-                      padding: style.borderAccentLeft ? '6px 0 6px 18px' : '6px 0',
-                      borderLeft: style.borderAccentLeft
-                        ? isActive
-                          ? `3px solid ${style.activeAccent}`
-                          : '3px solid transparent'
-                        : 'none',
-                      opacity,
-                      transform: isActive
-                        ? 'translate3d(6px, 0, 0) scale(1.06)'
-                        : 'translate3d(0, 0, 0) scale(1)',
-                      transformOrigin: 'left center',
-                      transition:
-                        'opacity 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease',
-                      cursor: 'pointer',
-                      position: 'relative',
-                    }}
-                    title={`Seek to ${formatStampMs(line.startMs)}`}
-                  >
-                    {/* TE Deck / TDR active timestamp micro-annotation (out-of-flow so zero vertical shift) */}
-                    {isActive && (theme === 'te_deck' || theme === 'tdr_y2k') && (
-                      <span
-                        style={{
-                          position: 'absolute',
-                          top: -10,
-                          left: style.borderAccentLeft ? 18 : 0,
-                          fontFamily:
-                            theme === 'tdr_y2k' ? 'var(--font-pixel-micro)' : 'var(--font-mono)',
-                          fontSize: 9.5,
-                          letterSpacing: '0.08em',
-                          color: style.secondaryAccent,
-                          fontVariantNumeric: 'tabular-nums',
-                          pointerEvents: 'none',
-                        }}
-                      >
-                        {formatStampMs(line.startMs)}
-                      </span>
-                    )}
-
-                    {/* Romanization Rail */}
-                    {showRomanization && line.romanization && (
-                      <span
-                        style={{
-                          display: 'block',
-                          fontFamily: 'var(--font-body)',
-                          fontSize: 12,
-                          fontWeight: 500,
-                          letterSpacing: '0.02em',
-                          color: isActive ? style.romanActive : style.romanIdle,
-                          lineHeight: 1.38,
-                          textShadow: '0 1px 6px rgba(0, 0, 0, 0.9)',
-                          userSelect: 'text',
-                        }}
-                      >
-                        {line.romanization}
-                      </span>
-                    )}
-
-                    {/* Primary Kinetic Lyric Line */}
-                    <span
-                      style={
-                        {
-                          display: isBlockWorld && !lineHasSyllables ? 'inline-block' : 'block',
-                          fontFamily: lineHasCjk ? 'var(--font-body)' : resolvedLatinFont,
-                          fontWeight: lineHasCjk ? 600 : resolvedWeight,
-                          fontStyle: line.isBackground ? 'italic' : 'normal',
-                          fontSize,
-                          lineHeight: lineHasCjk ? 1.36 : 1.18,
-                          letterSpacing: lineHasCjk ? '0.01em' : '-0.015em',
-                          padding: isBlockWorld && !lineHasSyllables ? '2px 8px' : '0 0 2px 0',
-                          background:
-                            isBlockWorld && isActive && !useWordSyllables
-                              ? (style.blockHighlightBg ?? undefined)
-                              : undefined,
-                          color:
-                            isBlockWorld && isActive && !useWordSyllables
-                              ? (style.blockHighlightInk ?? style.activeText)
-                              : isActive
-                                ? style.activeText
-                                : isPast
-                                  ? style.pastText
-                                  : style.upcomingText,
-                          boxShadow:
-                            isActive && !useWordSyllables && style.activeUnderline
-                              ? `inset 0 -2px 0 ${style.activeUnderline}`
-                              : undefined,
-                          textShadow: useWordSyllables ? 'none' : activeLineTextShadow,
-                          wordBreak: 'break-word',
-                          userSelect: 'text',
-                          '--syl-lit': style.activeText,
-                          '--syl-accent': style.activeAccent,
-                          '--syl-glow': style.activeGlow,
-                          '--syl-under': style.activeUnderline ?? 'transparent',
-                        } as React.CSSProperties
-                      }
-                    >
-                      {useWordSyllables && line.syllables ? (
-                        line.syllables.map((syl, sIdx) => {
-                          const sylMapKey = `${lyrics.trackId}:${idx}:${sIdx}`;
-                          if (isBlockWorld) {
-                            // High-impact acid-lime (tdr_y2k) or acid-yellow (acid_riso) active word block
-                            return (
-                              <span
-                                key={`${lyrics.trackId}-${idx}-${syl.startMs}-${sIdx}`}
-                                ref={(el) => {
-                                  if (el) {
-                                    activeSyllableMapRef.current.set(sylMapKey, el);
-                                  } else {
-                                    activeSyllableMapRef.current.delete(sylMapKey);
-                                  }
-                                }}
-                                data-state="idle"
-                                className={`synapse-word-block synapse-word-block--${theme}`}
-                                style={{
-                                  display: 'inline-block',
-                                  whiteSpace: 'pre-wrap',
-                                  transform: 'translate3d(0, var(--syl-lift, 0px), 0)',
-                                }}
-                              >
-                                {syl.text}
-                              </span>
-                            );
-                          }
-
-                          return (
-                            <span
-                              key={`${lyrics.trackId}-${idx}-${syl.startMs}-${sIdx}`}
-                              ref={(el) => {
-                                if (el) {
-                                  activeSyllableMapRef.current.set(sylMapKey, el);
-                                } else {
-                                  activeSyllableMapRef.current.delete(sylMapKey);
-                                }
-                              }}
-                              data-state="idle"
-                              className={`synapse-word-sweep synapse-word-sweep--${theme}`}
-                              style={{
-                                display: 'inline-block',
-                                whiteSpace: 'pre-wrap',
-                                paddingBottom: 2,
-                                transform: 'translate3d(0, var(--syl-lift, 0px), 0)',
-                              }}
-                            >
-                              {syl.text}
-                            </span>
-                          );
-                        })
-                      ) : (
-                        line.text
-                      )}
-                    </span>
-
-                    {/* Translation Line */}
-                    {showTranslations && line.translation && (
-                      <span
-                        style={{
-                          display: 'block',
-                          fontFamily:
-                            theme === 'tdr_y2k' || theme === 'te_deck'
-                              ? 'var(--font-body)'
-                              : 'var(--font-editorial)',
-                          fontStyle:
-                            theme === 'tdr_y2k' || theme === 'te_deck' ? 'normal' : 'italic',
-                          fontSize: 17,
-                          lineHeight: 1.38,
-                          color: isActive ? style.translationActive : style.translationIdle,
-                          marginTop: 2,
-                          textShadow: '0 2px 10px rgba(6, 5, 14, 0.92)',
-                          userSelect: 'text',
-                        }}
-                      >
-                        {line.translation}
-                      </span>
-                    )}
-                  </button>
-
-                  {/* Interlude breath indicator between distant synced lines */}
-                  {isActive && inInterlude && (
-                    <div
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        paddingLeft: style.borderAccentLeft ? 18 : 0,
-                        fontFamily: 'var(--font-mono)',
-                        fontSize: 11,
-                        letterSpacing: '0.1em',
-                        color: style.activeAccent,
-                      }}
-                    >
-                      <span
-                        className="led-live"
-                        style={{
-                          width: 5,
-                          height: 5,
-                          background: style.activeAccent,
-                          display: 'inline-block',
-                        }}
-                      />
-                      <span>···</span>
-                    </div>
-                  )}
-                </React.Fragment>
+                <LyricRow
+                  key={`${lyrics.trackId}-${idx}`}
+                  idx={idx}
+                  line={line}
+                  timed={timeline[idx]}
+                  isActive={isActive}
+                  isPast={isPast}
+                  opacity={opacity}
+                  theme={theme}
+                  style={style}
+                  latinFont={resolvedLatinFont}
+                  latinWeight={resolvedWeight}
+                  isMostlyCjk={isMostlyCjk}
+                  isBlockWorld={isBlockWorld}
+                  showTranslations={showTranslations}
+                  showRomanization={showRomanization}
+                  showInterlude={isActive && inInterlude}
+                  showIntro={idx === 0 && activeLineIdx < 0 && inInterlude}
+                  onSeekLine={handleLineClick}
+                />
               );
             })}
           </div>
-        ) : (
-          /* Clean Plain-Text Lyric Sheet Fallback */
+        </div>
+      ) : (
+        /* Clean Plain-Text Lyric Sheet Fallback */
+        <div
+          className="synapse-lyrics-scroll"
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            padding: centered
+              ? `22vh 56px ${Math.max(240, paddingBottom + 160)}px 56px`
+              : `22vh 48px ${Math.max(240, paddingBottom + 160)}px 40px`,
+            scrollbarWidth: 'none',
+            msOverflowStyle: 'none',
+          }}
+        >
           <div
             style={{
               display: 'flex',
@@ -1157,60 +1301,115 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
               );
             })}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Per-world syllable DOM state styles (zero React re-renders per frame, zero D3D11 drop-shadow/background-clip bugs!) */}
+      {/* Per-word sweep styles. The lit layer is clipped per frame (paint-only clip-path, no
+          masks or background-clip, which glitch on the ANGLE D3D11 compositor). */}
       <style>{`
-        .synapse-lyrics-scroll::-webkit-scrollbar {
-          display: none;
+        .synapse-lyrics-scroll::-webkit-scrollbar { display: none; }
+
+        .lyr-row { position: relative; will-change: transform; }
+        .lyr-inner {
+          transition:
+            opacity 520ms ease,
+            transform 640ms ${EASE_OUT_EXPO},
+            border-color 360ms ease;
         }
-        .synapse-word-sweep {
-          color: rgba(244, 241, 234, 0.38);
-          text-shadow: 0 2px 8px rgba(6, 5, 14, 0.72);
-          transition: color 90ms ease-out, text-shadow 110ms ease-out;
+        .lyr-list[data-browsing='1'] .lyr-inner { opacity: 0.86 !important; }
+
+        .lyr-text {
+          text-shadow: 0 2px 10px rgba(6, 5, 14, 0.9), 0 1px 2px rgba(0, 0, 0, 0.9);
+          transition: color 420ms ease;
         }
-        .synapse-word-sweep[data-state='singing'] {
-          color: var(--syl-accent);
-          text-shadow: 0 0 14px var(--syl-glow), 0 2px 10px rgba(6, 5, 14, 0.94);
+        .lyr-g { display: inline-block; white-space: nowrap; }
+        .lyr-w {
+          position: relative;
+          display: inline-block;
+          transform-origin: 50% 85%;
         }
-        .synapse-word-sweep[data-state='sung'] {
+        .lyr-inner:not([data-active='1']) .lyr-w {
+          transition: transform 560ms ${EASE_OUT_EXPO};
+        }
+        .lyr-lit {
+          position: absolute;
+          inset: 0;
+          padding: inherit;
           color: var(--syl-lit);
+          clip-path: ${CLIP_HIDDEN};
+          opacity: 0;
+          pointer-events: none;
+          user-select: none;
           text-shadow: 0 2px 10px rgba(6, 5, 14, 0.94), 0 1px 2px rgba(0, 0, 0, 0.96);
+          transition: opacity 560ms ease, background-color 180ms ease, color 300ms ease,
+            text-shadow 300ms ease, box-shadow 180ms ease;
         }
-        .synapse-word-sweep--nous_os[data-state='singing'] {
-          box-shadow: inset 0 -2px 0 #415FD6;
+        .lyr-inner[data-active='1'] .lyr-lit {
+          opacity: 1;
+          transition: opacity 180ms ease, background-color 180ms ease, color 300ms ease,
+            text-shadow 300ms ease, box-shadow 180ms ease;
         }
-        .synapse-word-sweep--te_deck[data-state='singing'] {
-          box-shadow: inset 0 -2px 0 #00C4A7;
+        .lyr-w[data-state='singing'] .lyr-lit {
+          color: var(--syl-accent);
+          text-shadow: 0 0 16px var(--syl-glow), 0 2px 10px rgba(6, 5, 14, 0.94);
         }
-        .synapse-word-sweep--prismatic[data-state='singing'],
-        .synapse-word-sweep--prismatic[data-state='sung'] {
+        .lyr-w[data-long='1'][data-state='singing'] .lyr-lit {
+          text-shadow: 0 0 22px var(--syl-glow), 0 0 8px var(--syl-glow), 0 2px 10px rgba(6, 5, 14, 0.94);
+        }
+        .lyr-text--nous_os .lyr-w[data-state='singing'] .lyr-lit,
+        .lyr-text--te_deck .lyr-w[data-state='singing'] .lyr-lit {
+          box-shadow: inset 0 -2px 0 var(--syl-under);
+        }
+        .lyr-text--rgb .lyr-lit,
+        .lyr-text--rgb .lyr-w[data-state='singing'] .lyr-lit {
           text-shadow: -1.5px 0 0 rgba(0, 240, 255, 0.88), 1.5px 0 0 rgba(255, 46, 136, 0.88), 0 2px 12px rgba(6, 3, 16, 0.96);
         }
-        .synapse-word-block {
-          padding: 0 3px;
-          margin: 0 1px;
-          color: rgba(244, 241, 234, 0.40);
-          text-shadow: 0 2px 8px rgba(6, 5, 14, 0.76);
-          transition: background-color 70ms linear, color 70ms linear;
-        }
-        .synapse-word-block[data-state='sung'] {
-          color: var(--syl-lit);
-          text-shadow: 0 2px 10px rgba(6, 5, 14, 0.94), 0 1px 2px rgba(0, 0, 0, 0.96);
-        }
-        .synapse-word-block--tdr_y2k[data-state='singing'] {
-          background-color: #CCFF00;
-          color: #08090E;
+
+        /* Block worlds: the highlight block itself sweeps across the word being sung */
+        .lyr-text--block .lyr-w { padding: 0 0.12em; }
+        .lyr-text--block .lyr-w[data-state='singing'] .lyr-lit {
+          background-color: var(--syl-block-bg);
+          color: var(--syl-block-ink);
           text-shadow: none;
         }
-        .synapse-word-block--acid_riso[data-state='singing'] {
-          background-color: #F5E628;
-          color: #111014;
-          text-shadow: none;
+        .lyr-text--acid_riso .lyr-w[data-state='singing'] .lyr-lit {
           box-shadow: 0 2px 0 #FF2A85;
+        }
+
+        .lyr-breath {
+          display: inline-flex;
+          align-items: center;
+          gap: 10px;
+          letter-spacing: 0.06em;
+          pointer-events: none;
+          animation: lyr-breath-in 600ms ${EASE_OUT_EXPO} both;
+        }
+        .lyr-breath--intro { position: absolute; left: 0; bottom: calc(100% + 10px); }
+        .lyr-breath--gap { position: absolute; top: calc(100% + 4px); }
+        .lyr-dots { display: inline-flex; gap: 6px; }
+        .lyr-dots i {
+          width: 6px;
+          height: 6px;
+          display: inline-block;
+          animation: lyr-dot 1.6s ease-in-out infinite;
+        }
+        .lyr-dots i:nth-child(2) { animation-delay: 0.2s; }
+        .lyr-dots i:nth-child(3) { animation-delay: 0.4s; }
+        @keyframes lyr-dot {
+          0%, 100% { opacity: 0.25; transform: scale(0.8); }
+          50% { opacity: 1; transform: scale(1.15); }
+        }
+        @keyframes lyr-breath-in {
+          from { opacity: 0; transform: translate3d(0, 4px, 0); }
+          to { opacity: 1; transform: translate3d(0, 0, 0); }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .lyr-row, .lyr-inner, .lyr-w, .lyr-lit { transition: none !important; }
+          .lyr-w { transform: none !important; }
+          .lyr-dots i, .lyr-breath { animation: none !important; }
         }
       `}</style>
     </div>
   );
-};
+});

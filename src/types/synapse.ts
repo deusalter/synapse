@@ -332,3 +332,25 @@ export interface SaveAlbumOutcome {
   saved: boolean;
   album: AlbumSummary;
 }
+
+// ---------------------------------------------------------------------------
+// Spotify Home ("From your Spotify" shelves on Discover)
+// ---------------------------------------------------------------------------
+
+export type SpotifyHomeItem =
+  | { kind: 'playlist'; playlist: Playlist }
+  | { kind: 'album'; album: AlbumSummary }
+  | { kind: 'artist'; artist: ArtistSummary };
+
+export interface SpotifyHomeShelf {
+  id: string;
+  title: string;
+  subtitle?: string | null;
+  items: SpotifyHomeItem[];
+}
+
+export interface SpotifyHomePayload {
+  greeting?: string | null;
+  shelves: SpotifyHomeShelf[];
+  fetchedAt: number;
+}

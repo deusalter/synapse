@@ -37,6 +37,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { AddToPlaylistButton } from '../views/_shared';
+import { useTranslatedLyrics } from './lyrics/lyricTranslate';
 import { LyricsOverlay, getLyricsVeilBackground, type LyricsVeilLayout } from './LyricsOverlay';
 import { useLyricsPrefs } from './lyrics/lyricsPrefs';
 import { formatSeekTime, hideSeekHover, showSeekHover, wheelSeek } from '../chrome/SeekAssist';
@@ -805,7 +806,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const seekStripPresence = usePresence(!closing && (!showChrome || stageLayoutMode === 'plaque'), 160);
   const lastLyricsRef = useRef(matchedLyrics);
   if (matchedLyrics) lastLyricsRef.current = matchedLyrics;
-  const renderedLyrics = matchedLyrics ?? lastLyricsRef.current;
+  // Translations come in the listener's language (machine-translated when NetEase only has Chinese).
+  const renderedLyrics = useTranslatedLyrics(matchedLyrics ?? lastLyricsRef.current, showTranslations);
 
   const lyricsStageStyle: React.CSSProperties = useMemo(() => {
     const layoutHud = lyricsLayoutHud;
@@ -1211,14 +1213,10 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             lyrics={renderedLyrics}
             showTranslations={showTranslations}
             showRomanization={showRomanization}
-            onToggleTranslations={handleToggleTranslations}
-            onToggleRomanization={handleToggleRomanization}
             onSeek={handleLyricSeek}
             paddingBottom={isCompactOrPortrait ? 24 : isSideDeckWorld ? 64 : 32}
             centered={isCompactOrPortrait || !isSideDeckWorld}
             fontOverride={resolvedLyricsFont}
-            hideControls={!showChrome}
-            controlsRight={usesTopBar && lyricsLayoutHud ? 20 : CAPTION_ROW_RESERVE}
           />
           </div>
         </div>

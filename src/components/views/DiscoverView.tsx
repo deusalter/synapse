@@ -26,6 +26,7 @@ import {
   providerTagClass,
   releaseTypeLabel,
 } from './_shared';
+import { SpotifyHomeShelves } from './SpotifyHomeShelves';
 
 type SourceFilter = 'all' | 'local' | 'spotify' | 'netease' | 'deezer';
 
@@ -426,6 +427,9 @@ export const DiscoverView: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {/* FROM YOUR SPOTIFY: personalized Spotify Home shelves (loads independently) */}
+      <SpotifyHomeShelves gap={24} />
 
       {/* FEATURED ALBUM ROW + 3-ITEM SWITCHER */}
       {activeFeatured && (

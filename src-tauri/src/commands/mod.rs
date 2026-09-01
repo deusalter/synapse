@@ -6,7 +6,8 @@ use crate::models::{
     AlbumDetail, AlbumSummary, AppSettings, ArtistDetail, AudioCaptureMode, DetectedMusicFolder,
     DiscoverPayload, HistoryEntry, LastfmAuthInit, LastfmConnectStatus, LocalImportReport,
     LyricsDocument, NeteaseQrInit, NeteaseQrPoll, PlaybackSnapshot, Playlist, ProviderKind,
-    ProviderStatus, RepeatMode, ScanReport, SearchResults, SpotifySyncReport, Track,
+    ProviderStatus, RepeatMode, ScanReport, SearchResults, SpotifyHomePayload, SpotifySyncReport,
+    Track,
 };
 use crate::providers::spotify::KV_SPOTIFY_LAST_SYNC_KEY;
 use crate::providers::{local, ProviderHub};
@@ -1397,6 +1398,33 @@ pub async fn discover_home(state: State<'_, Arc<AppState>>) -> Result<DiscoverPa
     state.providers.discover_home(&state.db).await
 }
 
+/// Personalized Spotify Home shelves for Discover's "From your Spotify" section.
+/// `Ok(None)` when Spotify isn't connected; failures are logged and returned as errors so the
+/// UI can hide the section. Cached ~30 min per account (`refresh` bypasses the cache).
+#[tauri::command]
+pub async fn spotify_home(
+    state: State<'_, Arc<AppState>>,
+    time_zone: Option<String>,
+    refresh: Option<bool>,
+) -> Result<Option<SpotifyHomePayload>, String> {
+    if !state.providers.spotify.is_connected_fast() {
+        return Ok(None);
+    }
+    let tz = time_zone.unwrap_or_default();
+    match state
+        .providers
+        .spotify
+        .spotify_home(&state.db, &tz, refresh.unwrap_or(false))
+        .await
+    {
+        Ok(payload) => Ok(Some(payload)),
+        Err(e) => {
+            warn!("Spotify Home shelves unavailable: {e}");
+            Err(e)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn search_catalog(
     state: State<'_, Arc<AppState>>,
@@ -2364,6 +2392,24 @@ pub async fn get_lyrics(
     track: Track,
 ) -> Result<LyricsDocument, String> {
     Ok(state.integrations.get_lyrics(&track).await)
+}
+
+/// Machine-translates lyric lines into `target` (e.g. "en"), cached per track.
+#[tauri::command]
+pub async fn translate_lyrics(
+    state: State<'_, Arc<AppState>>,
+    track_id: String,
+    lines: Vec<String>,
+    target: String,
+) -> Result<crate::integrations::lyric_translate::LyricTranslation, String> {
+    crate::integrations::lyric_translate::translate_lines(
+        &state.db,
+        &state.integrations.http,
+        &track_id,
+        &lines,
+        &target,
+    )
+    .await
 }
 
 #[tauri::command]

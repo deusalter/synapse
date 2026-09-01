@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTrackLyricOffset } from './lyrics/lyricSync';
 import type { LyricLine, LyricsDocument, ThemeId } from '../../types/synapse';
 import { useThemeStore } from '../../stores/themeStore';
 import { usePlayerStore } from '../../stores/playerStore';
@@ -31,38 +32,6 @@ export interface LyricsOverlayProps {
   controlsRight?: number;
 }
 
-const LYRIC_OFFSET_PREFIX = 'synapse_lyric_offset:';
-
-function readTrackLyricOffset(trackId: string): number {
-  try {
-    const raw =
-      typeof localStorage !== 'undefined'
-        ? localStorage.getItem(`${LYRIC_OFFSET_PREFIX}${trackId}`)
-        : null;
-    if (raw) {
-      const n = Number(raw);
-      if (Number.isFinite(n)) return Math.max(-10000, Math.min(10000, Math.round(n)));
-    }
-  } catch {
-    // ignore
-  }
-  return 0;
-}
-
-function writeTrackLyricOffset(trackId: string, ms: number): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      if (ms === 0) {
-        localStorage.removeItem(`${LYRIC_OFFSET_PREFIX}${trackId}`);
-      } else {
-        localStorage.setItem(`${LYRIC_OFFSET_PREFIX}${trackId}`, String(ms));
-      }
-    }
-  } catch {
-    // ignore
-  }
-}
-
 const CJK_REGEX = /[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
 
 function findActiveLineIndex(lines: LyricLine[], ms: number): number {
@@ -85,7 +54,7 @@ function findActiveLineIndex(lines: LyricLine[], ms: number): number {
   return result;
 }
 
-function formatSourceCaption(lyrics: LyricsDocument): string {
+export function formatSourceCaption(lyrics: LyricsDocument): string {
   const srcMap: Record<string, string> = {
     netease: 'NetEase',
     lrclib: 'LRCLIB',
@@ -684,26 +653,10 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     [isSynced, lyrics.lines, timeline]
   );
 
-  // Per-track manual sync offset (ms): positive advances lyrics earlier, negative delays them
-  const [syncOffsetMs, setSyncOffsetMs] = useState<number>(() => readTrackLyricOffset(lyrics.trackId));
+  // Per-track manual sync offset (ms), edited from the visualizer Settings panel.
+  const syncOffsetMs = useTrackLyricOffset(lyrics.trackId);
   const syncOffsetRef = useRef<number>(syncOffsetMs);
   syncOffsetRef.current = syncOffsetMs;
-
-  const nudgeSyncOffset = useCallback(
-    (deltaMs: number) => {
-      setSyncOffsetMs((prev) => {
-        const next = Math.max(-10000, Math.min(10000, prev + deltaMs));
-        writeTrackLyricOffset(lyrics.trackId, next);
-        return next;
-      });
-    },
-    [lyrics.trackId]
-  );
-
-  const resetSyncOffset = useCallback(() => {
-    setSyncOffsetMs(0);
-    writeTrackLyricOffset(lyrics.trackId, 0);
-  }, [lyrics.trackId]);
 
   const currentTimeMs = useCallback((nowPerf: number) => {
     const elapsed = isPlayingRef.current ? Math.max(0, nowPerf - anchorPerfMsRef.current) : 0;
@@ -1012,7 +965,6 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     timeline,
   ]);
 
-  const sourceCaption = useMemo(() => formatSourceCaption(lyrics), [lyrics]);
 
   const plainParagraphs = useMemo(() => {
     if (isSynced || !lyrics.plainText) return [];
@@ -1086,167 +1038,6 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
         ...rootVars,
       }}
     >
-      {/* Compact Top-Right Lyrics Option Strip (Hidden when HUD is hidden — lyrics stay visible!) */}
-      {/* Kept mounted so it fades with the rest of the HUD */}
-      {(
-        <div
-          aria-hidden={hideControls || undefined}
-          style={{
-            position: 'absolute',
-            top: 14,
-            right: controlsRight,
-            zIndex: 10,
-            display: 'inline-flex',
-            alignItems: 'stretch',
-            background: style.stripBg,
-            border: style.stripBorder,
-            boxShadow: style.stripShadow,
-            borderRadius: style.stripRadius,
-            pointerEvents: hideControls ? 'none' : 'auto',
-            opacity: hideControls ? 0 : 1,
-            transform: hideControls ? 'translate3d(0, -6px, 0)' : 'none',
-            transition: 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
-            clipPath:
-              theme === 'tdr_y2k'
-                ? 'polygon(0 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%)'
-                : undefined,
-          }}
-        >
-          {onToggleTranslations && hasAnyTranslation && (
-            <button
-              type="button"
-              onClick={onToggleTranslations}
-              title="Toggle Translations (T)"
-              aria-pressed={showTranslations}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                fontFamily: style.stripFont,
-                fontSize: theme === 'nous_os' || theme === 'tdr_y2k' ? 9.5 : 10.5,
-                fontWeight: showTranslations ? 700 : 500,
-                letterSpacing: '0.03em',
-                padding: '4px 9px',
-                border: 'none',
-                borderRight: '1px solid rgba(255, 255, 255, 0.14)',
-                background: showTranslations ? style.stripActiveBg : 'transparent',
-                color: showTranslations ? style.stripActiveInk : style.stripText,
-                borderRadius: style.stripRadius,
-                cursor: 'pointer',
-                transition: 'background 110ms ease, color 110ms ease',
-              }}
-            >
-              <span>Translations</span>
-              <span style={{ opacity: 0.72 }}>[T]</span>
-            </button>
-          )}
-          {onToggleRomanization && hasAnyRomanization && (
-            <button
-              type="button"
-              onClick={onToggleRomanization}
-              title="Toggle Romanization (R)"
-              aria-pressed={showRomanization}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                fontFamily: style.stripFont,
-                fontSize: theme === 'nous_os' || theme === 'tdr_y2k' ? 9.5 : 10.5,
-                fontWeight: showRomanization ? 700 : 500,
-                letterSpacing: '0.03em',
-                padding: '4px 9px',
-                border: 'none',
-                borderRight: '1px solid rgba(255, 255, 255, 0.14)',
-                background: showRomanization ? style.stripActiveBg : 'transparent',
-                color: showRomanization ? style.stripActiveInk : style.stripText,
-                borderRadius: style.stripRadius,
-                cursor: 'pointer',
-                transition: 'background 110ms ease, color 110ms ease',
-              }}
-            >
-              <span>Romanization</span>
-              <span style={{ opacity: 0.72 }}>[R]</span>
-            </button>
-          )}
-          {isSynced && (
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                borderRight: '1px solid rgba(255, 255, 255, 0.14)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => nudgeSyncOffset(-200)}
-                title="Delay lyrics by 0.2s"
-                aria-label="Delay lyrics by 0.2 seconds"
-                style={{
-                  padding: '4px 7px',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  color: style.stripText,
-                  cursor: 'pointer',
-                }}
-              >
-                −
-              </button>
-              <button
-                type="button"
-                onClick={resetSyncOffset}
-                title="Lyrics sync offset (click to reset to 0.0s)"
-                style={{
-                  padding: '4px 4px',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: 9.5,
-                  fontWeight: 600,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: syncOffsetMs !== 0 ? style.activeAccent : style.stripMuted,
-                  cursor: 'pointer',
-                  minWidth: 42,
-                  textAlign: 'center',
-                }}
-              >
-                {syncOffsetMs === 0
-                  ? 'Sync'
-                  : `${syncOffsetMs > 0 ? '+' : ''}${(syncOffsetMs / 1000).toFixed(1)}s`}
-              </button>
-              <button
-                type="button"
-                onClick={() => nudgeSyncOffset(200)}
-                title="Advance lyrics by 0.2s"
-                aria-label="Advance lyrics by 0.2 seconds"
-                style={{
-                  padding: '4px 7px',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  color: style.stripText,
-                  cursor: 'pointer',
-                }}
-              >
-                +
-              </button>
-            </div>
-          )}
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              fontFamily: 'var(--font-mono)',
-              fontSize: 10,
-              fontWeight: 500,
-              color: style.stripMuted,
-              padding: '4px 10px',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {sourceCaption}
-          </span>
-        </div>
-      )}
-
       {isSynced ? (
         /* Kinetic lyric stage: lines glide on compositor transforms (no native scroll) */
         <div

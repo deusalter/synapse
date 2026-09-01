@@ -519,3 +519,33 @@ pub struct AudioAnalysisFrame {
 }
 
 const _: () = assert!(std::mem::size_of::<AudioAnalysisFrame>() == 256);
+
+// ---------------------------------------------------------------------------
+// Spotify Home (personalized "From your Spotify" shelves on Discover)
+// ---------------------------------------------------------------------------
+
+/// One entry on a Spotify Home shelf. Serialized as `{ "kind": "playlist", "playlist": {...} }`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SpotifyHomeItem {
+    Playlist { playlist: Playlist },
+    Album { album: AlbumSummary },
+    Artist { artist: ArtistSummary },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyHomeShelf {
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub items: Vec<SpotifyHomeItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyHomePayload {
+    pub greeting: Option<String>,
+    pub shelves: Vec<SpotifyHomeShelf>,
+    pub fetched_at: i64,
+}

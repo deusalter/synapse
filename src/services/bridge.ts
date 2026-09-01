@@ -27,6 +27,8 @@ import type {
   RepeatMode,
   ScanReport,
   SearchResults,
+  SpotifyHomeItem,
+  SpotifyHomePayload,
   SpotifySyncReport,
   Track,
   SaveAlbumOutcome,
@@ -2082,6 +2084,97 @@ export async function openExternalUrl(url: string): Promise<void> {
 }
 
 // ============================================================================
+// SPOTIFY HOME PREVIEW MOCK ("From your Spotify" shelves, browser preview only)
+// ============================================================================
+
+function previewSpotifyHome(): SpotifyHomePayload {
+  const now = Date.now();
+  const mix = (
+    id: string,
+    name: string,
+    description: string,
+    art: Parameters<typeof makeSleeveSvg>[0]
+  ): SpotifyHomeItem => ({
+    kind: 'playlist',
+    playlist: {
+      id: `spotify:playlist:${id}`,
+      name,
+      description,
+      artworkUrl: makeSleeveSvg(art),
+      provider: 'spotify',
+      trackCount: 50,
+      createdAt: now,
+      updatedAt: now,
+    },
+  });
+  const album = (idx: number): SpotifyHomeItem => ({
+    kind: 'album',
+    album: MOCK_ALBUMS[idx % MOCK_ALBUMS.length],
+  });
+  const artist = (idx: number): SpotifyHomeItem => ({
+    kind: 'artist',
+    artist: MOCK_ARTISTS[idx % MOCK_ARTISTS.length],
+  });
+  return {
+    greeting: 'Good evening',
+    fetchedAt: Math.floor(now / 1000),
+    shelves: [
+      {
+        id: 'preview:made-for-you',
+        title: 'Made For You',
+        subtitle: null,
+        items: [
+          mix('dm1', 'Daily Mix 1', 'Autechre, Boards of Canada, Aphex Twin and more', {
+            bg: '#13201A', inkA: '#1ED760', inkB: '#C8FF00', inkC: '#EAE4D3',
+            code: 'MIX-01', motif: 'orbit', titleTag: 'DAILY MIX 1',
+          }),
+          mix('dm2', 'Daily Mix 2', 'Nujabes, Ryuichi Sakamoto, Faye Wong and more', {
+            bg: '#1E1424', inkA: '#E2A84B', inkB: '#D96BFF', inkC: '#F2E8D5',
+            code: 'MIX-02', motif: 'rings', titleTag: 'DAILY MIX 2',
+          }),
+          mix('dw', 'Discover Weekly', 'Your weekly mixtape of fresh music. Enjoy new music and deep cuts picked for you.', {
+            bg: '#0E1B33', inkA: '#4D7CFE', inkB: '#9EE7FF', inkC: '#EAE4D3',
+            code: 'DW-50', motif: 'strata', titleTag: 'DISCOVER WEEKLY',
+          }),
+          mix('rr', 'Release Radar', 'Catch all the latest music from artists you follow.', {
+            bg: '#2A1410', inkA: '#FF6A3D', inkB: '#FFD166', inkC: '#F2E8D5',
+            code: 'RR-30', motif: 'prism', titleTag: 'RELEASE RADAR',
+          }),
+          mix('ot', 'On Repeat', 'Songs you love right now', {
+            bg: '#101010', inkA: '#C8FF00', inkB: '#0053FD', inkC: '#EAE4D3',
+            code: 'OR-30', motif: 'grid', titleTag: 'ON REPEAT',
+          }),
+        ],
+      },
+      {
+        id: 'preview:recently-played',
+        title: 'Recently played',
+        subtitle: null,
+        items: [album(2), artist(0), album(0), album(5), artist(3), album(1)],
+      },
+      {
+        id: 'preview:recommended-today',
+        title: 'Recommended for today',
+        subtitle: 'Inspired by your recent activity',
+        items: [album(3), album(4), album(6), album(7), album(1), album(2), album(0)],
+      },
+      {
+        id: 'preview:your-top-mixes',
+        title: 'Your top mixes',
+        subtitle: null,
+        items: [artist(1), artist(2), artist(4), artist(5), artist(0)],
+      },
+      {
+        id: 'preview:jump-back-in',
+        title: 'Jump back in',
+        subtitle: null,
+        items: [album(7), album(6), album(5), album(4)],
+      },
+    ],
+  };
+}
+
+// ============================================================================
 // UNIFIED IPC BRIDGE
 // ============================================================================
 
@@ -2092,6 +2185,24 @@ export const bridge = {
   async discoverHome(): Promise<DiscoverPayload> {
     if (isTauriRuntime()) return invoke<DiscoverPayload>('discover_home');
     return getPreview().discoverHome();
+  },
+
+  /**
+   * Personalized Spotify Home shelves (Made For You, Recently played, ...). Resolves `null` when
+   * Spotify isn't connected; rejects when the Pathfinder call fails (callers just hide the section).
+   */
+  async spotifyHome(refresh = false): Promise<SpotifyHomePayload | null> {
+    let timeZone: string | null = null;
+    try {
+      timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? null;
+    } catch {
+      timeZone = null;
+    }
+    if (isTauriRuntime()) {
+      return invoke<SpotifyHomePayload | null>('spotify_home', { timeZone, refresh });
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    return previewSpotifyHome();
   },
 
   async searchCatalog(query: string, providerFilter?: string | null): Promise<SearchResults> {
@@ -2389,6 +2500,20 @@ export const bridge = {
   async getLyrics(track: Track): Promise<LyricsDocument> {
     if (isTauriRuntime()) return invoke<LyricsDocument>('get_lyrics', { track });
     return getPreview().getLyrics(track);
+  },
+
+  /** Machine-translates lyric lines into `target` (e.g. "en"); one entry per line, null where none. */
+  async translateLyrics(
+    trackId: string,
+    lines: string[],
+    target: string
+  ): Promise<{ lines: (string | null)[]; sourceLanguage: string | null }> {
+    if (isTauriRuntime()) return invoke('translate_lyrics', { trackId, lines, target });
+    // Browser preview has no translator: tag non-Latin lines so the UI path is visible.
+    return {
+      lines: lines.map((l) => (/[^\u0000-\u024f\s\p{P}]/u.test(l) ? `[${target}] ${l}` : null)),
+      sourceLanguage: null,
+    };
   },
 
   // Settings & Provider Auth

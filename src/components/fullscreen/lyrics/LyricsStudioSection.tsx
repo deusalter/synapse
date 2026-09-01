@@ -63,9 +63,7 @@ function stylePreview(id: LyricTextStyle, accent: string, secondary: string): Re
     default:
       return {
         color: PAPER,
-        WebkitTextStroke: `0.09em rgba(${INK}, 0.7)`,
-        paintOrder: 'stroke fill',
-        textShadow: `0 3px 12px rgba(${INK}, 0.6)`,
+        textShadow: `0 2px 14px rgba(${INK}, 0.55)`,
       };
   }
 }

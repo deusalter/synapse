@@ -449,6 +449,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::discover_home,
+            commands::spotify_home,
             commands::search_catalog,
             commands::get_album_detail,
             commands::get_artist_detail,
@@ -483,6 +484,7 @@ pub fn run() {
             commands::reveal_in_explorer,
             commands::toggle_save_album,
             commands::get_saved_album_alias_ids,
+            commands::translate_lyrics,
             commands::get_saved_albums,
             commands::toggle_favorite_track,
             commands::get_favorite_tracks,

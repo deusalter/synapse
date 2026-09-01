@@ -1,0 +1,131 @@
+/* "From your Spotify" shelves on Discover (SpotifyHomeShelves.tsx). */
+
+.sp-home {
+  overflow: hidden;
+  transition:
+    height 420ms cubic-bezier(0.22, 0.8, 0.24, 1),
+    opacity 260ms ease,
+    margin-bottom 420ms cubic-bezier(0.22, 0.8, 0.24, 1);
+}
+
+.sp-home__stack {
+  display: grid;
+}
+
+.sp-home__stack > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.sp-home__layer {
+  transition: opacity 320ms ease;
+}
+
+.sp-home__row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 172px;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* room for .specimen-card's hover lift + border so it isn't clipped by the scroller */
+  padding: 4px 2px 8px;
+  margin: -4px -2px -8px;
+  scroll-snap-type: x proximity;
+  scroll-padding-left: 2px;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.sp-home__row::-webkit-scrollbar {
+  display: none;
+}
+
+.sp-home__row > * {
+  scroll-snap-align: start;
+}
+
+.sp-home__shelf-in {
+  animation: spHomeShelfIn 460ms cubic-bezier(0.22, 0.8, 0.24, 1) both;
+  animation-delay: calc(var(--sp-i, 0) * 80ms);
+}
+
+.sp-home__card-in {
+  animation: spHomeCardIn 420ms cubic-bezier(0.22, 0.8, 0.24, 1) both;
+  animation-delay: calc(var(--sp-i, 0) * 80ms + var(--sp-j, 0) * 32ms + 60ms);
+}
+
+.sp-home__skel {
+  position: relative;
+  overflow: hidden;
+  opacity: 0.55;
+}
+
+.sp-home__skel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--ink-primary) 7%, transparent) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: spHomeShimmer 1.5s ease-in-out infinite;
+}
+
+.sp-home__artist-art {
+  border-radius: 50%;
+  overflow: hidden;
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--border-hairline);
+}
+
+.sp-home__clamp2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+@keyframes spHomeShelfIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes spHomeCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes spHomeShimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-home,
+  .sp-home__layer {
+    transition: none;
+  }
+  .sp-home__shelf-in,
+  .sp-home__card-in,
+  .sp-home__skel::after {
+    animation: none;
+  }
+}

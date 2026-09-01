@@ -13,7 +13,7 @@ export type LyricMotionPreset = 'still' | 'calm' | 'expressive' | 'kinetic';
 export type LyricsFontChoice = 'auto' | (string & {});
 
 export const LYRIC_TEXT_STYLES: Array<{ id: LyricTextStyle; name: string; hint: string }> = [
-  { id: 'ink', name: 'Ink', hint: 'Crisp dark keyline under clean paper-white type' },
+  { id: 'ink', name: 'Ink', hint: 'Clean paper-white type on a soft shadow, no outline' },
   { id: 'glow', name: 'Glow', hint: 'A soft bloom that follows the sung word and lingers' },
   { id: 'outline', name: 'Outline', hint: 'Hollow keyline letters that fill in as they are sung' },
   { id: 'riso', name: 'Riso', hint: 'Two-ink print, misregistered harder on the beat' },

@@ -1,7 +1,7 @@
 use crate::db::Database;
 use crate::models::{
     AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, Playlist, ProviderKind, ReleaseType,
-    SearchResults, SpotifySyncReport, Track,
+    SearchResults, SpotifyHomeItem, SpotifyHomePayload, SpotifyHomeShelf, SpotifySyncReport, Track,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -31,6 +31,21 @@ const PATHFINDER_URL: &str = "https://api-partner.spotify.com/pathfinder/v1/quer
 #[cfg(feature = "spotify-native")]
 const PATHFINDER_SEARCH_HASH: &str =
     "fcad5a3e0d5af727fb76966f06971c19cfa2275e6ff7671196753e008611873c";
+#[cfg(feature = "spotify-native")]
+const PATHFINDER_V2_URL: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
+/// Persisted-query sha256 hashes for the web player's `home` operation (open.spotify.com Home page).
+/// Spotify rotates these with web-player deploys; a stale hash answers HTTP 412 / PersistedQueryNotFound
+/// and the Discover "From your Spotify" section simply hides. Refresh from the live web player
+/// (DevTools > Network > pathfinder `operationName: "home"`) when that happens.
+/// Current: 5fb7da7a... and previous: 76243c78..., both as of 2026-11-19 per
+/// https://github.com/ralph/Spotifly/pull/234 ("Refresh the Pathfinder hashes from the live web player").
+#[cfg(feature = "spotify-native")]
+const PATHFINDER_HOME_HASHES: [&str; 2] = [
+    "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1",
+    "76243c78b0e20ecdbe41b794dec8cbe73f75e585b0a7201b8d2e84578412847a",
+];
+#[cfg(feature = "spotify-native")]
+const SPOTIFY_HOME_CACHE_TTL_SECS: i64 = 30 * 60;
 
 #[cfg(feature = "spotify-native")]
 const SYNAPSE_OAUTH_SUCCESS_HTML: &str = r#"<!DOCTYPE html>
@@ -1326,6 +1341,120 @@ mod native {
             Ok(parse_pathfinder_search_response(trimmed, &val))
         }
 
+        /// Personalized Spotify Home shelves (Made For You, Daily Mixes, Recently played, ...)
+        /// via the web player's `home` persisted query on Pathfinder. Cached per account for
+        /// `SPOTIFY_HOME_CACHE_TTL_SECS`; `force` bypasses the cache.
+        pub async fn spotify_home(
+            &self,
+            db: &Database,
+            time_zone: &str,
+            force: bool,
+        ) -> Result<SpotifyHomePayload, String> {
+            let (session, username) = self.active_session().await?;
+            let cache_key = format!("spotify_home:v1:{username}");
+            if !force {
+                if let Some(cached) = db.get_cached_json(&cache_key) {
+                    if let Ok(payload) = serde_json::from_str::<SpotifyHomePayload>(&cached) {
+                        return Ok(payload);
+                    }
+                }
+            }
+
+            let access_token = session
+                .login5()
+                .auth_token()
+                .await
+                .map_err(|e| format!("Spotify login5 auth token error: {e}"))?
+                .access_token;
+            let client_token = session
+                .spclient()
+                .client_token()
+                .await
+                .map_err(|e| format!("Spotify client token error: {e}"))?;
+
+            let tz = if time_zone.trim().is_empty() { "UTC" } else { time_zone.trim() };
+            let variables = json!({
+                "timeZone": tz,
+                "sp_t": session.device_id(),
+                "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER"
+            });
+
+            // Hashes rotate with web-player deploys: try the current one first on both
+            // Pathfinder endpoint versions, then the previous hash.
+            let mut last_err = String::from("Spotify Home: no attempt made");
+            for hash in PATHFINDER_HOME_HASHES {
+                for url in [PATHFINDER_V2_URL, PATHFINDER_URL] {
+                    let body = json!({
+                        "variables": variables,
+                        "operationName": "home",
+                        "extensions": {
+                            "persistedQuery": { "version": 1, "sha256Hash": hash }
+                        }
+                    });
+                    let resp = match self
+                        .http
+                        .post(url)
+                        .bearer_auth(&access_token)
+                        .header("client-token", &client_token)
+                        .header("app-platform", "WebPlayer")
+                        .header(CONTENT_TYPE, "application/json")
+                        .header(ACCEPT, "application/json")
+                        .timeout(Duration::from_secs(8))
+                        .json(&body)
+                        .send()
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            last_err = format!("Spotify Home request failed: {e}");
+                            continue;
+                        }
+                    };
+                    let status = resp.status();
+                    if status == reqwest::StatusCode::UNAUTHORIZED
+                        || status == reqwest::StatusCode::FORBIDDEN
+                    {
+                        return Err(format!("Spotify Home returned HTTP {status}"));
+                    }
+                    if !status.is_success() {
+                        last_err = format!(
+                            "Spotify Home returned HTTP {status} ({url}, hash {})",
+                            &hash[..8]
+                        );
+                        continue;
+                    }
+                    let val: Value = match resp.json().await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            last_err = format!("Spotify Home JSON parse error: {e}");
+                            continue;
+                        }
+                    };
+                    match parse_pathfinder_home_response(&val) {
+                        Ok(payload) => {
+                            debug!(
+                                "Spotify Home: {} shelves via {url} (hash {})",
+                                payload.shelves.len(),
+                                &hash[..8]
+                            );
+                            if let Ok(serialized) = serde_json::to_string(&payload) {
+                                db.set_cached_json(
+                                    &cache_key,
+                                    &serialized,
+                                    SPOTIFY_HOME_CACHE_TTL_SECS,
+                                );
+                            }
+                            return Ok(payload);
+                        }
+                        Err(e) => {
+                            last_err = e;
+                        }
+                    }
+                }
+            }
+            Err(last_err)
+        }
+
         fn check_resolve_cache(&self, cache_key: &str) -> Option<Option<String>> {
             let guard = self.resolve_cache.read().ok()?;
             let entry = guard.get(cache_key)?;
@@ -2613,6 +2742,15 @@ mod stub {
             Err("Built without 'spotify-native' feature".to_string())
         }
 
+        pub async fn spotify_home(
+            &self,
+            _db: &Database,
+            _time_zone: &str,
+            _force: bool,
+        ) -> Result<SpotifyHomePayload, String> {
+            Err("Built without 'spotify-native' feature".to_string())
+        }
+
         pub async fn resolve_track_uri(&self, _artist: &str, _title: &str) -> Option<String> {
             None
         }
@@ -3117,6 +3255,168 @@ pub(crate) fn parse_pathfinder_search_response(query: &str, body: &Value) -> Sea
     }
 }
 
+/// Max shelves / items per shelf kept from a Spotify Home response.
+const SPOTIFY_HOME_MAX_SHELVES: usize = 14;
+const SPOTIFY_HOME_MAX_ITEMS: usize = 20;
+
+/// Reads a Pathfinder label object (`{ transformedLabel, text, translatedBaseText }`) or a plain string.
+fn pathfinder_label(v: Option<&Value>) -> Option<String> {
+    let v = v?;
+    if let Some(s) = v.as_str() {
+        let s = s.trim();
+        return (!s.is_empty()).then(|| s.to_string());
+    }
+    for key in ["transformedLabel", "text"] {
+        if let Some(s) = v.get(key).and_then(Value::as_str) {
+            let s = strip_html_tags(s.trim());
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    // `translatedBaseText` may contain `{0}`-style placeholders; only use it when it has none.
+    v.get("translatedBaseText")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('{'))
+        .map(String::from)
+}
+
+/// Turns one Pathfinder entity (`content.data`, or `entity.data` inside a list) into a home item.
+fn parse_pathfinder_home_entity(data: &Value) -> Option<SpotifyHomeItem> {
+    let uri = data.get("uri").and_then(Value::as_str)?;
+    if uri.starts_with("spotify:playlist:") {
+        parse_pathfinder_playlist(data).map(|playlist| SpotifyHomeItem::Playlist { playlist })
+    } else if uri.starts_with("spotify:album:") {
+        parse_pathfinder_album(data).map(|album| SpotifyHomeItem::Album { album })
+    } else if uri.starts_with("spotify:artist:") {
+        parse_pathfinder_artist(data).map(|artist| SpotifyHomeItem::Artist { artist })
+    } else {
+        None
+    }
+}
+
+fn spotify_home_item_id(item: &SpotifyHomeItem) -> &str {
+    match item {
+        SpotifyHomeItem::Playlist { playlist } => &playlist.id,
+        SpotifyHomeItem::Album { album } => &album.id,
+        SpotifyHomeItem::Artist { artist } => &artist.id,
+    }
+}
+
+/// Parses the web player's `home` Pathfinder response into titled shelves.
+///
+/// Shape (Nov 2026): `data.home.{__typename: "HomeResponsePayload", greeting, sectionContainer.sections.items[]}`;
+/// each section has `data.{__typename, title, subtitle}` and `sectionItems.items[].content.{__typename, data}`,
+/// where `content.__typename` is `PlaylistResponseWrapper` / `AlbumResponseWrapper` / `ArtistResponseWrapper`
+/// (entity at `content.data`) or `ListResponseWrapper` (entities at `content.data.items.items[].entity.data`).
+/// Podcasts, episodes, audiobooks and the Liked Songs collection are skipped. Every field is optional.
+#[allow(dead_code)]
+pub(crate) fn parse_pathfinder_home_response(body: &Value) -> Result<SpotifyHomePayload, String> {
+    let home = match body.pointer("/data/home") {
+        Some(h) if !h.is_null() => h,
+        _ => {
+            let msg = body
+                .pointer("/errors/0/message")
+                .and_then(Value::as_str)
+                .unwrap_or("response has no data.home");
+            return Err(format!("Spotify Home: {msg}"));
+        }
+    };
+    if let Some(kind) = home.get("__typename").and_then(Value::as_str) {
+        if kind != "HomeResponsePayload" {
+            return Err(format!("Spotify Home returned {kind}"));
+        }
+    }
+
+    let greeting = pathfinder_label(home.get("greeting"));
+    let sections = home
+        .pointer("/sectionContainer/sections/items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut shelves: Vec<SpotifyHomeShelf> = Vec::new();
+    for (idx, section) in sections.iter().enumerate() {
+        let sdata = section.get("data").unwrap_or(&Value::Null);
+        let section_kind = sdata.get("__typename").and_then(Value::as_str).unwrap_or("");
+
+        let mut items: Vec<SpotifyHomeItem> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let entries = section
+            .pointer("/sectionItems/items")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        for entry in entries {
+            let content = entry.get("content").unwrap_or(entry);
+            let wrapper = content.get("__typename").and_then(Value::as_str).unwrap_or("");
+            let cdata = content.get("data").unwrap_or(&Value::Null);
+            let mut push = |item: SpotifyHomeItem| {
+                if seen.insert(spotify_home_item_id(&item).to_string()) {
+                    items.push(item);
+                }
+            };
+            if wrapper == "ListResponseWrapper" || cdata.pointer("/items/items").is_some() {
+                if let Some(list) = cdata.pointer("/items/items").and_then(Value::as_array) {
+                    for li in list {
+                        let ent = li
+                            .pointer("/entity/data")
+                            .or_else(|| li.get("data"))
+                            .unwrap_or(li);
+                        if let Some(item) = parse_pathfinder_home_entity(ent) {
+                            push(item);
+                        }
+                    }
+                }
+            } else if let Some(item) = parse_pathfinder_home_entity(cdata) {
+                push(item);
+            }
+            if items.len() >= SPOTIFY_HOME_MAX_ITEMS {
+                break;
+            }
+        }
+        if items.is_empty() {
+            continue;
+        }
+
+        let title = pathfinder_label(sdata.get("title")).unwrap_or_else(|| {
+            match section_kind {
+                "HomeRecentlyPlayedSectionData" => "Recently played".to_string(),
+                "HomeShortsSectionData" => greeting.clone().unwrap_or_else(|| "Jump back in".to_string()),
+                _ => "Picked for you".to_string(),
+            }
+        });
+        let subtitle = pathfinder_label(sdata.get("subtitle"));
+        let id = section
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("home-section-{idx}"));
+
+        shelves.push(SpotifyHomeShelf {
+            id,
+            title,
+            subtitle,
+            items,
+        });
+        if shelves.len() >= SPOTIFY_HOME_MAX_SHELVES {
+            break;
+        }
+    }
+
+    if shelves.is_empty() {
+        return Err("Spotify Home: response contained no playable shelves".to_string());
+    }
+
+    Ok(SpotifyHomePayload {
+        greeting,
+        shelves,
+        fetched_at: chrono::Utc::now().timestamp(),
+    })
+}
+
 fn pick_best_source_url(sources: Option<&Value>) -> Option<String> {
     let arr = sources?.as_array()?;
     arr.iter()
@@ -3533,6 +3833,109 @@ mod tests {
                 "spotify:playlist:6rqhFgbbKwnb9MLmUQDhG6".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn test_parse_pathfinder_home_response() {
+        let sample = json!({
+            "data": { "home": {
+                "__typename": "HomeResponsePayload",
+                "greeting": { "transformedLabel": "Good evening" },
+                "sectionContainer": { "sections": { "items": [
+                    {
+                        "uri": "spotify:section:shorts",
+                        "data": { "__typename": "HomeShortsSectionData" },
+                        "sectionItems": { "items": [
+                            { "content": { "__typename": "PlaylistResponseWrapper", "data": {
+                                "__typename": "Playlist",
+                                "uri": "spotify:playlist:37i9dQZF1E35xyz",
+                                "name": "Daily Mix 1",
+                                "description": "<a href=\"x\">Boards of Canada</a>, Autechre and more",
+                                "images": { "items": [{ "sources": [
+                                    { "url": "https://i.scdn.co/small", "width": 60 },
+                                    { "url": "https://i.scdn.co/large", "width": 640 }
+                                ]}]}
+                            }}},
+                            { "content": { "__typename": "UnknownType", "data": { "uri": "spotify:user:me:collection" } } }
+                        ]}
+                    },
+                    {
+                        "uri": "spotify:section:mfy",
+                        "data": { "__typename": "HomeGenericSectionData",
+                                  "title": { "transformedLabel": "Made For You", "translatedBaseText": "Made For {0}" } },
+                        "sectionItems": { "items": [
+                            { "content": { "__typename": "AlbumResponseWrapper", "data": {
+                                "uri": "spotify:album:abc",
+                                "name": "Music Has the Right to Children",
+                                "albumType": "ALBUM",
+                                "artists": { "items": [{ "uri": "spotify:artist:boc", "profile": { "name": "Boards of Canada" } }] },
+                                "coverArt": { "sources": [{ "url": "https://i.scdn.co/album", "width": 300 }] }
+                            }}},
+                            { "content": { "__typename": "ArtistResponseWrapper", "data": {
+                                "uri": "spotify:artist:ae",
+                                "profile": { "name": "Autechre" },
+                                "visuals": { "avatarImage": { "sources": [{ "url": "https://i.scdn.co/ae", "width": 320 }] } }
+                            }}},
+                            { "content": { "__typename": "EpisodeOrChapterResponseWrapper", "data": { "uri": "spotify:episode:1", "name": "Pod" } } }
+                        ]}
+                    },
+                    {
+                        "data": { "__typename": "HomeRecentlyPlayedSectionData", "title": {} },
+                        "sectionItems": { "items": [
+                            { "content": { "__typename": "ListResponseWrapper", "data": { "items": { "items": [
+                                { "entity": { "data": { "uri": "spotify:album:abc", "name": "Music Has the Right to Children" } } },
+                                { "entity": { "data": { "uri": "spotify:album:abc", "name": "dupe" } } },
+                                { "entity": { "data": { "uri": "spotify:playlist:p2", "name": "Late Night", "ownerV2": { "data": { "name": "Me" } } } } }
+                            ]}}}}
+                        ]}
+                    },
+                    { "data": { "title": { "text": "Empty shelf" } }, "sectionItems": { "items": [] } }
+                ]}}
+            }}
+        });
+
+        let res = parse_pathfinder_home_response(&sample).expect("parses");
+        assert_eq!(res.greeting.as_deref(), Some("Good evening"));
+        assert_eq!(res.shelves.len(), 3);
+
+        let shorts = &res.shelves[0];
+        assert_eq!(shorts.title, "Good evening");
+        assert_eq!(shorts.id, "spotify:section:shorts");
+        assert_eq!(shorts.items.len(), 1);
+        match &shorts.items[0] {
+            SpotifyHomeItem::Playlist { playlist } => {
+                assert_eq!(playlist.name, "Daily Mix 1");
+                assert_eq!(playlist.artwork_url.as_deref(), Some("https://i.scdn.co/large"));
+                assert_eq!(
+                    playlist.description.as_deref(),
+                    Some("Boards of Canada, Autechre and more")
+                );
+            }
+            other => panic!("expected playlist, got {other:?}"),
+        }
+
+        let mfy = &res.shelves[1];
+        assert_eq!(mfy.title, "Made For You");
+        assert_eq!(mfy.items.len(), 2);
+        assert!(matches!(&mfy.items[0], SpotifyHomeItem::Album { album } if album.artist_name == "Boards of Canada"));
+        assert!(matches!(&mfy.items[1], SpotifyHomeItem::Artist { artist } if artist.name == "Autechre"));
+
+        let recent = &res.shelves[2];
+        assert_eq!(recent.title, "Recently played");
+        assert_eq!(recent.items.len(), 2);
+        assert!(recent.id.starts_with("home-section-"));
+
+        let err = parse_pathfinder_home_response(&json!({
+            "errors": [{ "message": "PersistedQueryNotFound" }]
+        }))
+        .unwrap_err();
+        assert!(err.contains("PersistedQueryNotFound"));
+
+        let err = parse_pathfinder_home_response(&json!({
+            "data": { "home": { "__typename": "GenericError" } }
+        }))
+        .unwrap_err();
+        assert!(err.contains("GenericError"));
     }
 
     #[test]

@@ -8,6 +8,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { ditherField } from '../../services/ditherField';
 import { LyricsStudioSection } from './lyrics/LyricsStudioSection';
+import { LyricSyncRow } from './lyrics/LyricSyncRow';
 
 
 const STUDIO_EXIT_MS = 150;
@@ -984,6 +985,7 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
             onClick={() => setShowRomanization(!showRomanization)}
             st={st}
           />
+          <LyricSyncRow st={st} />
           <StudioToggleRow
             icon={hudVisible ? <Eye size={12} /> : <EyeOff size={12} />}
             label="HUD Controls"

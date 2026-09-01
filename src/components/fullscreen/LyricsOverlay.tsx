@@ -330,6 +330,39 @@ function getWorldLyricsTheme(theme: ThemeId): WorldLyricsTheme {
 }
 
 /* ============================================================================
+   LEGIBILITY VEIL
+   Painted full-bleed by the stage (never clipped to the lyrics box), so it fades
+   smoothly into the art instead of cutting a hard-edged band through it.
+   ============================================================================ */
+
+export type LyricsVeilLayout = 'side' | 'stacked' | 'centered';
+
+const VEIL_TINT: Record<ThemeId, [rgb: string, alpha: number]> = {
+  art_flood: ['12, 10, 9', 0.56],
+  tdr_y2k: ['8, 9, 14', 0.62],
+  te_deck: ['16, 16, 14', 0.58],
+  acid_riso: ['17, 16, 20', 0.6],
+  prismatic: ['10, 6, 22', 0.6],
+  nous_os: ['10, 9, 20', 0.56],
+};
+
+export function getLyricsVeilBackground(theme: ThemeId, layout: LyricsVeilLayout): string {
+  const [rgb, alpha] = VEIL_TINT[theme] ?? VEIL_TINT.nous_os;
+  const c = (k: number) => `rgba(${rgb}, ${(alpha * k).toFixed(3)})`;
+  switch (layout) {
+    case 'side':
+      // Lyrics column on the right: clear over the art/identity, easing in across a wide band
+      return `linear-gradient(90deg, ${c(0)} 0%, ${c(0)} 20%, ${c(0.28)} 32%, ${c(0.62)} 46%, ${c(0.85)} 64%, ${c(0.92)} 100%)`;
+    case 'stacked':
+      // Narrow / vertical windows: identity banner on top, lyrics below
+      return `linear-gradient(180deg, ${c(0.15)} 0%, ${c(0.55)} 18%, ${c(0.85)} 38%, ${c(0.9)} 72%, ${c(0.7)} 100%)`;
+    case 'centered':
+    default:
+      return `radial-gradient(ellipse 85% 75% at 50% 48%, ${c(1)} 0%, ${c(0.7)} 45%, ${c(0.3)} 78%, ${c(0.08)} 100%)`;
+  }
+}
+
+/* ============================================================================
    LINE ROW (memoized: only rows whose visual state changes re-render)
    ============================================================================ */
 
@@ -1003,7 +1036,6 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
         flexDirection: 'column',
         overflow: 'hidden',
         isolation: 'isolate',
-        background: style.veilBg,
         fontKerning: 'normal',
         textRendering: 'optimizeLegibility',
         WebkitFontSmoothing: 'antialiased',

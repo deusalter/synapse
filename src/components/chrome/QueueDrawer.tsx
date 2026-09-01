@@ -27,6 +27,10 @@ function formatDuration(ms: number): string {
 
 export const QueueDrawer: React.FC = () => {
   const queueDrawerOpen = useNavigationStore((s) => s.queueDrawerOpen);
+  // Over the fullscreen stage the drawer spans the full height and sits above the HUD
+  const overStage = useNavigationStore((s) => s.fullscreenOpen);
+  const drawerTop = overStage ? 0 : 'var(--titlebar-h)';
+  const drawerBottom = overStage ? 0 : 'var(--transport-h)';
   const setQueueDrawer = useNavigationStore((s) => s.setQueueDrawer);
   const openPlaylist = useNavigationStore((s) => s.openPlaylist);
 
@@ -113,13 +117,13 @@ export const QueueDrawer: React.FC = () => {
         onClick={() => setQueueDrawer(false)}
         style={{
           position: 'fixed',
-          top: 'var(--titlebar-h)',
-          bottom: 'var(--transport-h)',
+          top: drawerTop,
+          bottom: drawerBottom,
           left: 0,
           right: 0,
-          background: 'rgba(10, 9, 18, 0.45)',
-          backdropFilter: 'blur(3px)',
-          zIndex: 79,
+          background: overStage ? 'rgba(10, 9, 18, 0.28)' : 'rgba(10, 9, 18, 0.45)',
+          backdropFilter: overStage ? undefined : 'blur(3px)',
+          zIndex: overStage ? 300 : 79,
         }}
       />
 
@@ -130,12 +134,12 @@ export const QueueDrawer: React.FC = () => {
         className="print-plate synapse-drawer-enter"
         style={{
           position: 'fixed',
-          top: 'var(--titlebar-h)',
-          bottom: 'var(--transport-h)',
+          top: drawerTop,
+          bottom: drawerBottom,
           right: 0,
           width: 396,
           maxWidth: '92vw',
-          zIndex: 80,
+          zIndex: overStage ? 301 : 80,
           background: 'var(--bg-surface-solid)',
           color: 'var(--ink-primary)',
           border: 'none',

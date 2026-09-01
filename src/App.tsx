@@ -21,6 +21,7 @@ import { LibraryView, type LibraryTab } from './components/views/LibraryView';
 import { PlaylistDetailView } from './components/views/PlaylistDetailView';
 import { SettingsView } from './components/views/SettingsView';
 import { FullscreenStage } from './components/fullscreen/FullscreenStage';
+import { SeekHoverBubble } from './components/chrome/SeekAssist';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -409,7 +410,7 @@ export default function App() {
         return;
       }
 
-      if (lower === 'q' && !nav.fullscreenOpen && currentTheme !== 'nous_os') {
+      if (lower === 'q') {
         e.preventDefault();
         nav.toggleQueueDrawer();
         return;
@@ -633,11 +634,12 @@ export default function App() {
       )}
 
       {/* Overlays */}
-      {theme !== 'nous_os' && <QueueDrawer />}
+      <QueueDrawer />
       <CommandPalette />
       <ViewErrorBoundary resetKey="fullscreen-stage">
         <FullscreenStage />
       </ViewErrorBoundary>
+      <SeekHoverBubble />
 
       {/* Global Drag-and-Drop Overlay */}
       {dragOver && (

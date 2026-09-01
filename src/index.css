@@ -1753,3 +1753,16 @@ input[type='range'].synapse-fader::-webkit-slider-thumb {
     transform: none !important;
   }
 }
+
+/* Progress scrubbers: extend the grab area above/below the thin visible bar */
+.synapse-scrub-hit {
+  position: relative;
+}
+.synapse-scrub-hit::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -6px;
+  bottom: -6px;
+}

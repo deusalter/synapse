@@ -149,6 +149,37 @@ export interface PlayerStoreState {
   dismissToast: (id: string) => void;
 }
 
+/**
+ * Seek guard: after a seek, playback ticks emitted before the backend applied it still carry
+ * the OLD position, which made the progress bar snap back (and made repeated arrow-key seeks
+ * fail to accumulate). Until a tick lands near the expected position, report the target instead.
+ */
+const SEEK_GUARD_MAX_MS = 2500;
+const SEEK_SETTLE_TOLERANCE_MS = 1200;
+/** Rapid seeks (held arrow key, wheel) are coalesced into one backend call. */
+const SEEK_COALESCE_MS = 70;
+
+let seekGuard: { trackId: string | null; targetMs: number; atPerf: number } | null = null;
+let pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSeekResolvers: (() => void)[] = [];
+
+function reconcileSeekPosition(snap: PlaybackSnapshot): number {
+  const guard = seekGuard;
+  if (!guard) return snap.positionMs;
+  const now = performance.now();
+  const trackId = snap.currentTrack?.id ?? null;
+  if (trackId !== guard.trackId || now - guard.atPerf > SEEK_GUARD_MAX_MS) {
+    seekGuard = null;
+    return snap.positionMs;
+  }
+  const expected = guard.targetMs + (snap.isPlaying ? now - guard.atPerf : 0);
+  if (Math.abs(snap.positionMs - expected) <= SEEK_SETTLE_TOLERANCE_MS) {
+    seekGuard = null;
+    return snap.positionMs;
+  }
+  return Math.round(expected);
+}
+
 export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   const handleTrackChanged = (track: Track | null) => {
     const nextId = track?.id ?? null;
@@ -208,6 +239,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       queue: Array.isArray(snap.queue) ? snap.queue : [],
       error: snap.error ?? null,
     };
+    normalized.positionMs = reconcileSeekPosition(normalized);
 
     const prevState = get();
     const maxRemaining = Math.max(
@@ -423,18 +455,37 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     },
 
-    seek: async (positionMs) => {
-      // Optimistically update slider position for zero-lag scrubbing
+    seek: (positionMs) => {
+      const state = get();
+      const durationMs = state.durationMs || state.currentTrack?.durationMs || 0;
+      const target = Math.round(
+        Math.max(0, durationMs > 0 ? Math.min(durationMs, positionMs) : positionMs)
+      );
+
+      // Optimistically update every position consumer immediately for zero-lag scrubbing
+      seekGuard = { trackId: state.currentTrack?.id ?? null, targetMs: target, atPerf: performance.now() };
       set((s) => ({
-        positionMs,
-        snapshot: { ...s.snapshot, positionMs },
+        positionMs: target,
+        snapshot: { ...s.snapshot, positionMs: target },
       }));
-      try {
-        const snap = await bridge.seekTo(positionMs);
-        applySnapshot(snap);
-      } catch {
-        // revert will arrive on next state snapshot
-      }
+
+      if (pendingSeekTimer) clearTimeout(pendingSeekTimer);
+      return new Promise<void>((resolve) => {
+        pendingSeekResolvers.push(resolve);
+        pendingSeekTimer = setTimeout(() => {
+          pendingSeekTimer = null;
+          const resolvers = pendingSeekResolvers;
+          pendingSeekResolvers = [];
+          bridge
+            .seekTo(target)
+            .then((snap) => applySnapshot(snap))
+            .catch(() => {
+              // a corrective snapshot arrives with the next playback tick
+              seekGuard = null;
+            })
+            .finally(() => resolvers.forEach((fn) => fn()));
+        }, SEEK_COALESCE_MS);
+      });
     },
 
     setVolume: async (volume) => {

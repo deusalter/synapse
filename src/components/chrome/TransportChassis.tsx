@@ -1,3 +1,4 @@
+import { hideSeekHover, showSeekHover, wheelSeek } from './SeekAssist';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
@@ -127,19 +128,27 @@ function useScrubInteraction() {
   };
 
   const scrubHandlers = {
+    className: 'synapse-scrub-hit',
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
       if (!timing.canSeek || e.button !== 0) return;
       e.currentTarget.setPointerCapture(e.pointerId);
       const ms = computeMsFromClientX(e.clientX);
       scrubPreviewRef.current = ms;
       setScrubbing(true, ms);
+      showSeekHover(e, ms, true);
     },
     onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!timing.isScrubbing || !timing.canSeek) return;
+      if (!timing.canSeek) return;
       const ms = computeMsFromClientX(e.clientX);
+      showSeekHover(e, ms, timing.isScrubbing);
+      if (!timing.isScrubbing) return;
       scrubPreviewRef.current = ms;
       setScrubbing(true, ms);
     },
+    onPointerLeave: () => {
+      if (!timing.isScrubbing) hideSeekHover();
+    },
+    onWheel: wheelSeek,
     onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
       if (!timing.isScrubbing) return;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -149,6 +158,8 @@ function useScrubInteraction() {
       scrubPreviewRef.current = ms;
       setScrubbing(false, ms);
       void seek(ms);
+      const r = e.currentTarget.getBoundingClientRect();
+      if (e.clientY < r.top - 8 || e.clientY > r.bottom + 8) hideSeekHover();
     },
     onPointerCancel: (e: React.PointerEvent<HTMLDivElement>) => {
       if (!timing.isScrubbing) return;
@@ -156,6 +167,7 @@ function useScrubInteraction() {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
       setScrubbing(false);
+      hideSeekHover();
       void seek(scrubPreviewRef.current);
     },
     onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {

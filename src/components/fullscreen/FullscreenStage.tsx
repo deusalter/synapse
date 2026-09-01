@@ -1,3 +1,4 @@
+import { beginWindowDrag, isWindowDragTarget } from '../../services/windowDrag';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
@@ -16,6 +17,7 @@ import {
   X,
   EyeOff,
   AlignLeft,
+  ListMusic,
 } from 'lucide-react';
 import type { RepeatMode, ThemeId, VisualizerFamily, VisualizerPalette } from '../../types/synapse';
 import { SynapseVisualizerEngine } from '../../visualizer/Engine';
@@ -29,7 +31,8 @@ import { useThemeStore } from '../../stores/themeStore';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { AddToPlaylistButton } from '../views/_shared';
-import { LyricsOverlay } from './LyricsOverlay';
+import { LyricsOverlay, getLyricsVeilBackground, type LyricsVeilLayout } from './LyricsOverlay';
+import { formatSeekTime, hideSeekHover, showSeekHover, wheelSeek } from '../chrome/SeekAssist';
 import {
   VisualizerControls,
   VISUALIZER_FAMILY_META,
@@ -37,6 +40,8 @@ import {
   type StageLayoutMode,
 } from './VisualizerControls';
 
+// Top band of the stage that moves the window (drag) or leaves OS fullscreen (double-click).
+const STAGE_DRAG_BAND_PX = 56;
 const HUD_IDLE_MS = 4500;
 const CURSOR_IDLE_MS = 2200;
 const STUDIO_INSPECTOR_CLEARANCE = 348;
@@ -480,29 +485,6 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     ] as FiveStopPalette);
   }, [activeAlbumPalette5]);
 
-  // 4. Sync adaptive focal safe-zone per world & lyrics state (KEEP safe-zone active when HUD is hidden so lyrics stay legible!)
-  useEffect(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    const isSideCardLayout =
-      stageLayoutMode === 'plaque' || theme === 'nous_os' || theme === 'tdr_y2k';
-    if (isLyricsMode && isSideCardLayout) {
-      engine.setSafeZone({
-        focalOffsetX: -0.22,
-        focalOffsetY: 0.0,
-        railWidth: 0.60,
-        veilStrength: 0.72,
-      });
-    } else {
-      engine.setSafeZone({
-        focalOffsetX: 0.0,
-        focalOffsetY: 0.0,
-        railWidth: 0.0,
-        veilStrength: 0.0,
-      });
-    }
-  }, [isLyricsMode, theme, stageLayoutMode]);
-
   const handleToggleLyrics = useCallback(() => {
     if (!hasDisplayableLyrics) return;
     setLyricsVisible((prevState) => {
@@ -536,6 +518,11 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
+        const nav = useNavigationStore.getState();
+        if (nav.queueDrawerOpen) {
+          nav.setQueueDrawer(false);
+          return;
+        }
         const { controlsOpen: studioOpen, hudVisible: isHudShown } = useVisualizerStore.getState();
         if (studioOpen && isHudShown) {
           setControlsOpen(false);
@@ -560,6 +547,14 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           setFamily(targetFamily);
           wakeHud();
         }
+        return;
+      }
+
+      if (lower === 'q') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        useNavigationStore.getState().toggleQueueDrawer();
+        wakeHud();
         return;
       }
 
@@ -719,6 +714,35 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   }, []);
   const isCompactOrPortrait = viewportSize.w < 1040 || viewportSize.h > viewportSize.w;
 
+  // Where the lyrics actually sit drives both the DOM veil and the shader's focal safe-zone,
+  // so neither paints a dark band over art that has no lyrics on it.
+  const lyricsVeilLayout: LyricsVeilLayout = isCompactOrPortrait
+    ? 'stacked'
+    : isSideDeckWorld || !hudVisible
+      ? 'side'
+      : 'centered';
+
+  // 4. Sync adaptive focal safe-zone to the lyrics layout (stays active when HUD is hidden)
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (isLyricsMode && lyricsVeilLayout === 'side') {
+      engine.setSafeZone({
+        focalOffsetX: -0.22,
+        focalOffsetY: 0.0,
+        railWidth: 0.6,
+        veilStrength: 0.6,
+      });
+    } else {
+      engine.setSafeZone({
+        focalOffsetX: 0.0,
+        focalOffsetY: 0.0,
+        railWidth: 0.0,
+        veilStrength: 0.0,
+      });
+    }
+  }, [isLyricsMode, lyricsVeilLayout]);
+
   // Compute safe Lyrics Stage bounds per world & viewport orientation
   const lyricsStageStyle: React.CSSProperties = useMemo(() => {
     const rightPad = controlsOpen && hudVisible ? STUDIO_INSPECTOR_CLEARANCE : 0;
@@ -813,7 +837,13 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     <div
       className={`synapse-fullscreen-stage${hideCursor ? ' synapse-stage--cursor-hidden' : ''}`}
       onMouseMove={wakeHud}
-      onMouseDown={wakeHud}
+      onMouseDown={(e) => {
+        wakeHud();
+        if (e.clientY <= STAGE_DRAG_BAND_PX && isWindowDragTarget(e.target)) beginWindowDrag(e);
+      }}
+      onDoubleClick={(e) => {
+        if (e.clientY <= STAGE_DRAG_BAND_PX && isWindowDragTarget(e.target)) handleToggleOsFullscreen();
+      }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -839,6 +869,10 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         @keyframes synapse-stage-enter {
           from { opacity: 0; transform: scale(1.012); }
           to { opacity: 1; transform: scale(1); }
+        }
+        @keyframes synapse-veil-in {
+          from { opacity: 0; }
+          to { opacity: 1; }
         }
         @keyframes synapse-stage-exit {
           from { opacity: 1; transform: scale(1); }
@@ -946,6 +980,34 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             onClick={(e) => {
               e.stopPropagation();
               e.currentTarget.blur();
+              useNavigationStore.getState().toggleQueueDrawer();
+            }}
+            title="Up Next queue (Q)"
+            style={{
+              height: 28,
+              padding: '0 11px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontFamily: 'var(--font-mono)',
+              fontSize: 11,
+              fontWeight: 700,
+              letterSpacing: '0.03em',
+              background: 'rgba(255, 255, 255, 0.08)',
+              color: '#F4F1EA',
+              border: '1px solid rgba(244, 241, 234, 0.24)',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <ListMusic size={12} />
+            Queue [Q]
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              e.currentTarget.blur();
               handleExit();
             }}
             title="Exit Fullscreen (Esc)"
@@ -1007,6 +1069,21 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 
       {/* KINETIC LYRICS STAGE (Keyed by trackId so stale lyrics NEVER glitch or overlay!) */}
       {showLyricsStage && matchedLyrics && (
+        <div
+          aria-hidden="true"
+          className="synapse-lyrics-veil"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 205,
+            pointerEvents: 'none',
+            background: getLyricsVeilBackground(theme, lyricsVeilLayout),
+            animation: reduceMotion ? undefined : 'synapse-veil-in 600ms ease both',
+          }}
+        />
+      )}
+
+      {showLyricsStage && matchedLyrics && (
         <div style={lyricsStageStyle}>
           <LyricsOverlay
             key={matchedLyrics.trackId}
@@ -1063,6 +1140,20 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         </>
       )}
 
+      {/* FULL-WIDTH BOTTOM-EDGE SEEK STRIP: always reachable, even with the HUD hidden */}
+      {!closing && (!hudVisible || stageLayoutMode === 'plaque') && (
+        <StageSeekStrip
+          accent={stageLayoutMode === 'plaque' ? '#FF4D2A' : STAGE_SEEK_ACCENT[theme]}
+          awake={hudAwake || hudHovered || isScrubbing}
+          displayPositionMs={displayPositionMs}
+          effectiveDurationMs={effectiveDurationMs}
+          progressPct={progressPct}
+          onPreview={handleScrubPreview}
+          onCommit={handleScrubCommit}
+          onActivity={wakeHud}
+        />
+      )}
+
       {/* WORLD-NATIVE FLOATING SHADER LAB / PATCH STUDIO WINDOW ([C]) */}
       <VisualizerControls
         open={controlsOpen && hudVisible}
@@ -1082,6 +1173,65 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 /* ============================================================================
    TOP STAGE BAR — ALL 6 VISUAL WORLDS
    ============================================================================ */
+
+interface StageQueueButtonProps {
+  height: number;
+  font: string;
+  fontSize: number;
+  radius: number;
+  text: string;
+  activeBg: string;
+  activeInk: string;
+  borderless: boolean;
+}
+
+/** Up Next toggle with live count of upcoming tracks */
+const StageQueueButton: React.FC<StageQueueButtonProps> = ({
+  height,
+  font,
+  fontSize,
+  radius,
+  text,
+  activeBg,
+  activeInk,
+  borderless,
+}) => {
+  const open = useNavigationStore((s) => s.queueDrawerOpen);
+  const upNext = usePlayerStore((s) => Math.max(0, s.queue.length - (s.queueIndex + 1)));
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.currentTarget.blur();
+        useNavigationStore.getState().toggleQueueDrawer();
+      }}
+      title="Up Next queue (Q)"
+      style={{
+        height,
+        padding: '0 8px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        fontFamily: font,
+        fontSize,
+        fontWeight: open ? 700 : 500,
+        background: open && !borderless ? activeBg : 'transparent',
+        color: open ? (borderless ? activeBg : activeInk) : text,
+        border: borderless
+          ? 'none'
+          : open
+            ? `1px solid ${activeBg}`
+            : '1px solid rgba(255, 255, 255, 0.16)',
+        borderRadius: radius,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      <ListMusic size={11} />
+      <span>Queue{upNext > 0 ? ` ${upNext}` : ''} [Q]</span>
+    </button>
+  );
+};
 
 interface StageTopBarProps {
   theme: ThemeId;
@@ -1462,6 +1612,17 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
           Lyrics [L]
         </button>
 
+        <StageQueueButton
+          height={isNousOs ? 22 : 24}
+          font={barConfig.font}
+          fontSize={barConfig.fontSize}
+          radius={barConfig.radius}
+          text={barConfig.text}
+          activeBg={barConfig.activeBg}
+          activeInk={barConfig.activeInk}
+          borderless={isArtFlood}
+        />
+
         <button
           type="button"
           onClick={(e) => {
@@ -1825,6 +1986,176 @@ const PixelSpectrumCanvas: React.FC<PixelSpectrumProps> = ({
   );
 };
 
+/* ============================================================================
+   BOTTOM-EDGE SEEK STRIP
+   A tall invisible grab zone along the bottom edge with a hairline that grows
+   into a full scrubber on hover: click anywhere to jump, drag to scrub, wheel
+   to nudge, with a hover bubble showing the time and lyric at that point.
+   ============================================================================ */
+
+const STAGE_SEEK_ACCENT: Record<ThemeId, string> = {
+  nous_os: '#F2B84B',
+  art_flood: '#E8A23C',
+  tdr_y2k: '#CCFF00',
+  te_deck: '#FF4F17',
+  acid_riso: '#F5E628',
+  prismatic: '#00F0FF',
+};
+
+interface StageSeekStripProps {
+  accent: string;
+  awake: boolean;
+  displayPositionMs: number;
+  effectiveDurationMs: number;
+  progressPct: number;
+  onPreview: (ms: number | null) => void;
+  onCommit: (ms: number) => void;
+  onActivity: () => void;
+}
+
+const StageSeekStrip: React.FC<StageSeekStripProps> = ({
+  accent,
+  awake,
+  displayPositionMs,
+  effectiveDurationMs,
+  progressPct,
+  onPreview,
+  onCommit,
+  onActivity,
+}) => {
+  const draggingRef = useRef(false);
+  const lastMsRef = useRef(0);
+  const [hovered, setHovered] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const canSeek = effectiveDurationMs > 0;
+  const active = hovered || dragging;
+
+  const msFromClientX = (el: HTMLElement, clientX: number): number => {
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+    return Math.round(ratio * effectiveDurationMs);
+  };
+
+  const endDrag = (el: HTMLElement, pointerId: number, ms: number) => {
+    draggingRef.current = false;
+    setDragging(false);
+    if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId);
+    onCommit(ms);
+  };
+
+  return (
+    <div
+      role="slider"
+      tabIndex={-1}
+      aria-label="Seek"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(effectiveDurationMs)}
+      aria-valuenow={Math.round(displayPositionMs)}
+      onPointerEnter={() => {
+        setHovered(true);
+        onActivity();
+      }}
+      onPointerLeave={() => {
+        setHovered(false);
+        if (!draggingRef.current) hideSeekHover();
+      }}
+      onPointerDown={(e) => {
+        if (!canSeek || e.button !== 0) return;
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        draggingRef.current = true;
+        setDragging(true);
+        const ms = msFromClientX(e.currentTarget, e.clientX);
+        lastMsRef.current = ms;
+        onPreview(ms);
+        showSeekHover(e, ms, true);
+      }}
+      onPointerMove={(e) => {
+        if (!canSeek) return;
+        const ms = msFromClientX(e.currentTarget, e.clientX);
+        showSeekHover(e, ms, draggingRef.current);
+        if (!draggingRef.current) return;
+        lastMsRef.current = ms;
+        onPreview(ms);
+      }}
+      onPointerUp={(e) => {
+        if (!draggingRef.current) return;
+        endDrag(e.currentTarget, e.pointerId, msFromClientX(e.currentTarget, e.clientX));
+      }}
+      onPointerCancel={(e) => {
+        if (!draggingRef.current) return;
+        hideSeekHover();
+        endDrag(e.currentTarget, e.pointerId, lastMsRef.current);
+      }}
+      onWheel={(e) => {
+        onActivity();
+        wheelSeek(e);
+      }}
+      style={{
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: 22,
+        zIndex: 232,
+        cursor: canSeek ? 'pointer' : 'default',
+        touchAction: 'none',
+      }}
+    >
+      {/* Time readouts appear while hovering / scrubbing */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 12,
+          right: 12,
+          bottom: 12,
+          display: 'flex',
+          justifyContent: 'space-between',
+          fontFamily: 'var(--font-mono)',
+          fontSize: 10.5,
+          fontWeight: 600,
+          fontVariantNumeric: 'tabular-nums',
+          color: '#F4F1EA',
+          textShadow: '0 1px 6px rgba(0, 0, 0, 0.95)',
+          opacity: active ? 1 : 0,
+          transform: active ? 'translate3d(0, 0, 0)' : 'translate3d(0, 3px, 0)',
+          transition: 'opacity 160ms ease, transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+          pointerEvents: 'none',
+        }}
+      >
+        <span>{formatSeekTime(displayPositionMs)}</span>
+        <span>-{formatSeekTime(Math.max(0, effectiveDurationMs - displayPositionMs))}</span>
+      </div>
+
+      <div
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: active ? 6 : 2,
+          background: 'rgba(244, 241, 234, 0.16)',
+          opacity: active ? 1 : awake ? 0.7 : 0.35,
+          transition: 'height 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 260ms ease',
+          pointerEvents: 'none',
+        }}
+      >
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            bottom: 0,
+            width: `${progressPct}%`,
+            background: accent,
+            boxShadow: active ? `0 0 10px ${accent}` : 'none',
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
 /**
  * Interactive Pointer-Captured Scrubber (zero stutter, commits on release)
  */
@@ -1868,13 +2199,20 @@ const StageScrubber: React.FC<StageScrubberProps> = ({
     const ms = msFromClientX(e.clientX);
     lastPreviewMsRef.current = ms;
     onPreview(ms);
+    showSeekHover(e, ms, true);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current || !canSeek) return;
+    if (!canSeek) return;
     const ms = msFromClientX(e.clientX);
+    showSeekHover(e, ms, draggingRef.current);
+    if (!draggingRef.current) return;
     lastPreviewMsRef.current = ms;
     onPreview(ms);
+  };
+
+  const handlePointerLeave = () => {
+    if (!draggingRef.current) hideSeekHover();
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1929,6 +2267,8 @@ const StageScrubber: React.FC<StageScrubberProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onPointerLeave={handlePointerLeave}
+        onWheel={wheelSeek}
         onKeyDown={handleKeyDown}
         style={{
           position: 'relative',
@@ -1988,6 +2328,8 @@ const StageScrubber: React.FC<StageScrubberProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onPointerLeave={handlePointerLeave}
+        onWheel={wheelSeek}
         onKeyDown={handleKeyDown}
         style={{
           position: 'relative',
@@ -2055,6 +2397,8 @@ const StageScrubber: React.FC<StageScrubberProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onPointerLeave={handlePointerLeave}
+        onWheel={wheelSeek}
         onKeyDown={handleKeyDown}
         style={{
           position: 'relative',
@@ -2108,6 +2452,8 @@ const StageScrubber: React.FC<StageScrubberProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onPointerLeave={handlePointerLeave}
+        onWheel={wheelSeek}
         onKeyDown={handleKeyDown}
         style={{
           position: 'relative',
@@ -4307,6 +4653,7 @@ const EditorialMattePlaque: React.FC<EditorialMattePlaqueProps> = ({
 }) => {
   const accent = '#FF4D2A';
   const inkOnAccent = '#12101A';
+  const queueOpen = useNavigationStore((s) => s.queueDrawerOpen);
 
   const formatLine = currentTrack
     ? [
@@ -4578,6 +4925,18 @@ const EditorialMattePlaque: React.FC<EditorialMattePlaqueProps> = ({
               buttonStyle={btnStyle(false, false)}
             />
           )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              useNavigationStore.getState().toggleQueueDrawer();
+            }}
+            aria-label="Up Next queue"
+            title="Up Next queue (Q)"
+            style={btnStyle(false, queueOpen)}
+          >
+            <ListMusic size={12} />
+          </button>
           <button
             type="button"
             onClick={(e) => {

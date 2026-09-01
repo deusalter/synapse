@@ -1,3 +1,4 @@
+import { hideSeekHover, showSeekHover, wheelSeek } from './SeekAssist';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -262,6 +263,7 @@ const SidebarScrubber: React.FC = React.memo(() => {
         aria-valuemin={0}
         aria-valuemax={Math.round(effectiveDuration)}
         aria-valuenow={Math.round(displayPos)}
+        className="synapse-scrub-hit"
         onPointerDown={(e) => {
           if (!canSeek || e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -269,13 +271,20 @@ const SidebarScrubber: React.FC = React.memo(() => {
           scrubPreviewRef.current = ms;
           setScrubPreviewMs(ms);
           setIsScrubbing(true);
+          showSeekHover(e, ms, true);
         }}
         onPointerMove={(e) => {
-          if (!isScrubbing || !canSeek) return;
+          if (!canSeek) return;
           const ms = computeMsFromClientX(e.clientX);
+          showSeekHover(e, ms, isScrubbing);
+          if (!isScrubbing) return;
           scrubPreviewRef.current = ms;
           setScrubPreviewMs(ms);
         }}
+        onPointerLeave={() => {
+          if (!isScrubbing) hideSeekHover();
+        }}
+        onWheel={wheelSeek}
         onPointerUp={(e) => {
           if (!isScrubbing) return;
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {

@@ -1,3 +1,4 @@
+import { beginWindowDrag, isWindowDragTarget, toggleWindowZoom } from '../../services/windowDrag';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
@@ -194,22 +195,13 @@ export const TitleBar: React.FC = () => {
   }, []);
 
   const handleDragMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement;
-    if (target.closest('button, input, form, a, [data-no-drag="true"]')) {
-      return;
-    }
-    void bridge.windowStartDrag();
+    if (!isWindowDragTarget(e.target)) return;
+    beginWindowDrag(e);
   };
 
   const handleDragDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
-    const target = e.target as HTMLElement;
-    if (target.closest('button, input, form, a, [data-no-drag="true"]')) {
-      return;
-    }
-    void bridge.windowToggleMaximize().then(() => {
-      void bridge.windowIsMaximized().then(setIsMaximized);
-    });
+    if (!isWindowDragTarget(e.target)) return;
+    void toggleWindowZoom().then(setIsMaximized);
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {

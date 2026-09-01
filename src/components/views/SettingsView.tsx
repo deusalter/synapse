@@ -75,12 +75,12 @@ function formatAudioCaptureLabel(raw: string): string {
 }
 
 /* Settings is split into segments so each page stays focused. */
-type SettingsSegment = 'customize' | 'playback' | 'connections' | 'shortcuts';
+type SettingsSegment = 'connections' | 'customize' | 'playback' | 'shortcuts';
 
 const SETTINGS_SEGMENTS: Array<{ id: SettingsSegment; label: string; icon: React.ReactNode }> = [
+  { id: 'connections', label: 'Connections', icon: <Plug size={13} /> },
   { id: 'customize', label: 'Customize', icon: <Palette size={13} /> },
   { id: 'playback', label: 'Playback', icon: <SlidersHorizontal size={13} /> },
-  { id: 'connections', label: 'Connections', icon: <Plug size={13} /> },
   { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={13} /> },
 ];
 
@@ -94,7 +94,7 @@ function readStoredSegment(): SettingsSegment {
   } catch {
     // storage can be unavailable; fall through to the default
   }
-  return 'customize';
+  return 'connections';
 }
 
 const CAPTURE_MODES: Array<{ id: AudioCaptureMode; title: string; spec: string }> = [

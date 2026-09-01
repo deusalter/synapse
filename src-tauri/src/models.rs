@@ -340,7 +340,7 @@ fn default_custom_fonts() -> serde_json::Value {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            theme: "nous_os".to_string(),
+            theme: "art_flood".to_string(),
             sensory_level: "standard".to_string(),
             artwork_mode: "raw".to_string(),
             visualizer_family: "synaptic_fluid".to_string(),

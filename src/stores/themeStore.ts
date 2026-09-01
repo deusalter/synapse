@@ -79,7 +79,7 @@ export interface ThemeStoreState {
   applyDomAttributes: () => void;
 }
 
-const initialTheme: ThemeId = 'nous_os';
+const initialTheme: ThemeId = 'art_flood';
 const initialSensory: SensoryLevel = 'standard';
 const initialSpots = THEME_DEFAULT_SPOTS[initialTheme];
 

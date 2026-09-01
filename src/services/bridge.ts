@@ -50,7 +50,7 @@ export function isTauriRuntime(): boolean {
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  theme: 'nous_os',
+  theme: 'art_flood',
   sensoryLevel: 'standard',
   artworkMode: 'raw',
   visualizerFamily: 'synaptic_fluid',

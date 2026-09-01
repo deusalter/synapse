@@ -309,6 +309,25 @@ pub struct AppSettings {
     #[serde(default)]
     pub discord_client_id: Option<String>,
     pub volume: f32,
+    #[serde(default = "default_album_backdrop")]
+    pub album_backdrop: String,
+    #[serde(default = "default_album_backdrop_intensity")]
+    pub album_backdrop_intensity: f32,
+    /// Per-theme palette overrides, owned by the frontend (shape: ThemePaletteOverride).
+    #[serde(default = "default_custom_palettes")]
+    pub custom_palettes: serde_json::Value,
+}
+
+fn default_album_backdrop() -> String {
+    "subtle".to_string()
+}
+
+fn default_album_backdrop_intensity() -> f32 {
+    0.6
+}
+
+fn default_custom_palettes() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
 }
 
 impl Default for AppSettings {
@@ -335,6 +354,9 @@ impl Default for AppSettings {
             lastfm_api_secret: None,
             discord_client_id: None,
             volume: 0.8,
+            album_backdrop: default_album_backdrop(),
+            album_backdrop_intensity: default_album_backdrop_intensity(),
+            custom_palettes: default_custom_palettes(),
         }
     }
 }

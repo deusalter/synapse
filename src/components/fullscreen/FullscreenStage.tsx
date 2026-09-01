@@ -1,3 +1,4 @@
+import { backdropAmount, useAlbumBackdropStore, useBackdropAmount } from '../../services/albumBackdrop';
 import { usePresence } from '../../hooks/usePresence';
 import { beginWindowDrag, isWindowDragTarget } from '../../services/windowDrag';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -19,6 +20,7 @@ import {
   EyeOff,
   AlignLeft,
   ListMusic,
+  ArrowLeft,
 } from 'lucide-react';
 import type { RepeatMode, ThemeId, VisualizerFamily, VisualizerPalette } from '../../types/synapse';
 import { SynapseVisualizerEngine } from '../../visualizer/Engine';
@@ -43,7 +45,7 @@ import {
 
 // Top band of the stage that moves the window (drag) or leaves OS fullscreen (double-click).
 const STAGE_DRAG_BAND_PX = 56;
-const HUD_IDLE_MS = 4500;
+const HUD_IDLE_MS = 3000;
 const CURSOR_IDLE_MS = 2200;
 const STUDIO_INSPECTOR_CLEARANCE = 348;
 const VOLUME_STEPS = 8;
@@ -262,6 +264,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     };
   }, []);
 
+  useEffect(() => {
+    if (!isOsFullscreen) return;
+    const timer = setTimeout(() => setHudAwake(false), 900);
+    return () => clearTimeout(timer);
+  }, [isOsFullscreen]);
+
   const handleToggleOsFullscreen = useCallback(() => {
     void bridge.windowToggleFullscreen().then((nextVal) => {
       setIsOsFullscreen(nextVal);
@@ -411,6 +419,16 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       engine.setAlbumPalette([pal5[0], pal5[1], pal5[2], pal5[3], pal5[4]] as FiveStopPalette);
     }
 
+    // Album backdrop: the playing cover, printed under the visualizer
+    engine.setAlbumArt(useAlbumBackdropStore.getState().art);
+    const unsubscribeArt = useAlbumBackdropStore.subscribe((st, prev) => {
+      if (st.version !== prev.version) engine.setAlbumArt(st.art);
+    });
+    {
+      const settings = usePlayerStore.getState().settings;
+      engine.setAlbumArtAmount(backdropAmount(settings?.albumBackdrop, settings?.albumBackdropIntensity));
+    }
+
     engine.start();
 
     // Reveal the canvas only after the first real frame (shaders compile off the main thread).
@@ -452,6 +470,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 
     return () => {
       unsubscribeReady();
+      unsubscribeArt();
       clearTimeout(revealFallback);
       cancelAnimationFrame(rafId);
       clearInterval(telemetryTimer);
@@ -459,6 +478,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       engineRef.current = null;
     };
   }, []);
+
+  // Backdrop strength follows the user's setting live
+  const backdropAmt = useBackdropAmount();
+  useEffect(() => {
+    engineRef.current?.setAlbumArtAmount(backdropAmt);
+  }, [backdropAmt]);
 
   // 2. Sync visualizerStore config changes to WebGL2 Engine
   useEffect(() => {
@@ -674,8 +699,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const isEffectivelyMuted = muted || volume <= 0.001;
   const captureBadge = formatCaptureBadge(audioCaptureActive || telemetry.captureMode);
 
-  const showChrome =
-    hudVisible && (isLyricsMode || hudAwake || hudHovered || controlsOpen || isScrubbing);
+  // Chrome fades out after a few idle seconds (lyrics stay); any mouse movement brings it back.
+  const showChrome = hudVisible && (hudAwake || hudHovered || controlsOpen || isScrubbing);
   // Hiding HUD MUST keep lyrics AND Monet song identity visible — only interactive controls hide!
   const showLyricsStage = isLyricsMode && Boolean(matchedLyrics);
 
@@ -1182,7 +1207,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             paddingBottom={isCompactOrPortrait ? 24 : isSideDeckWorld ? 64 : 32}
             centered={isCompactOrPortrait || !isSideDeckWorld}
             fontOverride={resolvedLyricsFont}
-            hideControls={!hudVisible}
+            hideControls={!showChrome}
           />
           </div>
         </div>
@@ -1262,6 +1287,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         onSetStageLayoutMode={setStageLayoutMode}
         lyricsFontMode={lyricsFontMode}
         onSetLyricsFontMode={setLyricsFontMode}
+        isOsFullscreen={isOsFullscreen}
+        onToggleOsFullscreen={handleToggleOsFullscreen}
       />
     </div>
   );
@@ -1302,30 +1329,29 @@ const StageQueueButton: React.FC<StageQueueButtonProps> = ({
         e.currentTarget.blur();
         useNavigationStore.getState().toggleQueueDrawer();
       }}
-      title="Up Next queue (Q)"
+      className="stage-bar-btn"
+      aria-pressed={open}
+      title="Up Next (Q)"
       style={{
         height,
-        padding: '0 8px',
+        padding: '0 9px',
         display: 'inline-flex',
         alignItems: 'center',
-        gap: 5,
+        gap: 6,
         fontFamily: font,
         fontSize,
         fontWeight: open ? 700 : 500,
         background: open && !borderless ? activeBg : 'transparent',
         color: open ? (borderless ? activeBg : activeInk) : text,
-        border: borderless
-          ? 'none'
-          : open
-            ? `1px solid ${activeBg}`
-            : '1px solid rgba(255, 255, 255, 0.16)',
+        border: 'none',
         borderRadius: radius,
         cursor: 'pointer',
         whiteSpace: 'nowrap',
       }}
     >
-      <ListMusic size={11} />
-      <span>Queue{upNext > 0 ? ` ${upNext}` : ''} [Q]</span>
+      <ListMusic size={12} />
+      <span>Queue</span>
+      {upNext > 0 && <span style={{ opacity: 0.6, fontVariantNumeric: 'tabular-nums' }}>{upNext}</span>}
     </button>
   );
 };
@@ -1354,19 +1380,10 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
   theme,
   visible,
   reduceMotion,
-  family,
-  setFamily,
-  hasDisplayableLyrics,
-  lyricsVisible,
   controlsOpen,
-  isOsFullscreen,
-  captureBadge,
-  telemetry,
   onExit,
-  onToggleLyrics,
   onToggleControls,
   onToggleHud,
-  onToggleOsFullscreen,
   onHoverChange,
 }) => {
   const barConfig = useMemo(() => {
@@ -1387,7 +1404,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
           fontSize: 11.5,
           radius: 0,
           exitLabel: '← Back [Esc]',
-          studioLabel: 'Studio [C]',
+          studioLabel: 'Settings',
           clipPath: undefined,
           borderImage: undefined,
         };
@@ -1407,7 +1424,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
           fontSize: 9.5,
           radius: 0,
           exitLabel: '← EXIT [ESC]',
-          studioLabel: 'RACK [C]',
+          studioLabel: 'SETTINGS',
           clipPath: 'polygon(0 0, 100% 0, 100% calc(100% - 8px), calc(100% - 12px) 100%, 0 100%)',
           borderImage: undefined,
         };
@@ -1427,7 +1444,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
           fontSize: 10.5,
           radius: 2,
           exitLabel: '← DESK [ESC]',
-          studioLabel: 'PATCH [C]',
+          studioLabel: 'SETTINGS',
           clipPath: undefined,
           borderImage: undefined,
         };
@@ -1447,7 +1464,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
           fontSize: 10.5,
           radius: 0,
           exitLabel: '← EXIT [ESC]',
-          studioLabel: 'LAB [C]',
+          studioLabel: 'SETTINGS',
           clipPath: undefined,
           borderImage: undefined,
         };
@@ -1467,7 +1484,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
           fontSize: 10.5,
           radius: 0,
           exitLabel: '← STAGE [ESC]',
-          studioLabel: 'STUDIO [C]',
+          studioLabel: 'SETTINGS',
           clipPath: undefined,
           borderImage: 'linear-gradient(90deg, #00F0FF 0%, #9B5CFF 50%, #FF2E88 100%) 1',
         };
@@ -1489,7 +1506,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
           fontSize: 9.5,
           radius: 0,
           exitLabel: '← Desktop [Esc]',
-          studioLabel: 'Studio [C]',
+          studioLabel: 'Settings',
           clipPath: undefined,
           borderImage: undefined,
         };
@@ -1498,7 +1515,27 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
 
   const isNousOs = theme === 'nous_os';
   const isArtFlood = theme === 'art_flood';
+  const btnH = isNousOs ? 22 : 24;
+  const barBtn = (active: boolean): React.CSSProperties => ({
+    height: btnH,
+    padding: '0 9px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    fontFamily: barConfig.font,
+    fontSize: barConfig.fontSize,
+    fontWeight: active ? 700 : 500,
+    letterSpacing: isArtFlood ? '0.01em' : '0.03em',
+    background: active && !isArtFlood ? barConfig.activeBg : 'transparent',
+    color: active ? (isArtFlood ? barConfig.accent : barConfig.activeInk) : barConfig.text,
+    border: 'none',
+    borderBottom: isArtFlood ? `2px solid ${active ? barConfig.accent : 'transparent'}` : undefined,
+    borderRadius: barConfig.radius,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  });
 
+  // Deliberately sparse: back, queue, settings, hide. Everything else lives in Settings.
   return (
     <header
       aria-hidden={!visible}
@@ -1527,190 +1564,26 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
         pointerEvents: visible ? 'auto' : 'none',
         transition: reduceMotion
           ? 'none'
-          : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+          : 'opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
       }}
     >
-      {/* LEFT: Back / Exit + 1–5 Visualizer Selector */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onExit();
-          }}
-          title="Return to Desktop (Esc)"
-          style={{
-            height: isNousOs ? 22 : 24,
-            padding: '0 9px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            fontFamily: barConfig.font,
-            fontSize: barConfig.fontSize,
-            fontWeight: 700,
-            letterSpacing: isArtFlood ? '0.01em' : '0.03em',
-            color: barConfig.text,
-            background: isArtFlood ? 'transparent' : 'rgba(255, 255, 255, 0.05)',
-            border: isArtFlood
-              ? 'none'
-              : isNousOs
-                ? '1px solid rgba(244, 241, 234, 0.24)'
-                : '1px solid rgba(255, 255, 255, 0.16)',
-            boxShadow: isNousOs
-              ? 'inset 1px 1px 0 rgba(244, 241, 234, 0.14), inset -1px -1px 0 rgba(0, 0, 0, 0.65)'
-              : 'none',
-            borderRadius: barConfig.radius,
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-            flexShrink: 0,
-          }}
-        >
-          {barConfig.exitLabel}
-        </button>
+      <button
+        type="button"
+        className="stage-bar-btn"
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onExit();
+        }}
+        title="Back to library (Esc)"
+        aria-label="Back to library"
+        style={{ ...barBtn(false), padding: '0 7px' }}
+      >
+        <ArrowLeft size={14} />
+      </button>
 
-        <span
-          aria-hidden="true"
-          style={{
-            width: 1,
-            height: 16,
-            background: isArtFlood ? 'rgba(250, 245, 236, 0.18)' : 'rgba(255, 255, 255, 0.16)',
-            flexShrink: 0,
-          }}
-        />
-
-        {/* Visualizer Family Selector [1] Morpho .. [5] Strata */}
-        <nav
-          aria-label="Visualizers"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: isArtFlood ? 10 : 3,
-            overflow: 'hidden',
-          }}
-        >
-          {VISUALIZER_FAMILY_META.map((item) => {
-            const active = family === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setFamily(item.id);
-                }}
-                title={`[${item.hotkey}] ${item.name}`}
-                style={{
-                  height: isNousOs ? 22 : 24,
-                  padding: isArtFlood ? '0 3px' : '0 8px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontFamily: barConfig.font,
-                  fontSize: barConfig.fontSize,
-                  fontWeight: active ? 700 : 500,
-                  letterSpacing: isArtFlood ? '0.01em' : '0.02em',
-                  background: active ? barConfig.activeBg : 'transparent',
-                  color: active ? barConfig.activeInk : barConfig.muted,
-                  border: isArtFlood
-                    ? 'none'
-                    : active
-                      ? `1px solid ${barConfig.activeBg}`
-                      : '1px solid transparent',
-                  borderBottom:
-                    isArtFlood && active
-                      ? `2px solid ${barConfig.activeUnderline}`
-                      : isArtFlood
-                        ? '2px solid transparent'
-                        : undefined,
-                  boxShadow:
-                    isNousOs && active
-                      ? 'inset 1px 1px 0 rgba(255, 255, 255, 0.35), inset -1px -1px 0 rgba(0, 0, 0, 0.35)'
-                      : 'none',
-                  borderRadius: barConfig.radius,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  transition: 'background 100ms ease, color 100ms ease',
-                }}
-              >
-                <span style={{ opacity: active ? 1 : 0.65 }}>
-                  {isArtFlood ? item.index : `[${item.hotkey}]`}
-                </span>
-                <span>{item.shortName}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </div>
-
-      {/* RIGHT: Telemetry (tdr_y2k) + Lyrics [L] + Studio [C] + Hide [H] + Audio Capture Badge */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-        {theme === 'tdr_y2k' && (
-          <span
-            style={{
-              fontFamily: 'var(--font-pixel-micro)',
-              fontSize: 9,
-              color: '#00E5FF',
-              letterSpacing: '0.06em',
-              paddingRight: 4,
-              fontVariantNumeric: 'tabular-nums',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {telemetry.fps}FPS · {telemetry.bpm > 0 ? `${Math.round(telemetry.bpm)}BPM` : '--BPM'}
-          </span>
-        )}
-
-        <button
-          type="button"
-          disabled={!hasDisplayableLyrics}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onToggleLyrics();
-          }}
-          title={hasDisplayableLyrics ? 'Toggle Lyrics (L)' : 'No lyrics for this track'}
-          style={{
-            height: isNousOs ? 22 : 24,
-            padding: '0 8px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            fontFamily: barConfig.font,
-            fontSize: barConfig.fontSize,
-            fontWeight: lyricsVisible ? 700 : 500,
-            background:
-              lyricsVisible && !isArtFlood
-                ? theme === 'nous_os'
-                  ? '#415FD6'
-                  : barConfig.activeBg
-                : 'transparent',
-            color: !hasDisplayableLyrics
-              ? 'rgba(255, 255, 255, 0.28)'
-              : lyricsVisible
-                ? theme === 'nous_os'
-                  ? '#F4F1EA'
-                  : isArtFlood
-                    ? '#E8A23C'
-                    : barConfig.activeInk
-                : barConfig.text,
-            border: isArtFlood
-              ? 'none'
-              : lyricsVisible
-                ? `1px solid ${theme === 'nous_os' ? '#6D88F0' : barConfig.activeBg}`
-                : '1px solid rgba(255, 255, 255, 0.16)',
-            borderBottom:
-              isArtFlood && lyricsVisible
-                ? '2px solid #E8A23C'
-                : isArtFlood
-                  ? '2px solid transparent'
-                  : undefined,
-            borderRadius: barConfig.radius,
-            cursor: hasDisplayableLyrics ? 'pointer' : 'not-allowed',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          Lyrics [L]
-        </button>
-
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
         <StageQueueButton
-          height={isNousOs ? 22 : 24}
+          height={btnH}
           font={barConfig.font}
           fontSize={barConfig.fontSize}
           radius={barConfig.radius}
@@ -1719,146 +1592,33 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
           activeInk={barConfig.activeInk}
           borderless={isArtFlood}
         />
-
         <button
           type="button"
+          className="stage-bar-btn"
+          aria-pressed={controlsOpen}
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleControls();
           }}
-          title="Shader Lab (C)"
-          style={{
-            height: isNousOs ? 22 : 24,
-            padding: '0 8px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            fontFamily: barConfig.font,
-            fontSize: barConfig.fontSize,
-            fontWeight: controlsOpen ? 700 : 500,
-            background: controlsOpen && !isArtFlood ? barConfig.activeBg : 'transparent',
-            color: controlsOpen
-              ? isArtFlood
-                ? '#D64C34'
-                : barConfig.activeInk
-              : barConfig.text,
-            border: isArtFlood
-              ? 'none'
-              : controlsOpen
-                ? `1px solid ${barConfig.activeBg}`
-                : '1px solid rgba(255, 255, 255, 0.16)',
-            borderBottom:
-              isArtFlood && controlsOpen
-                ? '2px solid #D64C34'
-                : isArtFlood
-                  ? '2px solid transparent'
-                  : undefined,
-            borderRadius: barConfig.radius,
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
+          title="Settings (C)"
+          style={barBtn(controlsOpen)}
         >
-          {barConfig.studioLabel}
+          <SlidersHorizontal size={12} />
+          <span>{barConfig.studioLabel}</span>
         </button>
-
         <button
           type="button"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onToggleOsFullscreen();
-          }}
-          title={isOsFullscreen ? 'Exit Monitor Fullscreen (F11)' : 'Monitor Fullscreen (F11)'}
-          style={{
-            height: isNousOs ? 22 : 24,
-            padding: '0 8px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            fontFamily: barConfig.font,
-            fontSize: barConfig.fontSize,
-            fontWeight: isOsFullscreen ? 700 : 500,
-            background: isOsFullscreen && !isArtFlood ? barConfig.activeBg : 'transparent',
-            color: isOsFullscreen ? barConfig.activeInk : barConfig.text,
-            border: isArtFlood ? 'none' : '1px solid rgba(255, 255, 255, 0.16)',
-            borderRadius: barConfig.radius,
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {isOsFullscreen ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
-          <span>F11</span>
-        </button>
-
-        <button
-          type="button"
+          className="stage-bar-btn"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleHud();
           }}
-          title="Hide HUD — Lyrics stay visible (H)"
-          style={{
-            height: isNousOs ? 22 : 24,
-            padding: '0 8px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            fontFamily: barConfig.font,
-            fontSize: barConfig.fontSize,
-            fontWeight: 500,
-            background: 'transparent',
-            color: barConfig.muted,
-            border: isArtFlood ? 'none' : '1px solid rgba(255, 255, 255, 0.14)',
-            borderRadius: barConfig.radius,
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
+          title="Hide controls (H). Lyrics stay visible."
+          style={barBtn(false)}
         >
-          Hide [H]
+          <EyeOff size={12} />
+          <span>Hide</span>
         </button>
-
-        {/* Live Audio Capture Signal Badge */}
-        <div
-          style={{
-            height: isNousOs ? 22 : 24,
-            padding: '0 8px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            background:
-              theme === 'acid_riso'
-                ? '#F5E628'
-                : isArtFlood
-                  ? 'transparent'
-                  : 'rgba(0, 0, 0, 0.35)',
-            border:
-              theme === 'acid_riso'
-                ? '1px solid #F5E628'
-                : isArtFlood
-                  ? 'none'
-                  : '1px solid rgba(255, 255, 255, 0.14)',
-            color: theme === 'acid_riso' ? '#111014' : barConfig.text,
-            fontFamily: 'var(--font-mono)',
-            fontSize: 10,
-            fontWeight: 600,
-            borderRadius: barConfig.radius,
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <span
-            className={telemetry.isReceivingFrames ? 'led-live' : undefined}
-            style={{
-              width: 5,
-              height: 5,
-              background:
-                theme === 'acid_riso'
-                  ? '#111014'
-                  : telemetry.isReceivingFrames
-                    ? barConfig.accent
-                    : 'rgba(255, 255, 255, 0.3)',
-              display: 'inline-block',
-              flexShrink: 0,
-            }}
-          />
-          <span>{captureBadge}</span>
-        </div>
       </div>
     </header>
   );
@@ -4586,7 +4346,6 @@ const PlaqueTelemetryPill: React.FC<PlaqueTelemetryPillProps> = ({
   reduceMotion,
   family,
   palette,
-  telemetry,
   onCycleFamily,
   onCyclePalette,
   onHoverChange,
@@ -4659,7 +4418,6 @@ const PlaqueTelemetryPill: React.FC<PlaqueTelemetryPillProps> = ({
           display: 'inline-flex',
           alignItems: 'center',
           padding: '5px 10px',
-          borderRight: '1px solid rgba(245, 239, 228, 0.16)',
           color: 'rgba(245, 239, 228, 0.80)',
           fontFamily: 'var(--font-body)',
           fontSize: 11,
@@ -4670,34 +4428,6 @@ const PlaqueTelemetryPill: React.FC<PlaqueTelemetryPillProps> = ({
         {palName}
       </button>
 
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          padding: '5px 10px',
-          borderRight: '1px solid rgba(245, 239, 228, 0.16)',
-          fontFamily: 'var(--font-mono)',
-          fontSize: 10.5,
-          fontVariantNumeric: 'tabular-nums',
-          color: 'rgba(245, 239, 228, 0.66)',
-        }}
-      >
-        {telemetry.fps} fps
-      </span>
-
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          padding: '5px 10px',
-          fontFamily: 'var(--font-mono)',
-          fontSize: 10.5,
-          fontVariantNumeric: 'tabular-nums',
-          color: 'rgba(245, 239, 228, 0.66)',
-        }}
-      >
-        {telemetry.bpm > 0 ? `${Math.round(telemetry.bpm)} bpm` : '-- bpm'}
-      </span>
     </div>
   );
 };
@@ -5095,7 +4825,7 @@ const EditorialMattePlaque: React.FC<EditorialMattePlaqueProps> = ({
         </div>
       </div>
 
-      {/* Controls Row 2: [⤢ Fullscreen] [Studio] [Lyrics] [Hide HUD] [× Exit] */}
+      {/* Controls Row 2: [⤢ Fullscreen] [Settings] [Lyrics] [Hide HUD] [× Exit] */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
           <button
@@ -5118,11 +4848,11 @@ const EditorialMattePlaque: React.FC<EditorialMattePlaqueProps> = ({
               e.currentTarget.blur();
               onToggleControls();
             }}
-            title="Shader Studio (C)"
+            title="Settings (C)"
             style={actionBtnStyle(controlsOpen)}
           >
             <SlidersHorizontal size={11} />
-            <span>Studio</span>
+            <span>Settings</span>
           </button>
 
           {hasDisplayableLyrics && (

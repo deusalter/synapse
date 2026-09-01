@@ -1,7 +1,7 @@
 import { usePresence } from '../../hooks/usePresence';
 import React, { useMemo } from 'react';
-import { RotateCcw, X, Radio, Type, Eye, EyeOff, Languages, AlignLeft } from 'lucide-react';
-import type { AudioCaptureMode, DitherMode, ThemeId, VisualizerFamily } from '../../types/synapse';
+import { RotateCcw, X, Radio, Type, Eye, EyeOff, Languages, AlignLeft, Maximize2, Minimize2 } from 'lucide-react';
+import type { AlbumBackdropMode, AudioCaptureMode, DitherMode, ThemeId, VisualizerFamily } from '../../types/synapse';
 import { VISUALIZER_PALETTE_LIST } from '../../visualizer/palettes';
 import { useVisualizerStore } from '../../stores/visualizerStore';
 import { useThemeStore } from '../../stores/themeStore';
@@ -23,6 +23,8 @@ export interface VisualizerControlsProps {
   onSetStageLayoutMode?: (mode: StageLayoutMode) => void;
   lyricsFontMode?: LyricsFontMode;
   onSetLyricsFontMode?: (mode: LyricsFontMode) => void;
+  isOsFullscreen?: boolean;
+  onToggleOsFullscreen?: () => void;
 }
 
 export interface FamilyMeta {
@@ -145,7 +147,7 @@ function getStudioPalette(theme: ThemeId): StudioPalette {
   switch (theme) {
     case 'te_deck':
       return {
-        title: 'PATCH',
+        title: 'SETTINGS',
         bg: '#E6E3DA',
         headerBg: '#DCD8CC',
         cardBg: '#EFECE4',
@@ -176,7 +178,7 @@ function getStudioPalette(theme: ThemeId): StudioPalette {
 
     case 'art_flood':
       return {
-        title: 'Studio',
+        title: 'Settings',
         bg: '#141210',
         headerBg: '#1A1714',
         cardBg: '#1D1916',
@@ -207,7 +209,7 @@ function getStudioPalette(theme: ThemeId): StudioPalette {
 
     case 'tdr_y2k':
       return {
-        title: 'SHADER // RACK',
+        title: 'SETTINGS',
         bg: '#08090E',
         headerBg: '#0E111B',
         cardBg: '#101420',
@@ -238,7 +240,7 @@ function getStudioPalette(theme: ThemeId): StudioPalette {
 
     case 'acid_riso':
       return {
-        title: 'SHADER LAB',
+        title: 'SETTINGS',
         bg: '#111014',
         headerBg: '#18161E',
         cardBg: '#1B1921',
@@ -269,7 +271,7 @@ function getStudioPalette(theme: ThemeId): StudioPalette {
 
     case 'prismatic':
       return {
-        title: 'PRISM // LAB',
+        title: 'SETTINGS',
         bg: 'rgba(10, 6, 22, 0.94)',
         headerBg: 'rgba(18, 11, 38, 0.96)',
         cardBg: 'rgba(22, 14, 44, 0.92)',
@@ -301,7 +303,7 @@ function getStudioPalette(theme: ThemeId): StudioPalette {
     case 'nous_os':
     default:
       return {
-        title: 'SHADER LAB',
+        title: 'SETTINGS',
         bg: '#151428',
         headerBg: '#1E1C3A',
         cardBg: '#1A1832',
@@ -334,6 +336,8 @@ function getStudioPalette(theme: ThemeId): StudioPalette {
 }
 
 export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
+  isOsFullscreen,
+  onToggleOsFullscreen,
   open,
   onClose,
   hasDisplayableLyrics,
@@ -348,6 +352,7 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
   const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
   const reduceMotion = sensoryLevel === 'hyperfocus' || ditherField.isReducedMotion();
   const presence = usePresence(open, STUDIO_EXIT_MS);
+  const albumBackdrop = usePlayerStore((s) => s.settings?.albumBackdrop ?? 'subtle');
   const st = useMemo(() => getStudioPalette(theme), [theme]);
 
   const family = useVisualizerStore((s) => s.family);
@@ -591,7 +596,7 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Shader Lab"
+            aria-label="Close settings"
             style={{
               width: 20,
               height: 20,
@@ -923,6 +928,44 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
             </div>
           )}
 
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={{ fontFamily: 'var(--font-body)', fontSize: 11, color: st.muted }}>
+              Album Backdrop
+            </span>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+              {(
+                [
+                  { id: 'off', label: 'Off' },
+                  { id: 'subtle', label: 'Subtle' },
+                  { id: 'full', label: 'Full' },
+                ] as Array<{ id: AlbumBackdropMode; label: string }>
+              ).map((opt) => {
+                const active = albumBackdrop === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-stage-backdrop={opt.id}
+                    onClick={() => void updateSettings({ albumBackdrop: opt.id })}
+                    style={{
+                      padding: '5px 6px',
+                      border: active ? `1px solid ${st.accent}` : `1px solid ${st.border}`,
+                      background: active ? st.accent : st.cardBg,
+                      color: active ? st.accentInk : st.text,
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 10,
+                      fontWeight: active ? 700 : 500,
+                      borderRadius: st.radius,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {onSetLyricsFontMode && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontFamily: 'var(--font-body)', fontSize: 11, color: st.muted }}>
@@ -1000,6 +1043,16 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
             onClick={toggleHud}
             st={st}
           />
+          {onToggleOsFullscreen && (
+            <StudioToggleRow
+              icon={isOsFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+              label="Fullscreen"
+              shortcut="F11"
+              active={Boolean(isOsFullscreen)}
+              onClick={onToggleOsFullscreen}
+              st={st}
+            />
+          )}
           <StudioToggleRow
             icon={<Radio size={12} />}
             label="Auto-open on play"

@@ -14,38 +14,38 @@ interface IconProps {
 }
 
 export const GlyphPlay: React.FC<IconProps> = ({ size = 14, color = 'currentColor', style }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={style} aria-hidden="true">
-    <path d="M3 2L14 8L3 14V2Z" fill={color} />
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ color, ...style }} aria-hidden="true">
+    <path d="M3 2L14 8L3 14V2Z" fill="currentColor" />
   </svg>
 );
 
 export const GlyphPause: React.FC<IconProps> = ({ size = 14, color = 'currentColor', style }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={style} aria-hidden="true">
-    <rect x="3" y="2" width="3.8" height="12" fill={color} />
-    <rect x="9.2" y="2" width="3.8" height="12" fill={color} />
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ color, ...style }} aria-hidden="true">
+    <rect x="3" y="2" width="3.8" height="12" fill="currentColor" />
+    <rect x="9.2" y="2" width="3.8" height="12" fill="currentColor" />
   </svg>
 );
 
 export const GlyphPrev: React.FC<IconProps> = ({ size = 14, color = 'currentColor', style }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={style} aria-hidden="true">
-    <rect x="2" y="2.5" width="2.2" height="11" fill={color} />
-    <path d="M13.5 2.5L5.2 8L13.5 13.5V2.5Z" fill={color} />
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ color, ...style }} aria-hidden="true">
+    <rect x="2" y="2.5" width="2.2" height="11" fill="currentColor" />
+    <path d="M13.5 2.5L5.2 8L13.5 13.5V2.5Z" fill="currentColor" />
   </svg>
 );
 
 export const GlyphNext: React.FC<IconProps> = ({ size = 14, color = 'currentColor', style }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={style} aria-hidden="true">
-    <path d="M2.5 2.5L10.8 8L2.5 13.5V2.5Z" fill={color} />
-    <rect x="11.8" y="2.5" width="2.2" height="11" fill={color} />
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ color, ...style }} aria-hidden="true">
+    <path d="M2.5 2.5L10.8 8L2.5 13.5V2.5Z" fill="currentColor" />
+    <rect x="11.8" y="2.5" width="2.2" height="11" fill="currentColor" />
   </svg>
 );
 
 export const GlyphShuffle: React.FC<IconProps> = ({ size = 14, color = 'currentColor', style }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={style} aria-hidden="true">
-    <path d="M1.5 4.5H5L10.5 11.5H14" stroke={color} strokeWidth="1.7" />
-    <path d="M1.5 11.5H5L10.5 4.5H14" stroke={color} strokeWidth="1.7" />
-    <path d="M12 2.5L14.5 4.5L12 6.5" fill={color} />
-    <path d="M12 9.5L14.5 11.5L12 13.5" fill={color} />
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ color, ...style }} aria-hidden="true">
+    <path d="M1.5 4.5H5L10.5 11.5H14" stroke="currentColor" strokeWidth="1.7" />
+    <path d="M1.5 11.5H5L10.5 4.5H14" stroke="currentColor" strokeWidth="1.7" />
+    <path d="M12 2.5L14.5 4.5L12 6.5" fill="currentColor" />
+    <path d="M12 9.5L14.5 11.5L12 13.5" fill="currentColor" />
   </svg>
 );
 
@@ -55,30 +55,30 @@ export const GlyphRepeat: React.FC<IconProps & { one?: boolean }> = ({
   one = false,
   style,
 }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={style} aria-hidden="true">
-    <path d="M2.5 7V4H12.5" stroke={color} strokeWidth="1.7" />
-    <path d="M10.5 1.8L13.8 4L10.5 6.2V1.8Z" fill={color} />
-    <path d="M13.5 9V12H3.5" stroke={color} strokeWidth="1.7" />
-    <path d="M5.5 9.8L2.2 12L5.5 14.2V9.8Z" fill={color} />
-    {one && <rect x="7.1" y="6" width="1.8" height="4" fill={color} />}
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ color, ...style }} aria-hidden="true">
+    <path d="M2.5 7V4H12.5" stroke="currentColor" strokeWidth="1.7" />
+    <path d="M10.5 1.8L13.8 4L10.5 6.2V1.8Z" fill="currentColor" />
+    <path d="M13.5 9V12H3.5" stroke="currentColor" strokeWidth="1.7" />
+    <path d="M5.5 9.8L2.2 12L5.5 14.2V9.8Z" fill="currentColor" />
+    {one && <rect x="7.1" y="6" width="1.8" height="4" fill="currentColor" />}
   </svg>
 );
 
 export const GlyphStage: React.FC<IconProps> = ({ size = 16, color = 'currentColor', style }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={style} aria-hidden="true">
-    <path d="M1.5 5.5V1.5H5.5" stroke={color} strokeWidth="1.8" />
-    <path d="M10.5 1.5H14.5V5.5" stroke={color} strokeWidth="1.8" />
-    <path d="M14.5 10.5V14.5H10.5" stroke={color} strokeWidth="1.8" />
-    <path d="M5.5 14.5H1.5V10.5" stroke={color} strokeWidth="1.8" />
-    <rect x="6" y="6" width="4" height="4" fill={color} />
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ color, ...style }} aria-hidden="true">
+    <path d="M1.5 5.5V1.5H5.5" stroke="currentColor" strokeWidth="1.8" />
+    <path d="M10.5 1.5H14.5V5.5" stroke="currentColor" strokeWidth="1.8" />
+    <path d="M14.5 10.5V14.5H10.5" stroke="currentColor" strokeWidth="1.8" />
+    <path d="M5.5 14.5H1.5V10.5" stroke="currentColor" strokeWidth="1.8" />
+    <rect x="6" y="6" width="4" height="4" fill="currentColor" />
   </svg>
 );
 
 export const GlyphDisc: React.FC<IconProps> = ({ size = 16, color = 'currentColor', style }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={style} aria-hidden="true">
-    <rect x="1.5" y="1.5" width="13" height="13" stroke={color} strokeWidth="1.5" />
-    <circle cx="8" cy="8" r="3.6" stroke={color} strokeWidth="1.4" />
-    <rect x="7" y="7" width="2" height="2" fill={color} />
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ color, ...style }} aria-hidden="true">
+    <rect x="1.5" y="1.5" width="13" height="13" stroke="currentColor" strokeWidth="1.5" />
+    <circle cx="8" cy="8" r="3.6" stroke="currentColor" strokeWidth="1.4" />
+    <rect x="7" y="7" width="2" height="2" fill="currentColor" />
   </svg>
 );
 

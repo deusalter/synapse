@@ -101,7 +101,7 @@ export const NavRail: React.FC = () => {
             width: 34,
             height: 6,
             background:
-              'repeating-linear-gradient(-45deg, #ccff00 0px, #ccff00 4px, #090c14 4px, #090c14 8px)',
+              'repeating-linear-gradient(-45deg, var(--accent-primary) 0px, var(--accent-primary) 4px, #090c14 4px, #090c14 8px)',
             marginBottom: 4,
           }}
         />
@@ -134,9 +134,9 @@ export const NavRail: React.FC = () => {
                   flexDirection: 'column',
                   alignItems: 'center',
                   gap: 7,
-                  background: active ? '#ccff00' : 'rgba(18, 24, 42, 0.72)',
-                  border: active ? '1px solid #ccff00' : '1px solid rgba(244, 246, 250, 0.12)',
-                  color: active ? '#07090f' : '#8ca0c4',
+                  background: active ? 'var(--accent-primary)' : 'rgba(18, 24, 42, 0.72)',
+                  border: active ? '1px solid var(--accent-primary)' : '1px solid rgba(244, 246, 250, 0.12)',
+                  color: active ? 'var(--bg-void)' : '#8ca0c4',
                   clipPath:
                     'polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px))',
                   transition: 'background 110ms ease, color 110ms ease, border-color 110ms ease',
@@ -144,8 +144,8 @@ export const NavRail: React.FC = () => {
                 onMouseEnter={(e) => {
                   if (!active) {
                     e.currentTarget.style.background = 'rgba(0, 229, 255, 0.15)';
-                    e.currentTarget.style.borderColor = '#00e5ff';
-                    e.currentTarget.style.color = '#f4f6fa';
+                    e.currentTarget.style.borderColor = 'var(--accent-secondary)';
+                    e.currentTarget.style.color = 'var(--accent-quaternary)';
                   }
                 }}
                 onMouseLeave={(e) => {
@@ -213,7 +213,7 @@ export const NavRail: React.FC = () => {
               style={{
                 width: `${scanPct}%`,
                 height: '100%',
-                background: '#ccff00',
+                background: 'var(--accent-primary)',
               }}
             />
           </div>
@@ -231,9 +231,9 @@ export const NavRail: React.FC = () => {
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            border: `1px solid ${playlistsActive ? '#00e5ff' : 'rgba(244, 246, 250, 0.18)'}`,
-            background: playlistsActive ? '#00e5ff' : 'rgba(18, 24, 42, 0.8)',
-            color: playlistsActive ? '#07090f' : '#8ca0c4',
+            border: `1px solid ${playlistsActive ? 'var(--accent-secondary)' : 'rgba(244, 246, 250, 0.18)'}`,
+            background: playlistsActive ? 'var(--accent-secondary)' : 'rgba(18, 24, 42, 0.8)',
+            color: playlistsActive ? 'var(--bg-void)' : '#8ca0c4',
             clipPath:
               'polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px)',
           }}
@@ -248,7 +248,7 @@ export const NavRail: React.FC = () => {
               right: 2,
               fontSize: 8.5,
               fontWeight: 700,
-              color: playlistsActive ? '#07090f' : '#ccff00',
+              color: playlistsActive ? 'var(--bg-void)' : 'var(--accent-primary)',
             }}
           >
             {playlists.length}
@@ -280,9 +280,9 @@ export const NavRail: React.FC = () => {
             style={{
               width: 9,
               height: 9,
-              background: audioStatus.active ? '#ccff00' : '#435372',
+              background: audioStatus.active ? 'var(--accent-primary)' : '#435372',
               clipPath: 'polygon(50% 0, 100% 50%, 50% 100%, 0 50%)',
-              boxShadow: audioStatus.active ? '0 0 8px #ccff00' : undefined,
+              boxShadow: audioStatus.active ? '0 0 8px var(--accent-primary)' : undefined,
               display: 'block',
             }}
           />
@@ -291,7 +291,7 @@ export const NavRail: React.FC = () => {
             className="font-pixel"
             style={{
               fontSize: 7.5,
-              color: audioStatus.active ? '#ccff00' : '#6f84a8',
+              color: audioStatus.active ? 'var(--accent-primary)' : '#6f84a8',
               letterSpacing: '0.08em',
             }}
           >

@@ -199,6 +199,24 @@ export type VisualizerPalette =
   | 'monochrome_woodcut';
 export type DitherMode = 'bayer8' | 'bluenoise' | 'atkinson' | 'none';
 
+/** Album cover as a dithered backdrop behind the app and visualizer. */
+export type AlbumBackdropMode = 'off' | 'subtle' | 'full';
+
+/** The five seed colors of a custom palette; every other token is derived from them. */
+export interface PaletteSeeds {
+  background: string;
+  surface: string;
+  text: string;
+  accent: string;
+  accent2: string;
+}
+
+/** Per-theme color customization. 'album' follows the playing cover's colors. */
+export interface ThemePaletteOverride {
+  source: 'custom' | 'album';
+  seeds: PaletteSeeds;
+}
+
 export interface AppSettings {
   theme: ThemeId;
   sensoryLevel: SensoryLevel;
@@ -221,6 +239,9 @@ export interface AppSettings {
   lastfmApiSecret?: string | null;
   discordClientId?: string | null;
   volume: number;
+  albumBackdrop?: AlbumBackdropMode;
+  albumBackdropIntensity?: number;
+  customPalettes?: Partial<Record<ThemeId, ThemePaletteOverride>>;
 }
 
 export interface HistoryEntry {

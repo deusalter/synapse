@@ -35,7 +35,7 @@ const VOLUME_STEPS = 10;
 const SIDEBAR_ADD_TO_PLAYLIST_STYLE: React.CSSProperties = {
   width: 22,
   height: 22,
-  color: '#b9b5d4',
+  color: 'var(--ink-secondary)',
   background: '#252538',
 };
 
@@ -331,7 +331,7 @@ const SidebarScrubber: React.FC = React.memo(() => {
             height: '100%',
             width: `${progressPct}%`,
             background:
-              'repeating-linear-gradient(90deg, #f2b84b 0px, #f2b84b 4px, #d49428 4px, #d49428 5px)',
+              'repeating-linear-gradient(90deg, var(--accent-primary) 0px, var(--accent-primary) 4px, #d49428 4px, #d49428 5px)',
             position: 'relative',
             pointerEvents: 'none',
           }}
@@ -344,7 +344,7 @@ const SidebarScrubber: React.FC = React.memo(() => {
                 top: 0,
                 bottom: 0,
                 width: 3,
-                background: '#ffffff',
+                background: 'var(--ink-on-secondary)',
               }}
             />
           )}
@@ -361,10 +361,10 @@ const SidebarScrubber: React.FC = React.memo(() => {
           fontSize: 10.5,
         }}
       >
-        <span style={{ color: '#f2b84b', fontWeight: 500 }}>
+        <span style={{ color: 'var(--accent-primary)', fontWeight: 500 }}>
           {formatTimecode(displayPos)}
         </span>
-        <span className="font-pixel" style={{ fontSize: 8, color: '#8a85aa' }}>
+        <span className="font-pixel" style={{ fontSize: 8, color: 'var(--ink-muted)' }}>
           {isPlaying ? 'PLAY' : 'PAUSE'}
         </span>
         <button
@@ -372,7 +372,7 @@ const SidebarScrubber: React.FC = React.memo(() => {
           onClick={() => setShowRemaining((v) => !v)}
           title="Toggle remaining time"
           className="font-mono"
-          style={{ fontSize: 10.5, color: '#b9b5d4' }}
+          style={{ fontSize: 10.5, color: 'var(--ink-secondary)' }}
         >
           {showRemaining && effectiveDuration > 0
             ? `-${formatTimecode(remainingMs)}`
@@ -443,7 +443,7 @@ const SidebarVolumeBar: React.FC = React.memo(() => {
           aria-label={muted ? 'Unmute' : 'Mute'}
           title={muted ? 'Unmute (M)' : 'Mute (M)'}
           style={{
-            color: muted || effectiveVolume <= 0.001 ? '#e85838' : '#b9b5d4',
+            color: muted || effectiveVolume <= 0.001 ? 'var(--accent-tertiary)' : 'var(--ink-secondary)',
             display: 'inline-flex',
             alignItems: 'center',
           }}
@@ -508,10 +508,10 @@ const SidebarVolumeBar: React.FC = React.memo(() => {
             const color = !on
               ? '#222234'
               : idx >= 8
-                ? '#e85838'
+                ? 'var(--accent-tertiary)'
                 : idx >= 5
-                  ? '#f2b84b'
-                  : '#415fd6';
+                  ? 'var(--accent-primary)'
+                  : 'var(--accent-secondary)';
             return (
               <span
                 key={idx}
@@ -529,7 +529,7 @@ const SidebarVolumeBar: React.FC = React.memo(() => {
 
         <span
           className="font-mono"
-          style={{ fontSize: 10, color: '#b9b5d4', width: 26, textAlign: 'right' }}
+          style={{ fontSize: 10, color: 'var(--ink-secondary)', width: 26, textAlign: 'right' }}
         >
           {Math.round(effectiveVolume * 100)}
         </span>
@@ -624,7 +624,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
             className="font-mono"
             style={{
               fontSize: 9.5,
-              color: '#f2b84b',
+              color: 'var(--accent-primary)',
               marginLeft: 2,
             }}
           >
@@ -725,7 +725,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
                 padding: '0 9px',
                 background: '#1e1d32',
                 borderBottom: '1px solid #06060b',
-                borderLeft: '3px solid #f2b84b',
+                borderLeft: '3px solid var(--accent-primary)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
@@ -733,12 +733,12 @@ const SidebarQueueSection: React.FC = React.memo(() => {
             >
               <span
                 className="font-pixel"
-                style={{ fontSize: 8.5, color: '#f2b84b', letterSpacing: '0.05em' }}
+                style={{ fontSize: 8.5, color: 'var(--accent-primary)', letterSpacing: '0.05em' }}
               >
                 QUEUED NEXT ({priorityEntries.length})
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span className="font-mono" style={{ fontSize: 9.5, color: '#8a85aa' }}>
+                <span className="font-mono" style={{ fontSize: 9.5, color: 'var(--ink-muted)' }}>
                   {formatTotalDuration(priorityTotalMs)}
                 </span>
                 <button
@@ -787,7 +787,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
                     style={{
                       fontSize: 12,
                       fontWeight: 600,
-                      color: '#f3f1ff',
+                      color: 'var(--ink-primary)',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -798,7 +798,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
                   <div
                     style={{
                       fontSize: 10.5,
-                      color: '#8a85aa',
+                      color: 'var(--ink-muted)',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -855,7 +855,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
             background: '#19192a',
             borderBottom: '1px solid #06060b',
             borderTop: priorityEntries.length > 0 ? '1px solid rgba(255,255,255,0.08)' : undefined,
-            borderLeft: '3px solid #415fd6',
+            borderLeft: '3px solid var(--accent-secondary)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -864,11 +864,11 @@ const SidebarQueueSection: React.FC = React.memo(() => {
         >
           <span
             className="font-pixel"
-            style={{ fontSize: 8.5, color: '#b9b5d4', letterSpacing: '0.05em' }}
+            style={{ fontSize: 8.5, color: 'var(--ink-secondary)', letterSpacing: '0.05em' }}
           >
             PLAYING AFTER ({laterEntries.length})
           </span>
-          <span className="font-mono" style={{ fontSize: 9.5, color: '#8a85aa' }}>
+          <span className="font-mono" style={{ fontSize: 9.5, color: 'var(--ink-muted)' }}>
             {laterEntries.length > 0 ? formatTotalDuration(laterTotalMs) : '00:00'}
           </span>
         </div>
@@ -879,7 +879,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
               padding: '22px 14px',
               textAlign: 'center',
               fontSize: 11.5,
-              color: '#8a85aa',
+              color: 'var(--ink-muted)',
               lineHeight: 1.5,
             }}
           >
@@ -891,7 +891,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
               padding: '14px 12px',
               textAlign: 'center',
               fontSize: 11,
-              color: '#8a85aa',
+              color: 'var(--ink-muted)',
             }}
           >
             End of queue after priority tracks.
@@ -930,7 +930,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
                   style={{
                     fontSize: 12,
                     fontWeight: 600,
-                    color: '#f3f1ff',
+                    color: 'var(--ink-primary)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -941,7 +941,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
                 <div
                   style={{
                     fontSize: 10.5,
-                    color: '#8a85aa',
+                    color: 'var(--ink-muted)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -1038,7 +1038,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
               className="font-mono"
               style={{
                 fontSize: 9.5,
-                color: '#b9b5d4',
+                color: 'var(--ink-secondary)',
                 background: '#11111d',
                 border: '1px solid rgba(255,255,255,0.12)',
                 padding: '1px 5px',
@@ -1119,7 +1119,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                     fontSize: 16,
                     fontWeight: 700,
                     lineHeight: 1.15,
-                    color: '#ffffff',
+                    color: 'var(--ink-on-secondary)',
                     textAlign: 'left',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -1144,7 +1144,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                         width: 22,
                         height: 22,
                         flexShrink: 0,
-                        color: isFav ? '#e85838' : '#b9b5d4',
+                        color: isFav ? 'var(--accent-tertiary)' : 'var(--ink-secondary)',
                         background: isFav ? '#381a28' : '#252538',
                       }}
                     >
@@ -1173,7 +1173,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                 style={{
                   fontSize: 12.5,
                   fontWeight: 500,
-                  color: '#b9b5d4',
+                  color: 'var(--ink-secondary)',
                   textAlign: 'left',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -1195,7 +1195,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                   title={currentTrack.albumTitle}
                   style={{
                     fontSize: 11,
-                    color: '#f2b84b',
+                    color: 'var(--accent-primary)',
                     textAlign: 'left',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -1212,7 +1212,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                 style={{
                   marginTop: 4,
                   fontSize: 9.5,
-                  color: '#8a85aa',
+                  color: 'var(--ink-muted)',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
@@ -1222,7 +1222,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                   style={{
                     width: 5,
                     height: 5,
-                    background: isPlaying ? '#34e0a1' : '#565272',
+                    background: isPlaying ? 'var(--accent-quaternary)' : '#565272',
                     display: 'inline-block',
                   }}
                 />
@@ -1258,7 +1258,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                 height: 34,
                 padding: 0,
                 background: shuffle ? '#232a57' : undefined,
-                color: shuffle ? '#f2b84b' : '#b9b5d4',
+                color: shuffle ? 'var(--accent-primary)' : 'var(--ink-secondary)',
               }}
             >
               <GlyphShuffle size={13} />

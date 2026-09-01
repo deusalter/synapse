@@ -423,7 +423,7 @@ const TeRotaryKnob: React.FC<{
               height: 10,
               marginLeft: -1.5,
               borderRadius: 1.5,
-              background: muted ? '#5c616c' : '#ff4f17',
+              background: muted ? '#5c616c' : 'var(--accent-primary)',
               boxShadow: muted ? undefined : '0 0 4px rgba(255,79,23,0.7)',
             }}
           />
@@ -439,7 +439,7 @@ const TeRotaryKnob: React.FC<{
           style={{
             fontSize: 8.5,
             letterSpacing: '0.12em',
-            color: muted ? '#ff4f17' : '#777e8a',
+            color: muted ? 'var(--accent-primary)' : '#777e8a',
             textAlign: 'left',
           }}
         >
@@ -447,11 +447,11 @@ const TeRotaryKnob: React.FC<{
         </button>
         <span
           className="font-mono"
-          style={{ fontSize: 15, fontWeight: 600, color: '#eceae2', lineHeight: 1.1 }}
+          style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink-primary)', lineHeight: 1.1 }}
         >
           {pct}%
         </span>
-        <span className="font-mono" style={{ fontSize: 9, color: '#00c4a7' }}>
+        <span className="font-mono" style={{ fontSize: 9, color: 'var(--accent-secondary)' }}>
           {db}
         </span>
       </div>
@@ -514,10 +514,10 @@ const TdrStereoVu: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlaying })
               const bg = !on
                 ? 'rgba(244,246,250,0.10)'
                 : idx >= 8
-                  ? '#ff3344'
+                  ? 'var(--accent-tertiary)'
                   : idx >= 5
-                    ? '#ccff00'
-                    : '#00e5ff';
+                    ? 'var(--accent-primary)'
+                    : 'var(--accent-secondary)';
               return (
                 <span
                   key={idx}
@@ -649,7 +649,7 @@ const TeOledScrubBar: React.FC = React.memo(() => {
         style={{
           height: '100%',
           width: `${progressPct}%`,
-          background: 'linear-gradient(90deg, #00c4a7 0%, #00c4a7 75%, #ff4f17 100%)',
+          background: 'linear-gradient(90deg, var(--accent-secondary) 0%, var(--accent-secondary) 75%, var(--accent-primary) 100%)',
           pointerEvents: 'none',
         }}
       />
@@ -674,7 +674,7 @@ const TdrScrubRow: React.FC = React.memo(() => {
 
   return (
     <div style={{ width: '100%', maxWidth: 520, display: 'flex', alignItems: 'center', gap: 8 }}>
-      <span className="font-mono" style={{ fontSize: 10.5, color: '#00e5ff', minWidth: 36 }}>
+      <span className="font-mono" style={{ fontSize: 10.5, color: 'var(--accent-secondary)', minWidth: 36 }}>
         {formatTimecode(displayPosition)}
       </span>
       <div
@@ -707,11 +707,11 @@ const TdrScrubRow: React.FC = React.memo(() => {
                 height: 8,
                 transform: 'skewX(-16deg)',
                 background: isHead
-                  ? '#ccff00'
+                  ? 'var(--accent-primary)'
                   : isFilled
-                    ? '#00e5ff'
+                    ? 'var(--accent-secondary)'
                     : 'rgba(244,246,250,0.13)',
-                boxShadow: isHead ? '0 0 6px #ccff00' : undefined,
+                boxShadow: isHead ? '0 0 6px var(--accent-primary)' : undefined,
                 pointerEvents: 'none',
               }}
             />
@@ -779,8 +779,8 @@ const PrismaticTopScrubber: React.FC = React.memo(() => {
             bottom: 0,
             left: `${progressPct}%`,
             width: 4,
-            background: '#ffffff',
-            boxShadow: '0 0 10px #00f0ff, 0 0 4px #ffffff',
+            background: 'var(--ink-on-primary)',
+            boxShadow: '0 0 10px var(--accent-secondary), 0 0 4px var(--ink-on-primary)',
             pointerEvents: 'none',
           }}
         />
@@ -792,7 +792,7 @@ const PrismaticTopScrubber: React.FC = React.memo(() => {
 const PrismaticElapsedTime: React.FC = React.memo(() => {
   const { displayPosition } = usePlaybackTiming();
   return (
-    <span className="font-mono" style={{ fontSize: 11, color: '#00f0ff', minWidth: 38, textAlign: 'right' }}>
+    <span className="font-mono" style={{ fontSize: 11, color: 'var(--accent-secondary)', minWidth: 38, textAlign: 'right' }}>
       {formatTimecode(displayPosition)}
     </span>
   );
@@ -854,7 +854,7 @@ const AcidRisoScrubRow: React.FC = React.memo(() => {
         style={{
           height: 10,
           background: '#23212a',
-          border: '1.5px solid #f3ede0',
+          border: '1.5px solid var(--bg-elevated)',
           position: 'relative',
           cursor: canSeek ? 'pointer' : 'default',
           touchAction: 'none',
@@ -864,7 +864,7 @@ const AcidRisoScrubRow: React.FC = React.memo(() => {
           style={{
             height: '100%',
             width: `${progressPct}%`,
-            background: '#ff2a85',
+            background: 'var(--accent-primary)',
             position: 'relative',
             pointerEvents: 'none',
           }}
@@ -877,8 +877,8 @@ const AcidRisoScrubRow: React.FC = React.memo(() => {
                 top: -3,
                 width: 8,
                 height: 13,
-                background: '#f5e628',
-                border: '1.5px solid #111014',
+                background: 'var(--accent-tertiary)',
+                border: '1.5px solid var(--accent-quaternary)',
               }}
             />
           )}
@@ -936,7 +936,7 @@ const ArtFloodTopScrubber: React.FC = React.memo(() => {
         style={{
           height: '100%',
           width: `${progressPct}%`,
-          background: 'linear-gradient(90deg, #d64c34 0%, #e8a23c 100%)',
+          background: 'linear-gradient(90deg, var(--accent-secondary) 0%, var(--accent-primary) 100%)',
           pointerEvents: 'none',
         }}
       />
@@ -1152,7 +1152,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 height: 46,
                 borderRadius: 5,
                 background: 'linear-gradient(180deg, #343841 0%, #24272e 100%)',
-                color: shuffle ? '#00c4a7' : '#b4b8c2',
+                color: shuffle ? 'var(--accent-secondary)' : 'var(--ink-secondary)',
                 boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.16), 0 3px 0 #0a0b0e',
                 display: 'flex',
                 flexDirection: 'column',
@@ -1167,8 +1167,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                   width: 4,
                   height: 4,
                   borderRadius: '50%',
-                  background: shuffle ? '#00c4a7' : '#353942',
-                  boxShadow: shuffle ? '0 0 5px #00c4a7' : undefined,
+                  background: shuffle ? 'var(--accent-secondary)' : '#353942',
+                  boxShadow: shuffle ? '0 0 5px var(--accent-secondary)' : undefined,
                 }}
               />
             </button>
@@ -1183,7 +1183,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 height: 46,
                 borderRadius: 5,
                 background: 'linear-gradient(180deg, #343841 0%, #24272e 100%)',
-                color: '#eceae2',
+                color: 'var(--ink-primary)',
                 boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.16), 0 3px 0 #0a0b0e',
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1203,8 +1203,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                 width: 50,
                 height: 48,
                 borderRadius: 6,
-                background: 'linear-gradient(180deg, #ff6733 0%, #ff4f17 55%, #d93b09 100%)',
-                color: '#ffffff',
+                background: 'linear-gradient(180deg, #ff6733 0%, var(--accent-primary) 55%, #d93b09 100%)',
+                color: 'var(--ink-on-primary)',
                 boxShadow:
                   'inset 0 1px 0 rgba(255,255,255,0.45), 0 3px 0 #8f2403, 0 5px 12px rgba(255,79,23,0.35)',
                 display: 'inline-flex',
@@ -1226,7 +1226,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 height: 46,
                 borderRadius: 5,
                 background: 'linear-gradient(180deg, #343841 0%, #24272e 100%)',
-                color: '#eceae2',
+                color: 'var(--ink-primary)',
                 boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.16), 0 3px 0 #0a0b0e',
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1318,7 +1318,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                     className="font-mono"
                     style={{
                       fontSize: 10.5,
-                      color: '#00c4a7',
+                      color: 'var(--accent-secondary)',
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -1336,7 +1336,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                       type="button"
                       onClick={() => void toggleFavoriteTrack(currentTrack)}
                       aria-label={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
-                      style={{ color: isFav ? '#ff4f17' : '#5c6573', display: 'inline-flex' }}
+                      style={{ color: isFav ? 'var(--accent-primary)' : '#5c6573', display: 'inline-flex' }}
                     >
                       <Heart size={12} fill={isFav ? 'currentColor' : 'none'} />
                     </button>
@@ -1398,9 +1398,9 @@ export const TransportChassis: React.FC = React.memo(() => {
                 height: 52,
                 padding: '0 10px',
                 borderRadius: 5,
-                border: `1px solid ${queueDrawerOpen ? '#ff4f17' : 'rgba(255,255,255,0.09)'}`,
+                border: `1px solid ${queueDrawerOpen ? 'var(--accent-primary)' : 'rgba(255,255,255,0.09)'}`,
                 background: 'linear-gradient(180deg, #2e323a 0%, #21242b 100%)',
-                color: queueDrawerOpen ? '#ffffff' : '#b4b8c2',
+                color: queueDrawerOpen ? 'var(--ink-on-primary)' : 'var(--ink-secondary)',
                 boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.12), 0 3px 0 #0a0b0e',
                 display: 'flex',
                 flexDirection: 'column',
@@ -1445,8 +1445,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                   width: 26,
                   height: 4,
                   borderRadius: 2,
-                  background: '#00c4a7',
-                  boxShadow: '0 0 8px #00c4a7',
+                  background: 'var(--accent-secondary)',
+                  boxShadow: '0 0 8px var(--accent-secondary)',
                 }}
               />
               <span>STAGE [F]</span>
@@ -1467,7 +1467,7 @@ export const TransportChassis: React.FC = React.memo(() => {
         aria-label="Playback Controls"
         style={{
           background: 'rgba(7, 9, 16, 0.96)',
-          borderTop: '1px solid #00e5ff',
+          borderTop: '1px solid var(--accent-secondary)',
           display: 'grid',
           gridTemplateColumns: 'minmax(220px, 340px) 1fr auto',
           alignItems: 'center',
@@ -1484,7 +1484,7 @@ export const TransportChassis: React.FC = React.memo(() => {
             left: 0,
             width: 220,
             height: 2,
-            background: '#ccff00',
+            background: 'var(--accent-primary)',
           }}
         />
 
@@ -1508,7 +1508,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               width: 52,
               height: 52,
               padding: 1,
-              background: '#ccff00',
+              background: 'var(--accent-primary)',
               clipPath:
                 'polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px))',
               flexShrink: 0,
@@ -1522,7 +1522,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               style={{
                 width: '100%',
                 height: '100%',
-                background: '#07090f',
+                background: 'var(--bg-void)',
                 clipPath:
                   'polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px))',
                 display: 'flex',
@@ -1556,7 +1556,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                   fontWeight: 800,
                   letterSpacing: '0.04em',
                   textTransform: 'uppercase',
-                  color: '#f4f6fa',
+                  color: 'var(--accent-quaternary)',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -1571,7 +1571,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                     type="button"
                     onClick={() => void toggleFavoriteTrack(currentTrack)}
                     aria-label={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
-                    style={{ color: isFav ? '#ff3344' : '#6f84a8', flexShrink: 0, display: 'inline-flex' }}
+                    style={{ color: isFav ? 'var(--accent-tertiary)' : '#6f84a8', flexShrink: 0, display: 'inline-flex' }}
                   >
                     <Heart size={12} fill={isFav ? 'currentColor' : 'none'} />
                   </button>
@@ -1596,7 +1596,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               style={{
                 fontSize: 10.5,
                 fontWeight: 600,
-                color: '#00e5ff',
+                color: 'var(--accent-secondary)',
                 textTransform: 'uppercase',
                 letterSpacing: '0.05em',
                 overflow: 'hidden',
@@ -1630,8 +1630,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                 width: 28,
                 height: 24,
                 background: 'rgba(244,246,250,0.05)',
-                border: `1px solid ${shuffle ? '#ccff00' : 'rgba(244,246,250,0.18)'}`,
-                color: shuffle ? '#ccff00' : '#8ca0c4',
+                border: `1px solid ${shuffle ? 'var(--accent-primary)' : 'rgba(244,246,250,0.18)'}`,
+                color: shuffle ? 'var(--accent-primary)' : '#8ca0c4',
                 display: 'grid',
                 placeItems: 'center',
                 clipPath:
@@ -1649,7 +1649,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 height: 24,
                 background: 'rgba(244,246,250,0.05)',
                 border: '1px solid rgba(244,246,250,0.18)',
-                color: '#f4f6fa',
+                color: 'var(--accent-quaternary)',
                 display: 'grid',
                 placeItems: 'center',
                 clipPath:
@@ -1667,8 +1667,8 @@ export const TransportChassis: React.FC = React.memo(() => {
               style={{
                 height: 28,
                 padding: '0 14px',
-                background: '#ccff00',
-                color: '#08090e',
+                background: 'var(--accent-primary)',
+                color: 'var(--ink-inverted)',
                 fontSize: 9,
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1678,7 +1678,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 opacity: isBuffering ? 0.72 : 1,
               }}
             >
-              {isPlaying ? <GlyphPause size={12} color="#08090e" /> : <GlyphPlay size={12} color="#08090e" />}
+              {isPlaying ? <GlyphPause size={12} color="var(--ink-inverted)" /> : <GlyphPlay size={12} color="var(--ink-inverted)" />}
               <span>{isPlaying ? 'PAUSE' : 'PLAY'}</span>
             </button>
 
@@ -1691,7 +1691,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 height: 24,
                 background: 'rgba(244,246,250,0.05)',
                 border: '1px solid rgba(244,246,250,0.18)',
-                color: '#f4f6fa',
+                color: 'var(--accent-quaternary)',
                 display: 'grid',
                 placeItems: 'center',
                 clipPath:
@@ -1742,7 +1742,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               type="button"
               onClick={() => void toggleMute()}
               aria-label={muted ? 'Unmute' : 'Mute'}
-              style={{ color: muted ? '#ff3344' : '#8ca0c4', display: 'inline-flex' }}
+              style={{ color: muted ? 'var(--accent-tertiary)' : '#8ca0c4', display: 'inline-flex' }}
             >
               {muted || effectiveVolume <= 0.001 ? <VolumeX size={13} /> : <Volume2 size={13} />}
             </button>
@@ -1776,7 +1776,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 touchAction: 'none',
               }}
             >
-              <div style={{ width: `${effectiveVolume * 100}%`, height: '100%', background: '#ccff00' }} />
+              <div style={{ width: `${effectiveVolume * 100}%`, height: '100%', background: 'var(--accent-primary)' }} />
             </div>
           </div>
 
@@ -1790,8 +1790,8 @@ export const TransportChassis: React.FC = React.memo(() => {
               height: 32,
               padding: '0 10px',
               fontSize: 8.5,
-              background: queueDrawerOpen ? '#00e5ff' : 'rgba(0,229,255,0.13)',
-              color: queueDrawerOpen ? '#07090f' : '#00e5ff',
+              background: queueDrawerOpen ? 'var(--accent-secondary)' : 'rgba(0,229,255,0.13)',
+              color: queueDrawerOpen ? 'var(--bg-void)' : 'var(--accent-secondary)',
               boxShadow: 'inset 0 0 0 1px rgba(0,229,255,0.65)',
               clipPath:
                 'polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)',
@@ -1810,7 +1810,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               padding: '0 11px',
               fontSize: 8.5,
               background: 'rgba(255,51,68,0.18)',
-              color: '#ff3344',
+              color: 'var(--accent-tertiary)',
               boxShadow: 'inset 0 0 0 1px rgba(255,51,68,0.75)',
               clipPath:
                 'polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)',
@@ -1834,9 +1834,9 @@ export const TransportChassis: React.FC = React.memo(() => {
         style={{
           background: 'rgba(11, 8, 22, 0.90)',
           backdropFilter: 'blur(14px)',
-          borderLeft: '2px solid #ff2e88',
-          borderRight: '2px solid #00f0ff',
-          borderBottom: '2px solid #8b3dff',
+          borderLeft: '2px solid var(--accent-primary)',
+          borderRight: '2px solid var(--accent-secondary)',
+          borderBottom: '2px solid var(--accent-quaternary)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'visible',
@@ -1867,7 +1867,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 width: 71,
                 height: 71,
                 flexShrink: 0,
-                borderRight: '2px solid #00f0ff',
+                borderRight: '2px solid var(--accent-secondary)',
                 background: '#0a0714',
                 display: 'flex',
                 alignItems: 'center',
@@ -1885,7 +1885,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                   showRegistration={false}
                 />
               ) : (
-                <GlyphDisc size={22} color="#8b3dff" />
+                <GlyphDisc size={22} color="var(--accent-quaternary)" />
               )}
             </button>
 
@@ -1898,7 +1898,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                   style={{
                     fontSize: 15,
                     fontWeight: 800,
-                    color: '#ffffff',
+                    color: 'var(--ink-on-primary)',
                     textShadow: '-1px 0 0 rgba(0,240,255,0.68), 1px 0 0 rgba(255,46,136,0.72)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -1914,7 +1914,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                       type="button"
                       onClick={() => void toggleFavoriteTrack(currentTrack)}
                       aria-label={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
-                      style={{ color: isFav ? '#ff2e88' : 'rgba(240,232,255,0.45)', display: 'inline-flex', flexShrink: 0 }}
+                      style={{ color: isFav ? 'var(--accent-primary)' : 'rgba(240,232,255,0.45)', display: 'inline-flex', flexShrink: 0 }}
                     >
                       <Heart size={13} fill={isFav ? 'currentColor' : 'none'} />
                     </button>
@@ -1948,8 +1948,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                       fontSize: 9,
                       padding: '1px 5px',
                       background: 'rgba(0,240,255,0.14)',
-                      border: '1px solid #00f0ff',
-                      color: '#00f0ff',
+                      border: '1px solid var(--accent-secondary)',
+                      color: 'var(--accent-secondary)',
                       flexShrink: 0,
                     }}
                   >
@@ -1972,9 +1972,9 @@ export const TransportChassis: React.FC = React.memo(() => {
               style={{
                 width: 32,
                 height: 32,
-                border: `1px solid ${shuffle ? '#ffd60a' : 'rgba(255,255,255,0.16)'}`,
+                border: `1px solid ${shuffle ? 'var(--accent-tertiary)' : 'rgba(255,255,255,0.16)'}`,
                 background: shuffle ? 'rgba(255,214,10,0.14)' : 'rgba(255,255,255,0.05)',
-                color: shuffle ? '#ffd60a' : '#ffffff',
+                color: shuffle ? 'var(--accent-tertiary)' : 'var(--ink-on-primary)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -1992,7 +1992,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 height: 32,
                 border: '1px solid rgba(255,255,255,0.16)',
                 background: 'rgba(255,255,255,0.05)',
-                color: '#ffffff',
+                color: 'var(--ink-on-primary)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -2009,9 +2009,9 @@ export const TransportChassis: React.FC = React.memo(() => {
                 width: 42,
                 height: 42,
                 background:
-                  'linear-gradient(135deg, #ff2e88 0%, #8b3dff 55%, #00f0ff 100%)',
-                border: '2px solid #ffffff',
-                color: '#ffffff',
+                  'linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-quaternary) 55%, var(--accent-secondary) 100%)',
+                border: '2px solid var(--ink-on-primary)',
+                color: 'var(--ink-on-primary)',
                 boxShadow: '0 0 16px rgba(255,46,136,0.58)',
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -2031,7 +2031,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 height: 32,
                 border: '1px solid rgba(255,255,255,0.16)',
                 background: 'rgba(255,255,255,0.05)',
-                color: '#ffffff',
+                color: 'var(--ink-on-primary)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -2069,7 +2069,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 type="button"
                 onClick={() => void toggleMute()}
                 aria-label={muted ? 'Unmute' : 'Mute'}
-                style={{ color: muted ? '#ff2e88' : 'rgba(240,232,255,0.75)', display: 'inline-flex' }}
+                style={{ color: muted ? 'var(--accent-primary)' : 'rgba(240,232,255,0.75)', display: 'inline-flex' }}
               >
                 {muted || effectiveVolume <= 0.001 ? <VolumeX size={14} /> : <Volume2 size={14} />}
               </button>
@@ -2108,7 +2108,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                   style={{
                     width: `${effectiveVolume * 100}%`,
                     height: '100%',
-                    background: 'linear-gradient(90deg, #00f0ff, #ff2e88)',
+                    background: 'linear-gradient(90deg, var(--accent-secondary), var(--accent-primary))',
                   }}
                 />
               </div>
@@ -2126,8 +2126,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                 alignItems: 'center',
                 gap: 6,
                 background: queueDrawerOpen ? 'rgba(0,240,255,0.22)' : 'rgba(255,255,255,0.06)',
-                border: '1.5px solid #00f0ff',
-                color: '#ffffff',
+                border: '1.5px solid var(--accent-secondary)',
+                color: 'var(--ink-on-primary)',
                 fontSize: 12,
                 fontWeight: 700,
               }}
@@ -2137,8 +2137,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                 className="font-mono"
                 style={{
                   padding: '1px 5px',
-                  background: '#00f0ff',
-                  color: '#0b0816',
+                  background: 'var(--accent-secondary)',
+                  color: 'var(--ink-on-secondary)',
                   fontSize: 10,
                   fontWeight: 700,
                 }}
@@ -2160,8 +2160,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                 gap: 7,
                 background:
                   'linear-gradient(95deg, rgba(255,46,136,0.92) 0%, rgba(139,61,255,0.92) 50%, rgba(0,240,255,0.92) 100%)',
-                border: '2px solid #ffffff',
-                color: '#ffffff',
+                border: '2px solid var(--ink-on-primary)',
+                color: 'var(--ink-on-primary)',
                 fontSize: 12,
                 fontWeight: 800,
                 letterSpacing: '0.07em',
@@ -2175,7 +2175,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                   padding: '1px 5px',
                   background: 'rgba(11,8,22,0.85)',
                   border: '1px solid rgba(255,255,255,0.65)',
-                  color: '#ffd60a',
+                  color: 'var(--accent-tertiary)',
                   fontSize: 10,
                 }}
               >
@@ -2197,9 +2197,9 @@ export const TransportChassis: React.FC = React.memo(() => {
         className="synapse-transport"
         aria-label="Playback Controls"
         style={{
-          background: '#111014',
-          color: '#f3ede0',
-          borderTop: '3px solid #111014',
+          background: 'var(--accent-quaternary)',
+          color: 'var(--bg-elevated)',
+          borderTop: '3px solid var(--accent-quaternary)',
           boxShadow: 'inset 0 2px 0 rgba(243,237,224,0.12)',
           padding: '0 18px',
           display: 'grid',
@@ -2218,8 +2218,8 @@ export const TransportChassis: React.FC = React.memo(() => {
             style={{
               width: 50,
               height: 50,
-              border: '2px solid #f3ede0',
-              boxShadow: '3px 3px 0 #ff2a85',
+              border: '2px solid var(--bg-elevated)',
+              boxShadow: '3px 3px 0 var(--accent-primary)',
               flexShrink: 0,
               padding: 0,
               lineHeight: 0,
@@ -2239,7 +2239,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 showRegistration={false}
               />
             ) : (
-              <GlyphDisc size={20} color="#f5e628" />
+              <GlyphDisc size={20} color="var(--accent-tertiary)" />
             )}
           </button>
 
@@ -2251,7 +2251,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               style={{
                 fontSize: 15,
                 fontWeight: 700,
-                color: '#faf6ec',
+                color: 'var(--bg-surface-solid)',
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -2280,8 +2280,8 @@ export const TransportChassis: React.FC = React.memo(() => {
                   style={{
                     fontSize: 8,
                     padding: '2px 5px',
-                    background: '#1b47e6',
-                    color: '#faf6ec',
+                    background: 'var(--accent-secondary)',
+                    color: 'var(--bg-surface-solid)',
                     flexShrink: 0,
                   }}
                 >
@@ -2301,7 +2301,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                   width: 28,
                   height: 28,
                   border: '1.5px solid rgba(243,237,224,0.28)',
-                  color: isFav ? '#ff2a85' : 'rgba(243,237,224,0.45)',
+                  color: isFav ? 'var(--accent-primary)' : 'rgba(243,237,224,0.45)',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -2333,8 +2333,8 @@ export const TransportChassis: React.FC = React.memo(() => {
               style={{
                 width: 28,
                 height: 28,
-                border: `1.5px solid ${shuffle ? '#ff2a85' : 'rgba(243,237,224,0.3)'}`,
-                color: shuffle ? '#ff2a85' : '#f3ede0',
+                border: `1.5px solid ${shuffle ? 'var(--accent-primary)' : 'rgba(243,237,224,0.3)'}`,
+                color: shuffle ? 'var(--accent-primary)' : 'var(--bg-elevated)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -2351,7 +2351,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 width: 28,
                 height: 28,
                 border: '1.5px solid rgba(243,237,224,0.3)',
-                color: '#f3ede0',
+                color: 'var(--bg-elevated)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -2367,17 +2367,17 @@ export const TransportChassis: React.FC = React.memo(() => {
               style={{
                 width: 44,
                 height: 32,
-                background: '#f5e628',
-                color: '#111014',
-                border: '2px solid #faf6ec',
-                boxShadow: '3px 3px 0 #ff2a85',
+                background: 'var(--accent-tertiary)',
+                color: 'var(--accent-quaternary)',
+                border: '2px solid var(--bg-surface-solid)',
+                boxShadow: '3px 3px 0 var(--accent-primary)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 opacity: isBuffering ? 0.72 : 1,
               }}
             >
-              {isPlaying ? <GlyphPause size={14} color="#111014" /> : <GlyphPlay size={14} color="#111014" />}
+              {isPlaying ? <GlyphPause size={14} color="var(--accent-quaternary)" /> : <GlyphPlay size={14} color="var(--accent-quaternary)" />}
             </button>
 
             <button
@@ -2388,7 +2388,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 width: 28,
                 height: 28,
                 border: '1.5px solid rgba(243,237,224,0.3)',
-                color: '#f3ede0',
+                color: 'var(--bg-elevated)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -2426,7 +2426,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               type="button"
               onClick={() => void toggleMute()}
               aria-label={muted ? 'Unmute' : 'Mute'}
-              style={{ color: muted ? '#ff2a85' : '#f3ede0', display: 'inline-flex' }}
+              style={{ color: muted ? 'var(--accent-primary)' : 'var(--bg-elevated)', display: 'inline-flex' }}
             >
               {muted || effectiveVolume <= 0.001 ? <VolumeX size={13} /> : <Volume2 size={13} />}
             </button>
@@ -2461,7 +2461,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 touchAction: 'none',
               }}
             >
-              <div style={{ width: `${effectiveVolume * 100}%`, height: '100%', background: '#f5e628' }} />
+              <div style={{ width: `${effectiveVolume * 100}%`, height: '100%', background: 'var(--accent-tertiary)' }} />
             </div>
           </div>
 
@@ -2474,9 +2474,9 @@ export const TransportChassis: React.FC = React.memo(() => {
             style={{
               fontSize: 8.5,
               padding: '6px 8px',
-              border: `1.5px solid ${queueDrawerOpen ? '#f5e628' : 'rgba(243,237,224,0.45)'}`,
-              background: queueDrawerOpen ? '#f5e628' : 'transparent',
-              color: queueDrawerOpen ? '#111014' : '#f3ede0',
+              border: `1.5px solid ${queueDrawerOpen ? 'var(--accent-tertiary)' : 'rgba(243,237,224,0.45)'}`,
+              background: queueDrawerOpen ? 'var(--accent-tertiary)' : 'transparent',
+              color: queueDrawerOpen ? 'var(--accent-quaternary)' : 'var(--bg-elevated)',
             }}
           >
             QUEUE {queueLength}
@@ -2490,16 +2490,16 @@ export const TransportChassis: React.FC = React.memo(() => {
             style={{
               fontSize: 9.5,
               padding: '7px 10px',
-              background: '#ff2a85',
-              color: '#faf6ec',
-              border: '2px solid #faf6ec',
-              boxShadow: '3px 3px 0 #f5e628',
+              background: 'var(--accent-primary)',
+              color: 'var(--bg-surface-solid)',
+              border: '2px solid var(--bg-surface-solid)',
+              boxShadow: '3px 3px 0 var(--accent-tertiary)',
               display: 'inline-flex',
               alignItems: 'center',
               gap: 5,
             }}
           >
-            <span style={{ width: 6, height: 6, background: '#f5e628', display: 'inline-block' }} />
+            <span style={{ width: 6, height: 6, background: 'var(--accent-tertiary)', display: 'inline-block' }} />
             <span>STAGE [F]</span>
           </button>
         </div>
@@ -2568,7 +2568,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               style={{
                 fontSize: 13.5,
                 fontWeight: 700,
-                color: '#faf6ee',
+                color: 'var(--ink-primary)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -2584,7 +2584,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                   onClick={() => void toggleFavoriteTrack(currentTrack)}
                   aria-label={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
                   style={{
-                    color: isFav ? '#d64c34' : 'rgba(250,246,238,0.4)',
+                    color: isFav ? 'var(--accent-secondary)' : 'rgba(250,246,238,0.4)',
                     display: 'inline-flex',
                     flexShrink: 0,
                   }}
@@ -2628,7 +2628,7 @@ export const TransportChassis: React.FC = React.memo(() => {
           style={{
             width: 30,
             height: 30,
-            color: shuffle ? '#e8a23c' : 'rgba(250,246,238,0.75)',
+            color: shuffle ? 'var(--accent-primary)' : 'rgba(250,246,238,0.75)',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -2660,15 +2660,15 @@ export const TransportChassis: React.FC = React.memo(() => {
           style={{
             width: 36,
             height: 36,
-            background: '#faf6ee',
-            color: '#0c0b16',
+            background: 'var(--ink-primary)',
+            color: 'var(--bg-void)',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
             opacity: isBuffering ? 0.72 : 1,
           }}
         >
-          {isPlaying ? <GlyphPause size={15} color="#0c0b16" /> : <GlyphPlay size={15} color="#0c0b16" />}
+          {isPlaying ? <GlyphPause size={15} color="var(--bg-void)" /> : <GlyphPlay size={15} color="var(--bg-void)" />}
         </button>
 
         <button
@@ -2714,7 +2714,7 @@ export const TransportChassis: React.FC = React.memo(() => {
             type="button"
             onClick={() => void toggleMute()}
             aria-label={muted ? 'Unmute' : 'Mute'}
-            style={{ color: muted ? '#d64c34' : 'rgba(250,246,238,0.72)', display: 'inline-flex' }}
+            style={{ color: muted ? 'var(--accent-secondary)' : 'rgba(250,246,238,0.72)', display: 'inline-flex' }}
           >
             {muted || effectiveVolume <= 0.001 ? <VolumeX size={13} /> : <Volume2 size={13} />}
           </button>
@@ -2755,7 +2755,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 style={{
                   width: 3,
                   height: 4 + idx * 1.1,
-                  background: idx < litBars ? '#faf6ee' : 'rgba(250,246,238,0.22)',
+                  background: idx < litBars ? 'var(--ink-primary)' : 'rgba(250,246,238,0.22)',
                   display: 'block',
                 }}
               />
@@ -2771,9 +2771,9 @@ export const TransportChassis: React.FC = React.memo(() => {
           style={{
             height: 30,
             padding: '0 10px',
-            border: `1px solid ${queueDrawerOpen ? '#faf6ee' : 'rgba(250,246,238,0.24)'}`,
+            border: `1px solid ${queueDrawerOpen ? 'var(--ink-primary)' : 'rgba(250,246,238,0.24)'}`,
             background: queueDrawerOpen ? 'rgba(250,246,238,0.12)' : 'transparent',
-            color: '#faf6ee',
+            color: 'var(--ink-primary)',
             fontSize: 12,
             display: 'inline-flex',
             alignItems: 'center',
@@ -2783,7 +2783,7 @@ export const TransportChassis: React.FC = React.memo(() => {
           <ListOrdered size={13} />
           <span>Queue</span>
           {queueLength > 0 && (
-            <span className="font-mono" style={{ fontSize: 10, color: '#e8a23c' }}>
+            <span className="font-mono" style={{ fontSize: 10, color: 'var(--accent-primary)' }}>
               {queueLength}
             </span>
           )}
@@ -2797,8 +2797,8 @@ export const TransportChassis: React.FC = React.memo(() => {
           style={{
             height: 30,
             padding: '0 10px',
-            background: 'linear-gradient(135deg, #e8a23c 0%, #d64c34 100%)',
-            color: '#0c0b16',
+            background: 'linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-secondary) 100%)',
+            color: 'var(--bg-void)',
             fontSize: 9.5,
             display: 'inline-flex',
             alignItems: 'center',
@@ -2807,7 +2807,7 @@ export const TransportChassis: React.FC = React.memo(() => {
             outlineOffset: -1,
           }}
         >
-          <GlyphStage size={12} color="#0c0b16" />
+          <GlyphStage size={12} color="var(--bg-void)" />
           <span>STAGE</span>
           <span
             className="font-mono"

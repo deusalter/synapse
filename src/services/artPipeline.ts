@@ -1027,3 +1027,34 @@ export function getArtPipelineCacheStats(): { palettes: number; dithered: number
     maxEntries: MAX_CACHE_ENTRIES,
   };
 }
+
+// ============================================================================
+// ALBUM BACKDROP SOURCE (square, cover-cropped canvas safe for WebGL upload)
+// ============================================================================
+
+const backdropCanvasCache = new Map<string, HTMLCanvasElement>();
+const BACKDROP_CACHE_MAX = 6;
+
+/**
+ * Loads artwork through the CORS-safe path and draws it, cover-cropped, into a
+ * square canvas. The canvas is untainted, so it can be uploaded as a WebGL texture.
+ */
+export async function loadArtworkCanvas(imageUrl: string, size = 512): Promise<HTMLCanvasElement> {
+  const key = `${size}|${imageUrl}`;
+  const cached = backdropCanvasCache.get(key);
+  if (cached) return cached;
+  const img = await loadImage(imageUrl);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D canvas unavailable');
+  ctx.imageSmoothingQuality = 'high';
+  drawCover(ctx, img, size, size);
+  backdropCanvasCache.set(key, canvas);
+  if (backdropCanvasCache.size > BACKDROP_CACHE_MAX) {
+    const oldest = backdropCanvasCache.keys().next().value;
+    if (oldest !== undefined) backdropCanvasCache.delete(oldest);
+  }
+  return canvas;
+}

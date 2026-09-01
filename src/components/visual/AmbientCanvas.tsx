@@ -4,6 +4,8 @@ import { useNavigationStore } from '../../stores/navigationStore';
 import { audioStreamBridge } from '../../services/audioStream';
 import { ditherField } from '../../services/ditherField';
 import type { ThemeId } from '../../types/synapse';
+import { useAlbumBackdropStore, useBackdropAmount } from '../../services/albumBackdrop';
+import { useActivePaletteStore } from '../../services/customPalette';
 
 // ============================================================================
 // AMBIENT PIXEL-FIELD & RISOGRAPH DITHER BACKDROP (WebGL2)
@@ -41,6 +43,20 @@ uniform vec3 u_c4;
 uniform vec4 u_pointer;
 uniform vec4 u_pulses[3];
 uniform vec2 u_sweep;
+uniform sampler2D u_artTex;
+uniform sampler2D u_artPrevTex;
+uniform vec4 u_art; // x: backdrop amount, y: prev->current crossfade
+
+// Album cover drifting behind the field: cover-fit, slow zoom/pan, flowing with the ink warp.
+vec2 artCoord(vec2 uv, float aspect, vec2 flow, float t) {
+  vec2 c = uv - 0.5;
+  c *= aspect > 1.0 ? vec2(1.0, 1.0 / aspect) : vec2(aspect, 1.0);
+  c *= 0.84 + 0.035 * sin(t * 0.9);
+  c += vec2(sin(t * 0.37), cos(t * 0.29)) * 0.022;
+  c += (flow - 0.5) * 0.07;
+  vec2 a = c + 0.5;
+  return vec2(a.x, 1.0 - a.y); // canvas rows run top-down
+}
 
 // 8x8 Bayer ordered dithering (bit-op)
 float bayer8(ivec2 p) {
@@ -186,6 +202,19 @@ void main() {
     1.0
   );
 
+  // Album backdrop: the cover's tones replace the cloud field, still posterized into
+  // this world's ink ramp below, so it reads as the cover printed in the theme's inks.
+  float artAmt = clamp(u_art.x, 0.0, 1.0);
+  vec3 artRgb = vec3(0.0);
+  if (artAmt > 0.002) {
+    vec2 auv = artCoord(uv, aspect, q, u_time * 0.065 + u_energy * 0.15);
+    artRgb = mix(textureLod(u_artPrevTex, auv, 0.0).rgb, textureLod(u_artTex, auv, 0.0).rgb, clamp(u_art.y, 0.0, 1.0));
+    float artLum = dot(artRgb, vec3(0.2126, 0.7152, 0.0722));
+    if (u_isLight > 0.5) artLum = 1.0 - artLum;
+    float artVal = clamp(artLum * 0.9 + (field - 0.5) * 0.16 + interactLift + 0.03, 0.0, 1.0);
+    value = mix(value, artVal, artAmt);
+  }
+
   // Ordered Bayer 8x8 dithering quantized into 5 painterly color stops
   float b = bayer8(cell) - 0.5;
   float ditherAmt = mix(0.12, 0.20, u_intensity) + ditherBoost;
@@ -193,6 +222,12 @@ void main() {
   // Crisp posterized step quantization with smooth dither transitions
   float stopIdx = floor(qVal * 4.999) * 0.25;
   vec3 col = sampleRamp(stopIdx);
+
+  // A touch of the cover's real color, posterized to 5 levels with the same dither
+  if (artAmt > 0.002) {
+    vec3 artQ = floor(artRgb * 4.0 + b + 0.5) * 0.25;
+    col = mix(col, artQ, artAmt * 0.32);
+  }
 
   // Subtle multicolored stipple grain (Nous xerographic dust)
   float grain = (hash21(vec2(cell) + fract(u_time * 0.02)) - 0.5) * 0.055 * u_intensity;
@@ -206,6 +241,7 @@ void main() {
     ? mix(0.28, 0.68, centerMask) * (1.15 - u_intensity * 0.35)
     : mix(0.24, 0.64, centerMask) * (1.12 - u_intensity * 0.32);
   washMix *= (1.0 - clamp(interactLift * 2.4, 0.0, 0.45));
+  washMix *= (1.0 - artAmt * 0.55);
 
   col = mix(col, baseCalm, clamp(washMix, 0.12, 0.78));
 
@@ -304,10 +340,12 @@ const THEME_PALETTES: Record<
 function writeBlendedStops(
   theme: ThemeId,
   album5: Rgb[] | undefined,
-  out15: Float32Array
+  out15: Float32Array,
+  customStops?: Rgb[] | null
 ): void {
   const cfg = THEME_PALETTES[theme] ?? THEME_PALETTES.nous_os;
-  const base = cfg.stops;
+  // A custom palette replaces the world's built-in ink ramp
+  const base = customStops && customStops.length >= 5 ? customStops : cfg.stops;
   if (!album5 || album5.length < 5) {
     for (let i = 0; i < 5; i++) {
       const c = base[i];
@@ -367,21 +405,42 @@ export const AmbientCanvas: React.FC = () => {
   const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
   const albumPalette5 = useThemeStore((s) => s.activeAlbumPalette5);
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
+  const backdropArt = useAlbumBackdropStore((s) => s.art);
+  const backdropVersion = useAlbumBackdropStore((s) => s.version);
+  const backdropAmt = useBackdropAmount();
+  const customPalette = useActivePaletteStore((s) => s.active);
+  const customStops = (customPalette?.stops as Rgb[] | undefined) ?? null;
+  const customLight = customPalette ? customPalette.isLight : null;
 
   const stateRef = useRef({
     theme,
     sensoryLevel,
     albumPalette5,
     fullscreenOpen,
+    backdropArt,
+    backdropVersion,
+    backdropAmt,
+    customStops,
+    customLight,
   });
-  stateRef.current = { theme, sensoryLevel, albumPalette5, fullscreenOpen };
+  stateRef.current = {
+    theme,
+    sensoryLevel,
+    albumPalette5,
+    fullscreenOpen,
+    backdropArt,
+    backdropVersion,
+    backdropAmt,
+    customStops,
+    customLight,
+  };
 
   // Imperative hook into the mounted WebGL effect so fullscreen/theme/sensory changes wake or halt rAF immediately
   const syncControlRef = useRef<((forceRedraw?: boolean) => void) | null>(null);
 
   useEffect(() => {
     syncControlRef.current?.(true);
-  }, [fullscreenOpen, theme, sensoryLevel, albumPalette5]);
+  }, [fullscreenOpen, theme, sensoryLevel, albumPalette5, backdropVersion, backdropAmt, customStops]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -428,6 +487,27 @@ export const AmbientCanvas: React.FC = () => {
     const locPulses =
       gl.getUniformLocation(prog, 'u_pulses') ?? gl.getUniformLocation(prog, 'u_pulses[0]');
     const locSweep = gl.getUniformLocation(prog, 'u_sweep');
+    const locArt = gl.getUniformLocation(prog, 'u_art');
+    const locArtTex = gl.getUniformLocation(prog, 'u_artTex');
+    const locArtPrevTex = gl.getUniformLocation(prog, 'u_artPrevTex');
+
+    const makeArtTexture = (): WebGLTexture | null => {
+      const tex = gl.createTexture();
+      if (!tex) return null;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+      return tex;
+    };
+    let artCurTex = makeArtTexture();
+    let artPrevTex = makeArtTexture();
+    let artVersion = -1;
+    let hasArt = false;
+    let artMix = 1;
+    let artAmountCur = 0;
 
     // Bind immutable single-program WebGL state ONCE (zero per-frame state churn)
     gl.disable(gl.DEPTH_TEST);
@@ -437,15 +517,18 @@ export const AmbientCanvas: React.FC = () => {
     gl.useProgram(prog);
     gl.bindVertexArray(vao);
     gl.uniform1f(locPixel, 1.0);
+    gl.uniform1i(locArtTex, 0);
+    gl.uniform1i(locArtPrevTex, 1);
 
     // Pre-allocated flat Float32Arrays for zero-GC palette interpolation
     const curStops = new Float32Array(15);
     const targetStops = new Float32Array(15);
-    writeBlendedStops(stateRef.current.theme, stateRef.current.albumPalette5, curStops);
+    writeBlendedStops(stateRef.current.theme, stateRef.current.albumPalette5, curStops, stateRef.current.customStops);
     targetStops.set(curStops);
 
     let lastTargetTheme: ThemeId = stateRef.current.theme;
     let lastTargetAlbum: Rgb[] | undefined = stateRef.current.albumPalette5;
+    let lastTargetCustom: Rgb[] | null = stateRef.current.customStops;
     let curLight = (THEME_PALETTES[stateRef.current.theme] ?? THEME_PALETTES.nous_os).isLight ? 1 : 0;
     let paletteDirty = true;
     let cachedW = 0;
@@ -519,10 +602,11 @@ export const AmbientCanvas: React.FC = () => {
       const st = stateRef.current;
 
       // Refresh target palette only when theme or album palette reference changes
-      if (st.theme !== lastTargetTheme || st.albumPalette5 !== lastTargetAlbum) {
+      if (st.theme !== lastTargetTheme || st.albumPalette5 !== lastTargetAlbum || st.customStops !== lastTargetCustom) {
         lastTargetTheme = st.theme;
         lastTargetAlbum = st.albumPalette5;
-        writeBlendedStops(st.theme, st.albumPalette5, targetStops);
+        lastTargetCustom = st.customStops;
+        writeBlendedStops(st.theme, st.albumPalette5, targetStops, st.customStops);
         paletteDirty = true;
         needsImmediateRedraw = true;
       }
@@ -532,6 +616,23 @@ export const AmbientCanvas: React.FC = () => {
       if (cellChanged) {
         lastCellCss = cellCss;
         resize();
+        needsImmediateRedraw = true;
+      }
+
+      // New cover: keep the old one in the "previous" slot and cross-fade to the new one.
+      if (st.backdropVersion !== artVersion) {
+        artVersion = st.backdropVersion;
+        if (st.backdropArt) {
+          const swap = artPrevTex;
+          artPrevTex = artCurTex;
+          artCurTex = swap;
+          gl.bindTexture(gl.TEXTURE_2D, artCurTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, st.backdropArt);
+          artMix = hasArt ? 0 : 1;
+          hasArt = true;
+        } else {
+          hasArt = false;
+        }
         needsImmediateRedraw = true;
       }
 
@@ -554,7 +655,7 @@ export const AmbientCanvas: React.FC = () => {
       lastActiveMotion = dSnap.hasActiveMotion;
 
       // Zero-allocation exponential interpolation with convergence snap
-      const targetLight = (THEME_PALETTES[st.theme] ?? THEME_PALETTES.nous_os).isLight ? 1 : 0;
+      const targetLight = (st.customLight ?? (THEME_PALETTES[st.theme] ?? THEME_PALETTES.nous_os).isLight) ? 1 : 0;
       const lerpAlpha = 1 - Math.exp(-dt * 4.5);
       let maxDiff = Math.abs(targetLight - curLight);
       if (maxDiff > 1e-4) {
@@ -576,6 +677,19 @@ export const AmbientCanvas: React.FC = () => {
           curStops[i] = targetStops[i];
           paletteDirty = true;
         }
+      }
+
+      const artTarget = hasArt ? st.backdropAmt : 0;
+      const artAlpha = 1 - Math.exp(-dt * 2.2);
+      if (Math.abs(artTarget - artAmountCur) > 1e-3) {
+        artAmountCur += (artTarget - artAmountCur) * artAlpha;
+        maxDiff = Math.max(maxDiff, Math.abs(artTarget - artAmountCur));
+      } else {
+        artAmountCur = artTarget;
+      }
+      if (artMix < 1) {
+        artMix = Math.min(1, artMix + dt / 1.4);
+        maxDiff = Math.max(maxDiff, 1 - artMix);
       }
 
       // In Calm (hyperfocus) mode, once converged & drawn, stop rAF completely (0% CPU/GPU) until a theme/resize event!
@@ -610,6 +724,14 @@ export const AmbientCanvas: React.FC = () => {
       if (paletteDirty) {
         uploadPaletteUniforms();
       }
+      if (locArt) {
+        const easedMix = artMix * artMix * (3 - 2 * artMix);
+        gl.uniform4f(locArt, artAmountCur, easedMix, 0, 0);
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, artCurTex);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, artPrevTex);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       // Schedule next frame unless Calm mode has already settled cleanly
@@ -666,6 +788,8 @@ export const AmbientCanvas: React.FC = () => {
       }
       gl.deleteVertexArray(vao);
       gl.deleteProgram(prog);
+      gl.deleteTexture(artCurTex);
+      gl.deleteTexture(artPrevTex);
     };
   }, []);
 

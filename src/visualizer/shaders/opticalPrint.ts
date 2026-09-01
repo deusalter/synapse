@@ -17,6 +17,9 @@ export const OPTICAL_PRINT_FRAG = buildFragmentShader(`
 uniform sampler2D u_sceneTex;
 uniform sampler2D u_prevTex;
 uniform sampler2D u_blueNoiseTex;
+uniform sampler2D u_artTex;
+uniform sampler2D u_artPrevTex;
+uniform vec4 u_art; // x: album backdrop amount, y: prev->current cover crossfade
 
 uniform vec3 u_palette[5];
 uniform vec3 u_paletteLab[5];
@@ -140,6 +143,32 @@ void main() {
     }
 
     // -----------------------------------------------------------------------
+    // 3b. Album Backdrop: the cover, smeared by the scene and punched by kicks,
+    //     printed through the same palette + dither as everything else
+    // -----------------------------------------------------------------------
+    float artAmt = clamp(u_art.x, 0.0, 1.0);
+    vec3 artRgb = vec3(0.0);
+    if (artAmt > 0.002) {
+        vec2 c = sampleUV - 0.5 - u_safe_zone.xy * 0.35;
+        float aspectR = u_resolution.x * u_resolution.w;
+        c *= aspectR > 1.0 ? vec2(1.0, 1.0 / aspectR) : vec2(aspectR, 1.0);
+        float kick = clamp(u_onsets.y * 0.6 + u_bands0.y * 0.25, 0.0, 1.0);
+        c *= 0.9 - kick * 0.05 + 0.02 * sin(u_time.x * 0.11);
+        c += (sG.rg - 0.5) * 0.09;
+        c += vec2(sin(u_time.x * 0.07), cos(u_time.x * 0.05)) * 0.02;
+        vec2 auv = vec2(c.x + 0.5, 0.5 - c.y);
+        // textureLod: explicit LOD keeps ANGLE/D3D11 happy sampling inside a branch
+        vec3 artCur = textureLod(u_artTex, auv, 0.0).rgb;
+        vec3 artPrev = textureLod(u_artPrevTex, auv, 0.0).rgb;
+        artRgb = mix(artPrev, artCur, clamp(u_art.y, 0.0, 1.0));
+        float artL = srgbToOklabL(clamp(artRgb, 0.0, 1.0));
+        // The visualizer rides on top: its bright features stay bright over the cover
+        baseLumG = mix(baseLumG, clamp(artL * 0.95 + baseLumG * 0.55 - 0.12, 0.0, 1.0), artAmt);
+        baseLumR = mix(baseLumR, clamp(artL * 0.95 + baseLumR * 0.55 - 0.12, 0.0, 1.0), artAmt);
+        baseLumB = mix(baseLumB, clamp(artL * 0.95 + baseLumB * 0.55 - 0.12, 0.0, 1.0), artAmt);
+    }
+
+    // -----------------------------------------------------------------------
     // 4. Selectable Dither Mode (0: bayer8, 1: bluenoise, 2: atkinson, 3: none)
     // -----------------------------------------------------------------------
     int ditherMode = int(floor(u_params.z + 0.5));
@@ -195,6 +224,12 @@ void main() {
         vec3 misreg = vec3(colR.r, colCenter.g, colB.b);
         float misregBlend = clamp(chromaSetting * (0.35 + 0.65 * transientKick), 0.0, 1.0);
         color = mix(colCenter, misreg, misregBlend);
+    }
+
+    // A little of the cover's real color, posterized with the same Bayer cell
+    if (artAmt > 0.002) {
+        vec3 artQ = floor(artRgb * 4.0 + (bayerVal - 0.5) + 0.5) * 0.25;
+        color = mix(color, artQ, artAmt * 0.28);
     }
 
     // -----------------------------------------------------------------------

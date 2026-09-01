@@ -1,3 +1,4 @@
+import { AlbumBackdropControl, PaletteEditor } from './AppearanceControls';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Radio,
@@ -147,7 +148,7 @@ const KEYBOARD_SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: 'M', action: 'Mute / Unmute' },
   { keys: '1 – 5', action: 'Visualizer Mode (Fullscreen)' },
   { keys: 'P', action: 'Cycle Palette (Fullscreen)' },
-  { keys: 'C / L / H', action: 'Shader Lab / Lyrics / HUD' },
+  { keys: 'C / L / H', action: 'Visualizer settings / Lyrics / HUD' },
   { keys: 'Esc', action: 'Close Overlay' },
 ];
 
@@ -735,6 +736,12 @@ export const SettingsView: React.FC = () => {
                 })}
               </div>
             </div>
+
+            <AlbumBackdropControl />
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--border-hairline)', paddingTop: 16 }}>
+            <PaletteEditor themeName={VISUAL_WORLDS.find((w) => w.id === theme)?.name ?? 'Theme'} />
           </div>
         </div>
       </section>

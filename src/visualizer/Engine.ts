@@ -303,11 +303,19 @@ export class SynapseVisualizerEngine {
   private activeViewportW = -1;
   private activeViewportH = -1;
   private activeTexUnit = -1;
-  private readonly boundTextures: [WebGLTexture | null, WebGLTexture | null, WebGLTexture | null] = [
-    null,
-    null,
-    null,
-  ];
+  private readonly boundTextures: (WebGLTexture | null)[] = [null, null, null, null, null];
+
+  // Album backdrop: the cover printed through the final pass, cross-faded on track change
+  private artCurTex: WebGLTexture | null = null;
+  private artPrevTex: WebGLTexture | null = null;
+  private artSource: TexImageSource | null = null;
+  private artSourceVersion = 0;
+  private artUploadedVersion = -1;
+  private artHas = false;
+  private artMix = 1;
+  private artAmountTarget = 0;
+  private artAmountCur = 0;
+  private artLastMs = 0;
   private boundUbo: WebGLBuffer | null = null;
   private uploadedSceneW = -1;
   private uploadedSceneH = -1;
@@ -454,6 +462,68 @@ export class SynapseVisualizerEngine {
     if (this.config.palette === 'album_auto') {
       packPaletteToOklab(this.albumPaletteStops, this.targetPaletteLab);
     }
+  }
+
+  /** Cover image for the album backdrop (null clears it; fades out). */
+  public setAlbumArt(source: TexImageSource | null): void {
+    this.artSource = source;
+    this.artSourceVersion += 1;
+  }
+
+  /** How strongly the cover shows through the visualizer, 0..1. */
+  public setAlbumArtAmount(amount: number): void {
+    this.artAmountTarget = clamp(amount, 0, 1);
+  }
+
+  private createArtTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
+    const tex = gl.createTexture();
+    if (!tex) return null;
+    gl.activeTexture(gl.TEXTURE0);
+    this.activeTexUnit = 0;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    this.boundTextures[0] = tex;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    return tex;
+  }
+
+  /** Uploads a new cover when one arrives and advances the fade/cross-fade. */
+  private updateAlbumArt(gl: WebGL2RenderingContext): void {
+    if (!this.artCurTex) this.artCurTex = this.createArtTexture(gl);
+    if (!this.artPrevTex) this.artPrevTex = this.createArtTexture(gl);
+
+    if (this.artUploadedVersion !== this.artSourceVersion) {
+      this.artUploadedVersion = this.artSourceVersion;
+      if (this.artSource) {
+        const swap = this.artPrevTex;
+        this.artPrevTex = this.artCurTex;
+        this.artCurTex = swap;
+        gl.activeTexture(gl.TEXTURE0);
+        this.activeTexUnit = 0;
+        gl.bindTexture(gl.TEXTURE_2D, this.artCurTex);
+        this.boundTextures[0] = this.artCurTex;
+        try {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.artSource);
+          this.artMix = this.artHas ? 0 : 1;
+          this.artHas = true;
+        } catch {
+          this.artHas = false;
+        }
+      } else {
+        this.artHas = false;
+      }
+    }
+
+    const now = performance.now();
+    const dt = this.artLastMs > 0 ? Math.min(0.1, (now - this.artLastMs) / 1000) : 0.016;
+    this.artLastMs = now;
+    const target = this.artHas ? this.artAmountTarget : 0;
+    this.artAmountCur += (target - this.artAmountCur) * (1 - Math.exp(-dt * 2.4));
+    if (Math.abs(target - this.artAmountCur) < 1e-3) this.artAmountCur = target;
+    if (this.artMix < 1) this.artMix = Math.min(1, this.artMix + dt / 1.4);
   }
 
   public setSafeZone(
@@ -658,9 +728,7 @@ export class SynapseVisualizerEngine {
     this.activeViewportW = -1;
     this.activeViewportH = -1;
     this.activeTexUnit = -1;
-    this.boundTextures[0] = null;
-    this.boundTextures[1] = null;
-    this.boundTextures[2] = null;
+    this.boundTextures.fill(null);
     this.boundUbo = null;
     this.uploadedSceneW = -1;
     this.uploadedSceneH = -1;
@@ -844,11 +912,13 @@ export class SynapseVisualizerEngine {
     queue(
       'OPTICAL_PRINT',
       OPTICAL_PRINT_FRAG,
-      ['u_sceneTex', 'u_prevTex', 'u_blueNoiseTex', 'u_palette', 'u_paletteLab'],
+      ['u_sceneTex', 'u_prevTex', 'u_blueNoiseTex', 'u_palette', 'u_paletteLab', 'u_art'],
       [
         ['u_sceneTex', 0],
         ['u_prevTex', 1],
         ['u_blueNoiseTex', 2],
+        ['u_artTex', 3],
+        ['u_artPrevTex', 4],
       ],
       (p) => (this.progOpticalPrint = p)
     );
@@ -1017,7 +1087,7 @@ export class SynapseVisualizerEngine {
     this.activeFbo = null;
     this.activeViewportW = w;
     this.activeViewportH = h;
-    if (this.activeTexUnit >= 0 && this.activeTexUnit < 3) {
+    if (this.activeTexUnit >= 0 && this.activeTexUnit < this.boundTextures.length) {
       this.boundTextures[this.activeTexUnit] = null;
     } else {
       this.boundTextures[0] = null;
@@ -1241,6 +1311,12 @@ export class SynapseVisualizerEngine {
       gl.deleteTexture(this.blueNoiseTex);
       this.blueNoiseTex = null;
     }
+    if (this.artCurTex) gl.deleteTexture(this.artCurTex);
+    if (this.artPrevTex) gl.deleteTexture(this.artPrevTex);
+    this.artCurTex = null;
+    this.artPrevTex = null;
+    this.artUploadedVersion = -1;
+    this.artHas = false;
     if (this.audioUbo) {
       gl.deleteBuffer(this.audioUbo);
       this.audioUbo = null;
@@ -1303,6 +1379,10 @@ export class SynapseVisualizerEngine {
     this.progOpticalPrint = null;
 
     this.blueNoiseTex = null;
+    this.artCurTex = null;
+    this.artPrevTex = null;
+    this.artUploadedVersion = -1;
+    this.artHas = false;
     this.audioUbo = null;
     this.sceneUbo = null;
     this.vao = null;
@@ -1525,7 +1605,7 @@ export class SynapseVisualizerEngine {
 
   private bindTexture(
     gl: WebGL2RenderingContext,
-    unit: 0 | 1 | 2,
+    unit: 0 | 1 | 2 | 3 | 4,
     tex: WebGLTexture | null
   ): void {
     if (this.boundTextures[unit] === tex) return;
@@ -1893,8 +1973,13 @@ export class SynapseVisualizerEngine {
     }
 
     // 3. Final Nous Optical Print post-processing pass directly to display backbuffer
+    this.updateAlbumArt(gl);
     const opt = this.progOpticalPrint;
     this.useProgram(gl, opt.program);
+    if (opt.uniforms.u_art) {
+      const m = this.artMix;
+      gl.uniform4f(opt.uniforms.u_art, this.artAmountCur, m * m * (3 - 2 * m), 0, 0);
+    }
     if (this.paletteUniformsDirty) {
       gl.uniform3fv(opt.uniforms.u_palette, this.currentPaletteSrgb);
       gl.uniform3fv(opt.uniforms.u_paletteLab, this.currentPaletteLab);
@@ -1904,6 +1989,8 @@ export class SynapseVisualizerEngine {
     this.bindTexture(gl, 0, this.currSceneFbo.tex);
     this.bindTexture(gl, 1, prevTexForOptical);
     this.bindTexture(gl, 2, this.blueNoiseTex);
+    this.bindTexture(gl, 3, this.artCurTex);
+    this.bindTexture(gl, 4, this.artPrevTex);
 
     this.drawFullscreenPass(gl, null, opt);
   }

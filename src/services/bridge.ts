@@ -67,6 +67,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   lastfmApiSecret: null,
   discordClientId: null,
   volume: 0.78,
+  albumBackdrop: 'subtle',
+  albumBackdropIntensity: 0.6,
+  customPalettes: {},
 };
 
 // ============================================================================

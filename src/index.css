@@ -2556,3 +2556,50 @@ body.sq-dragging * {
     transition: none !important;
   }
 }
+
+/* Visualizer top bar: quiet buttons that brighten on hover */
+.stage-bar-btn {
+  opacity: 0.82;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease !important;
+}
+.stage-bar-btn:hover,
+.stage-bar-btn[aria-pressed='true'] {
+  opacity: 1;
+}
+.stage-bar-btn:not([aria-pressed='true']):hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* ============================================================================
+   ALBUM BACKDROP — FULL: let the dithered cover read through the shell
+   ============================================================================ */
+html[data-album-backdrop='full'] .print-plate,
+html[data-album-backdrop='full'] .synapse-panel {
+  background: color-mix(in srgb, var(--bg-surface-solid) 68%, transparent);
+  backdrop-filter: blur(6px) saturate(1.1);
+  transition: background-color 420ms ease;
+}
+
+html[data-album-backdrop='full'][data-theme='art_flood'] .print-plate,
+html[data-album-backdrop='full'][data-theme='art_flood'] .synapse-panel {
+  background: color-mix(in srgb, var(--bg-surface-solid) 42%, transparent);
+}
+
+html[data-album-backdrop='full'] .synapse-titlebar,
+html[data-album-backdrop='full'][data-theme='nous_os'] .synapse-titlebar {
+  background: color-mix(in srgb, var(--bg-surface-solid) 82%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+html[data-album-backdrop='subtle'] .print-plate,
+html[data-album-backdrop='subtle'] .synapse-panel {
+  background: color-mix(in srgb, var(--bg-surface-solid) 88%, transparent);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-album-backdrop] .print-plate,
+  html[data-album-backdrop] .synapse-panel {
+    background: var(--bg-surface-solid);
+    backdrop-filter: none;
+  }
+}

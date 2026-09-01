@@ -292,8 +292,8 @@ export const TitleBar: React.FC = () => {
             alignItems: 'center',
             gap: 5,
             flexShrink: 0,
-            background: tab.active ? '#415fd6' : 'transparent',
-            color: tab.active ? '#ffffff' : '#b9b5d4',
+            background: tab.active ? 'var(--accent-secondary)' : 'transparent',
+            color: tab.active ? 'var(--ink-on-secondary)' : 'var(--ink-secondary)',
             border: tab.active ? '1px solid #06060b' : '1px solid transparent',
             boxShadow: tab.active
               ? 'inset 1px 1px 0 rgba(255,255,255,0.34), inset -1px -1px 0 rgba(0,0,0,0.45)'
@@ -304,7 +304,7 @@ export const TitleBar: React.FC = () => {
           {tab.active && (
             <span
               aria-hidden="true"
-              style={{ width: 5, height: 5, background: '#34e0a1', display: 'inline-block' }}
+              style={{ width: 5, height: 5, background: 'var(--accent-quaternary)', display: 'inline-block' }}
             />
           )}
           {tab.label}
@@ -351,8 +351,8 @@ export const TitleBar: React.FC = () => {
               width: 4,
               height: 4,
               borderRadius: '50%',
-              background: tab.active ? '#ff4f17' : '#353942',
-              boxShadow: tab.active ? '0 0 6px #ff4f17' : undefined,
+              background: tab.active ? 'var(--accent-primary)' : '#353942',
+              boxShadow: tab.active ? '0 0 6px var(--accent-primary)' : undefined,
             }}
           />
           {tab.label}
@@ -380,9 +380,9 @@ export const TitleBar: React.FC = () => {
             textTransform: 'uppercase',
             flexShrink: 0,
             borderRight: '1px solid rgba(243,237,224,0.14)',
-            background: tab.active ? '#ff2a85' : 'transparent',
+            background: tab.active ? 'var(--accent-primary)' : 'transparent',
             color: tab.active ? '#faf6ec' : 'rgba(243,237,224,0.78)',
-            boxShadow: tab.active ? 'inset 0 -2px 0 #f5e628' : undefined,
+            boxShadow: tab.active ? 'inset 0 -2px 0 var(--accent-tertiary)' : undefined,
             whiteSpace: 'nowrap',
           }}
         >
@@ -412,7 +412,7 @@ export const TitleBar: React.FC = () => {
             background: tab.active ? 'rgba(255,46,136,0.18)' : 'transparent',
             color: tab.active ? '#ffffff' : 'rgba(240,232,255,0.72)',
             border: tab.active ? '1px solid rgba(255,46,136,0.6)' : '1px solid transparent',
-            boxShadow: tab.active ? 'inset 0 -2px 0 #00f0ff' : undefined,
+            boxShadow: tab.active ? 'inset 0 -2px 0 var(--accent-secondary)' : undefined,
             whiteSpace: 'nowrap',
           }}
         >
@@ -439,8 +439,8 @@ export const TitleBar: React.FC = () => {
             letterSpacing: '0.06em',
             textTransform: 'uppercase',
             flexShrink: 0,
-            background: tab.active ? '#ccff00' : 'transparent',
-            color: tab.active ? '#07090f' : '#8ca0c4',
+            background: tab.active ? 'var(--accent-primary)' : 'transparent',
+            color: tab.active ? 'var(--ink-on-primary)' : '#8ca0c4',
             clipPath:
               'polygon(4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%, 0 4px)',
             whiteSpace: 'nowrap',
@@ -469,7 +469,7 @@ export const TitleBar: React.FC = () => {
           fontWeight: tab.active ? 700 : 500,
           flexShrink: 0,
           color: tab.active ? '#faf6ee' : 'rgba(250,246,238,0.66)',
-          borderBottom: tab.active ? '2px solid #e8a23c' : '2px solid transparent',
+          borderBottom: tab.active ? '2px solid var(--accent-primary)' : '2px solid transparent',
           whiteSpace: 'nowrap',
         }}
       >
@@ -663,8 +663,8 @@ export const TitleBar: React.FC = () => {
                   width: 6,
                   height: 6,
                   borderRadius: '50%',
-                  background: '#ff4f17',
-                  boxShadow: '0 0 6px #ff4f17',
+                  background: 'var(--accent-primary)',
+                  boxShadow: '0 0 6px var(--accent-primary)',
                 }}
               />
             ) : (
@@ -678,7 +678,7 @@ export const TitleBar: React.FC = () => {
                 lineHeight: 1,
                 letterSpacing: isTe ? '0.2em' : isTdr ? '0.2em' : '0.1em',
                 color: isNous
-                  ? '#f2b84b'
+                  ? 'var(--accent-primary)'
                   : isRiso
                     ? '#111014'
                     : isTe
@@ -737,13 +737,13 @@ export const TitleBar: React.FC = () => {
                 left: 9,
                 color: searchOpen
                   ? isNous
-                    ? '#f2b84b'
+                    ? 'var(--accent-primary)'
                     : isTdr
-                      ? '#ccff00'
+                      ? 'var(--accent-primary)'
                       : isRiso
-                        ? '#f5e628'
+                        ? 'var(--accent-tertiary)'
                         : isPrismatic
-                          ? '#00f0ff'
+                          ? 'var(--accent-secondary)'
                           : 'var(--accent-primary)'
                   : isRiso
                     ? 'rgba(243,237,224,0.62)'
@@ -801,13 +801,13 @@ export const TitleBar: React.FC = () => {
                           : 'rgba(255,255,255,0.08)',
                 border: searchOpen
                   ? isNous
-                    ? '1px solid #f2b84b'
+                    ? '1px solid var(--accent-primary)'
                     : isTdr
-                      ? '1px solid #ccff00'
+                      ? '1px solid var(--accent-primary)'
                       : isRiso
-                        ? '1px solid #f5e628'
+                        ? '1px solid var(--accent-tertiary)'
                         : isPrismatic
-                          ? '1px solid #00f0ff'
+                          ? '1px solid var(--accent-secondary)'
                           : '1px solid var(--accent-primary)'
                   : isNous
                     ? '1px solid #06060b'
@@ -910,20 +910,20 @@ export const TitleBar: React.FC = () => {
               letterSpacing: isTe || isRiso ? '0.06em' : isTdr ? '0.05em' : '0.03em',
               textTransform: isTe || isRiso || isTdr ? 'uppercase' : undefined,
               background: isNous
-                ? '#f2b84b'
+                ? 'var(--accent-primary)'
                 : isTdr
                   ? 'rgba(204,255,0,0.16)'
                   : isTe
                     ? 'linear-gradient(180deg, #1b3230 0%, #122121 100%)'
                     : isRiso
-                      ? '#ff2a85'
+                      ? 'var(--accent-primary)'
                       : isPrismatic
                         ? 'linear-gradient(95deg, rgba(255,46,136,0.28) 0%, rgba(0,240,255,0.24) 100%)'
                         : 'rgba(232,162,60,0.18)',
               color: isNous
                 ? '#11101d'
                 : isTdr
-                  ? '#ccff00'
+                  ? 'var(--accent-primary)'
                   : isTe
                     ? '#f0f4f2'
                     : isRiso
@@ -940,7 +940,7 @@ export const TitleBar: React.FC = () => {
                     : isRiso
                       ? '1.5px solid #faf6ec'
                       : isPrismatic
-                        ? '1px solid #00f0ff'
+                        ? '1px solid var(--accent-secondary)'
                         : '1px solid rgba(232,162,60,0.52)',
               borderRadius: isTe ? 3 : 0,
               boxShadow: isNous
@@ -948,7 +948,7 @@ export const TitleBar: React.FC = () => {
                 : isTdr
                   ? 'inset 0 0 0 1px rgba(204,255,0,0.72)'
                   : isRiso
-                    ? '2px 2px 0 #f5e628'
+                    ? '2px 2px 0 var(--accent-tertiary)'
                     : isPrismatic
                       ? '0 0 10px rgba(0,240,255,0.26)'
                       : undefined,
@@ -965,14 +965,14 @@ export const TitleBar: React.FC = () => {
                 isNous
                   ? '#11101d'
                   : isTdr
-                    ? '#ccff00'
+                    ? 'var(--accent-primary)'
                     : isTe
-                      ? '#00c4a7'
+                      ? 'var(--accent-secondary)'
                       : isRiso
-                        ? '#f5e628'
+                        ? 'var(--accent-tertiary)'
                         : isPrismatic
-                          ? '#00f0ff'
-                          : '#e8a23c'
+                          ? 'var(--accent-secondary)'
+                          : 'var(--accent-primary)'
               }
             />
             <span>Visualizer</span>
@@ -991,16 +991,16 @@ export const TitleBar: React.FC = () => {
                       ? 'rgba(8,9,14,0.82)'
                       : 'rgba(0,0,0,0.34)',
                 color: isNous
-                  ? '#f2b84b'
+                  ? 'var(--accent-primary)'
                   : isRiso
-                    ? '#f5e628'
+                    ? 'var(--accent-tertiary)'
                     : isTdr
-                      ? '#00e5ff'
+                      ? 'var(--accent-secondary)'
                       : isTe
-                        ? '#00c4a7'
+                        ? 'var(--accent-secondary)'
                         : isPrismatic
-                          ? '#ffd60a'
-                          : '#e8a23c',
+                          ? 'var(--accent-tertiary)'
+                          : 'var(--accent-primary)',
                 border: isNous || isRiso ? 'none' : '1px solid rgba(255,255,255,0.18)',
               }}
             >
@@ -1029,7 +1029,7 @@ export const TitleBar: React.FC = () => {
                 border: currentTrack
                   ? '1px solid rgba(204,255,0,0.48)'
                   : '1px solid rgba(0,229,255,0.35)',
-                color: currentTrack ? '#ccff00' : '#00e5ff',
+                color: currentTrack ? 'var(--accent-primary)' : 'var(--accent-secondary)',
                 letterSpacing: '0.06em',
               }}
             >

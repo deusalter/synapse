@@ -15,6 +15,8 @@ export interface LyricsOverlayProps {
   centered?: boolean;
   fontOverride?: 'auto' | 'serif' | 'grotesk';
   hideControls?: boolean;
+  /** Room kept free to the right of the sync/translation strip (window buttons share its row). */
+  controlsRight?: number;
 }
 
 const LYRIC_OFFSET_PREFIX = 'synapse_lyric_offset:';
@@ -624,6 +626,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
   centered = false,
   fontOverride = 'auto',
   hideControls = false,
+  controlsRight = 20,
 }: LyricsOverlayProps) {
   const theme = useThemeStore((s) => s.theme);
   const style = useMemo(() => getWorldLyricsTheme(theme), [theme]);
@@ -1051,7 +1054,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
           style={{
             position: 'absolute',
             top: 14,
-            right: 20,
+            right: controlsRight,
             zIndex: 10,
             display: 'inline-flex',
             alignItems: 'stretch',

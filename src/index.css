@@ -2603,3 +2603,33 @@ html[data-album-backdrop='subtle'] .synapse-panel {
     backdrop-filter: none;
   }
 }
+
+/* Stage window buttons (minimize / fullscreen / close) */
+.stage-caption-btn {
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #f4f1ea;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.stage-caption-btn:hover,
+.stage-caption-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.12);
+  outline: none;
+}
+.stage-caption-btn:active {
+  background: rgba(255, 255, 255, 0.2);
+}
+.stage-caption-btn--close:hover,
+.stage-caption-btn--close:focus-visible {
+  background: #c42b1c;
+  color: #fff;
+}
+.stage-caption-btn--close:active {
+  background: #a3271a;
+}

@@ -21,6 +21,9 @@ import {
   AlignLeft,
   ListMusic,
   ArrowLeft,
+  Minus,
+  Square,
+  Copy,
 } from 'lucide-react';
 import type { RepeatMode, ThemeId, VisualizerFamily, VisualizerPalette } from '../../types/synapse';
 import { SynapseVisualizerEngine } from '../../visualizer/Engine';
@@ -46,6 +49,16 @@ import {
 // Top band of the stage that moves the window (drag) or leaves OS fullscreen (double-click).
 const STAGE_DRAG_BAND_PX = 56;
 const HUD_IDLE_MS = 3000;
+/** Window buttons (minimize / fullscreen / close) appear when the pointer is this close to the top. */
+const CAPTION_REVEAL_PX = 64;
+const CAPTION_BTN_W = 44;
+const CAPTION_W = CAPTION_BTN_W * 3;
+/** Floating window buttons share a row with the lyrics strip / restore bar, which keep this much room free on the right. */
+const CAPTION_FLOAT_INSET = 14;
+/** Matches the lyrics strip (HUD up) and the restore bar (HUD hidden) it sits beside. */
+const CAPTION_FLOAT_H = 26;
+const CAPTION_FLOAT_H_RESTORE = 40;
+const CAPTION_ROW_RESERVE = CAPTION_FLOAT_INSET + CAPTION_W + 8;
 const CURSOR_IDLE_MS = 2200;
 const STUDIO_INSPECTOR_CLEARANCE = 348;
 const VOLUME_STEPS = 8;
@@ -330,6 +343,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const [hudAwake, setHudAwake] = useState<boolean>(true);
   const [cursorIdle, setCursorIdle] = useState<boolean>(false);
   const [hudHovered, setHudHovered] = useState<boolean>(false);
+  const [nearTop, setNearTop] = useState<boolean>(false);
+  const [captionFocused, setCaptionFocused] = useState<boolean>(false);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cursorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -806,11 +821,23 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 
   // HUD-hidden extras (restore bar, song identity, bottom seek strip) ease in and out with the HUD.
   const restoreBarShown = !hudVisible && (hudAwake || hudHovered);
-  const monetPresence = usePresence(!hudVisible && Boolean(currentTrack), 200);
+  // HUD is "on" but has faded out from inactivity: the song must still be on screen.
+  const hudIdle = hudVisible && !showChrome;
+  // The big Monet identity only fits where it can't collide with the lyrics column:
+  // no lyrics, or the side layout (lyrics on the right). Elsewhere a small caption
+  // takes the deck's reserved strip at the bottom.
+  const monetFits = !showLyricsStage || (lyricsVeilLayout === 'side' && !isCompactOrPortrait);
+  const identityMode: 'monet' | 'caption' | null =
+    !currentTrack || closing ? null : !hudVisible || (hudIdle && monetFits) ? 'monet' : hudIdle ? 'caption' : null;
+  const monetPresence = usePresence(identityMode === 'monet', 200);
+  const captionPresence = usePresence(identityMode === 'caption', 200);
+  const usesTopBar = stageLayoutMode !== 'plaque';
+  const captionShown =
+    !closing && (nearTop || captionFocused || (usesTopBar && showChrome));
   const lastMonetTrackRef = useRef(currentTrack);
   if (currentTrack) lastMonetTrackRef.current = currentTrack;
   const monetTrack = currentTrack ?? lastMonetTrackRef.current;
-  const seekStripPresence = usePresence(!closing && (!hudVisible || stageLayoutMode === 'plaque'), 160);
+  const seekStripPresence = usePresence(!closing && (!showChrome || stageLayoutMode === 'plaque'), 160);
   const lastLyricsRef = useRef(matchedLyrics);
   if (matchedLyrics) lastLyricsRef.current = matchedLyrics;
   const renderedLyrics = matchedLyrics ?? lastLyricsRef.current;
@@ -917,7 +944,11 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   return (
     <div
       className={`synapse-fullscreen-stage${hideCursor ? ' synapse-stage--cursor-hidden' : ''}`}
-      onMouseMove={wakeHud}
+      onMouseMove={(e) => {
+        wakeHud();
+        setNearTop(e.clientY <= CAPTION_REVEAL_PX);
+      }}
+      onMouseLeave={() => setNearTop(false)}
       onMouseDown={(e) => {
         wakeHud();
         if (e.clientY <= STAGE_DRAG_BAND_PX && isWindowDragTarget(e.target)) beginWindowDrag(e);
@@ -1018,8 +1049,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           onMouseLeave={() => setHudHovered(false)}
           style={{
             position: 'absolute',
-            top: 14,
-            right: 14,
+            top: CAPTION_FLOAT_INSET,
+            right: CAPTION_ROW_RESERVE,
             zIndex: 260,
             display: 'flex',
             alignItems: 'center',
@@ -1128,6 +1159,19 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         </div>
       )}
 
+      {/* WINDOW BUTTONS: hidden until the pointer nears the top, like a normal app's caption */}
+      {!closing && (
+        <StageWindowControls
+          shown={captionShown}
+          inBar={usesTopBar && showChrome}
+          height={usesTopBar && showChrome ? topBarHeight : hudVisible ? CAPTION_FLOAT_H : CAPTION_FLOAT_H_RESTORE}
+          isOsFullscreen={isOsFullscreen}
+          reduceMotion={reduceMotion}
+          onToggleFullscreen={handleToggleOsFullscreen}
+          onFocusChange={setCaptionFocused}
+        />
+      )}
+
       {/* TOP BAR OR FLOATING PLAQUE TELEMETRY PILL (kept mounted so HUD hide transitions smoothly) */}
       {stageLayoutMode === 'plaque' ? (
         <PlaqueTelemetryPill
@@ -1151,6 +1195,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           lyricsVisible={isLyricsMode}
           controlsOpen={controlsOpen}
           isOsFullscreen={isOsFullscreen}
+          reserveRight={CAPTION_W}
           captureBadge={captureBadge}
           telemetry={telemetry}
           onExit={handleExit}
@@ -1208,6 +1253,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
             centered={isCompactOrPortrait || !isSideDeckWorld}
             fontOverride={resolvedLyricsFont}
             hideControls={!showChrome}
+            controlsRight={usesTopBar && lyricsLayoutHud ? 20 : CAPTION_ROW_RESERVE}
           />
           </div>
         </div>
@@ -1228,6 +1274,15 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           reduceMotion={reduceMotion}
         />
         </div>
+      )}
+
+      {captionPresence.mounted && monetTrack && (
+        <IdleNowPlaying
+          track={monetTrack}
+          artworkMode={artworkMode}
+          closing={captionPresence.closing}
+          reduceMotion={reduceMotion}
+        />
       )}
 
       {/* WORLD-NATIVE BOTTOM PLAYER DECK / MINI-WINDOW OR MATTE EDITORIAL PLAQUE (kept mounted so HUD hide transitions smoothly) */}
@@ -1287,12 +1342,189 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         onSetStageLayoutMode={setStageLayoutMode}
         lyricsFontMode={lyricsFontMode}
         onSetLyricsFontMode={setLyricsFontMode}
-        isOsFullscreen={isOsFullscreen}
-        onToggleOsFullscreen={handleToggleOsFullscreen}
       />
     </div>
   );
 };
+
+
+/* ============================================================================
+   WINDOW BUTTONS (minimize / fullscreen / close)
+   Appear when the pointer nears the top edge, like a normal app's caption.
+   The middle button toggles true fullscreen, so the stage needs no
+   dedicated fullscreen control.
+   ============================================================================ */
+
+interface StageWindowControlsProps {
+  shown: boolean;
+  /** Sitting inside the visible top bar: no backing of its own. */
+  inBar: boolean;
+  height: number;
+  isOsFullscreen: boolean;
+  reduceMotion: boolean;
+  onToggleFullscreen: () => void;
+  onFocusChange: (focused: boolean) => void;
+}
+
+const StageWindowControls: React.FC<StageWindowControlsProps> = ({
+  shown,
+  inBar,
+  height,
+  isOsFullscreen,
+  reduceMotion,
+  onToggleFullscreen,
+  onFocusChange,
+}) => {
+  const ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  return (
+    <div
+      role="group"
+      aria-label="Window"
+      data-no-drag="true"
+      data-stage-window-controls
+      onFocus={() => onFocusChange(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onFocusChange(false);
+      }}
+      style={{
+        position: 'absolute',
+        top: inBar ? 0 : CAPTION_FLOAT_INSET,
+        right: inBar ? 0 : CAPTION_FLOAT_INSET,
+        zIndex: 270,
+        display: 'flex',
+        height,
+        overflow: 'hidden',
+        background: inBar ? 'transparent' : 'rgba(12, 11, 22, 0.88)',
+        backdropFilter: inBar ? undefined : 'blur(14px)',
+        border: inBar ? '1px solid transparent' : '1px solid rgba(244, 241, 234, 0.24)',
+        boxShadow: inBar ? 'none' : '0 8px 28px rgba(0, 0, 0, 0.55)',
+        opacity: shown ? 1 : 0,
+        transform: shown || reduceMotion ? 'translate3d(0, 0, 0)' : 'translate3d(0, -8px, 0)',
+        pointerEvents: shown ? 'auto' : 'none',
+        transition: reduceMotion
+          ? 'none'
+          : `opacity 180ms ${ease}, transform 200ms ${ease}, top 200ms ${ease}, right 200ms ${ease}, height 200ms ${ease}, background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease`,
+      }}
+    >
+      <button
+        type="button"
+        className="stage-caption-btn"
+        tabIndex={shown ? 0 : -1}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          void bridge.windowMinimize();
+        }}
+        aria-label="Minimize"
+        title="Minimize"
+        style={{ width: CAPTION_BTN_W }}
+      >
+        <Minus size={14} strokeWidth={1.75} />
+      </button>
+      <button
+        type="button"
+        className="stage-caption-btn"
+        tabIndex={shown ? 0 : -1}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onToggleFullscreen();
+        }}
+        aria-label={isOsFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+        title={isOsFullscreen ? 'Exit fullscreen (F11)' : 'Fullscreen (F11)'}
+        style={{ width: CAPTION_BTN_W }}
+      >
+        {isOsFullscreen ? <Copy size={11} strokeWidth={1.75} /> : <Square size={11} strokeWidth={1.75} />}
+      </button>
+      <button
+        type="button"
+        className="stage-caption-btn stage-caption-btn--close"
+        tabIndex={shown ? 0 : -1}
+        onClick={() => void bridge.windowClose()}
+        aria-label="Close"
+        title="Close"
+        style={{ width: CAPTION_BTN_W }}
+      >
+        <X size={15} strokeWidth={1.75} />
+      </button>
+    </div>
+  );
+};
+
+/* ============================================================================
+   IDLE NOW-PLAYING CAPTION
+   When the HUD fades from inactivity in layouts where the big Monet identity
+   would collide with lyrics, this small caption sits in the deck's strip.
+   ============================================================================ */
+
+interface IdleNowPlayingProps {
+  track: NonNullable<ReturnType<typeof usePlayerStore.getState>['currentTrack']>;
+  artworkMode: ReturnType<typeof useThemeStore.getState>['artworkMode'];
+  closing: boolean;
+  reduceMotion: boolean;
+}
+
+const IdleNowPlaying: React.FC<IdleNowPlayingProps> = ({ track, artworkMode, closing, reduceMotion }) => (
+  <div
+    aria-label="Now Playing"
+    data-stage-idle-caption
+    className={reduceMotion ? undefined : closing ? 'synapse-fade-out' : 'synapse-fade-in'}
+    style={{
+      position: 'absolute',
+      left: 24,
+      bottom: 22,
+      zIndex: 215,
+      maxWidth: 'min(460px, 60vw)',
+      display: 'flex',
+      alignItems: 'center',
+      gap: 12,
+      pointerEvents: 'none',
+    }}
+  >
+    <div
+      style={{
+        width: 52,
+        height: 52,
+        flexShrink: 0,
+        overflow: 'hidden',
+        border: '1px solid rgba(246, 241, 228, 0.28)',
+        boxShadow: '0 6px 20px rgba(0, 0, 0, 0.6)',
+        background: '#0D0C16',
+      }}
+    >
+      <ArtworkPlate url={track.artworkUrl} alt={track.albumTitle || track.title} size={52} mode={artworkMode} />
+    </div>
+    <div key={track.id} style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+      <div
+        style={{
+          fontFamily: 'var(--font-display)',
+          fontSize: 17,
+          fontWeight: 800,
+          letterSpacing: '-0.01em',
+          color: '#FAF6EE',
+          textShadow: '0 2px 12px rgba(0, 0, 0, 0.95)',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {track.title}
+      </div>
+      <div
+        style={{
+          fontFamily: 'var(--font-editorial)',
+          fontStyle: 'italic',
+          fontSize: 14,
+          color: 'rgba(248, 239, 224, 0.86)',
+          textShadow: '0 2px 10px rgba(0, 0, 0, 0.95)',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {track.artistName}
+      </div>
+    </div>
+  </div>
+);
 
 /* ============================================================================
    TOP STAGE BAR — ALL 6 VISUAL WORLDS
@@ -1358,6 +1590,8 @@ const StageQueueButton: React.FC<StageQueueButtonProps> = ({
 
 interface StageTopBarProps {
   theme: ThemeId;
+  /** Room kept free on the right for the window buttons. */
+  reserveRight: number;
   visible: boolean;
   reduceMotion: boolean;
   family: (typeof VISUALIZER_FAMILIES)[number];
@@ -1381,6 +1615,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
   visible,
   reduceMotion,
   controlsOpen,
+  reserveRight,
   onExit,
   onToggleControls,
   onToggleHud,
@@ -1552,7 +1787,7 @@ const StageTopBar: React.FC<StageTopBarProps> = ({
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 10,
-        padding: '0 10px',
+        padding: `0 ${10 + reserveRight}px 0 10px`,
         background: barConfig.bg,
         borderBottom: barConfig.borderBottom,
         borderImage: barConfig.borderImage,
@@ -4825,23 +5060,9 @@ const EditorialMattePlaque: React.FC<EditorialMattePlaqueProps> = ({
         </div>
       </div>
 
-      {/* Controls Row 2: [⤢ Fullscreen] [Settings] [Lyrics] [Hide HUD] [× Exit] */}
+      {/* Controls Row 2: [Settings] [Lyrics] [Hide HUD] [× Exit] */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleOsFullscreen();
-            }}
-            title={isOsFullscreen ? 'Exit Monitor Fullscreen (F11)' : 'True Monitor Fullscreen (F11)'}
-            aria-label={isOsFullscreen ? 'Exit Monitor Fullscreen' : 'Enter Monitor Fullscreen'}
-            style={actionBtnStyle(isOsFullscreen)}
-          >
-            {isOsFullscreen ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
-            <span>{isOsFullscreen ? 'Window' : 'Fullscreen'}</span>
-          </button>
-
           <button
             type="button"
             onClick={(e) => {

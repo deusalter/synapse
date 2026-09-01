@@ -1,6 +1,6 @@
 import { usePresence } from '../../hooks/usePresence';
 import React, { useMemo } from 'react';
-import { RotateCcw, X, Radio, Type, Eye, EyeOff, Languages, AlignLeft, Maximize2, Minimize2 } from 'lucide-react';
+import { RotateCcw, X, Radio, Type, Eye, EyeOff, Languages, AlignLeft } from 'lucide-react';
 import type { AlbumBackdropMode, AudioCaptureMode, DitherMode, ThemeId, VisualizerFamily } from '../../types/synapse';
 import { VISUALIZER_PALETTE_LIST } from '../../visualizer/palettes';
 import { useVisualizerStore } from '../../stores/visualizerStore';
@@ -23,8 +23,6 @@ export interface VisualizerControlsProps {
   onSetStageLayoutMode?: (mode: StageLayoutMode) => void;
   lyricsFontMode?: LyricsFontMode;
   onSetLyricsFontMode?: (mode: LyricsFontMode) => void;
-  isOsFullscreen?: boolean;
-  onToggleOsFullscreen?: () => void;
 }
 
 export interface FamilyMeta {
@@ -336,8 +334,6 @@ function getStudioPalette(theme: ThemeId): StudioPalette {
 }
 
 export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
-  isOsFullscreen,
-  onToggleOsFullscreen,
   open,
   onClose,
   hasDisplayableLyrics,
@@ -1043,16 +1039,6 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
             onClick={toggleHud}
             st={st}
           />
-          {onToggleOsFullscreen && (
-            <StudioToggleRow
-              icon={isOsFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-              label="Fullscreen"
-              shortcut="F11"
-              active={Boolean(isOsFullscreen)}
-              onClick={onToggleOsFullscreen}
-              st={st}
-            />
-          )}
           <StudioToggleRow
             icon={<Radio size={12} />}
             label="Auto-open on play"

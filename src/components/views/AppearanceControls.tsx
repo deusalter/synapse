@@ -16,6 +16,7 @@ import {
   toHex,
   useActivePaletteStore,
 } from '../../services/customPalette';
+import { ColorPicker } from './ColorPicker';
 
 const eyebrow: React.CSSProperties = {
   fontSize: 11,
@@ -221,6 +222,7 @@ export const PaletteEditor: React.FC<{ themeName: string }> = ({ themeName }) =>
               hint={hint}
               value={draft[key]}
               disabled={source === 'album'}
+              swatches={[...SEED_KEYS.map((k) => draft[k.key]), ...SEED_KEYS.map((k) => themeDefaults[k.key])]}
               onChange={(v) => setSeed(key, v)}
             />
           ))}
@@ -311,33 +313,14 @@ const SeedRow: React.FC<{
   hint: string;
   value: string;
   disabled: boolean;
+  swatches: string[];
   onChange: (hex: string) => void;
-}> = ({ label, hint, value, disabled, onChange }) => {
+}> = ({ label, hint, value, disabled, swatches, onChange }) => {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '34px minmax(0, 1fr) 92px', gap: 10, alignItems: 'center' }}>
-      <label
-        style={{
-          position: 'relative',
-          width: 34,
-          height: 28,
-          border: '1px solid var(--border-strong)',
-          background: value,
-          cursor: disabled ? 'default' : 'pointer',
-          borderRadius: 'var(--radius-btn)',
-        }}
-        title={disabled ? undefined : `Pick ${label.toLowerCase()} color`}
-      >
-        <input
-          type="color"
-          value={value}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          aria-label={`${label} color`}
-          style={{ position: 'absolute', inset: 0, opacity: 0, width: '100%', height: '100%', cursor: 'inherit' }}
-        />
-      </label>
+      <ColorPicker value={value} label={label} disabled={disabled} swatches={swatches} onChange={onChange} />
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-primary)' }}>{label}</div>
         <div style={{ fontSize: 11, color: 'var(--ink-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>

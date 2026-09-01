@@ -1544,13 +1544,14 @@ pub async fn discover_home(state: State<'_, Arc<AppState>>) -> Result<DiscoverPa
 /// Personalized Spotify Home shelves for Discover's "From your Spotify" section.
 /// `Ok(None)` when Spotify isn't connected; failures are logged and returned as errors so the
 /// UI can hide the section. Cached ~30 min per account (`refresh` bypasses the cache).
+/// A session that died (sleep, network drop) is revived first instead of failing the call.
 #[tauri::command]
 pub async fn spotify_home(
     state: State<'_, Arc<AppState>>,
     time_zone: Option<String>,
     refresh: Option<bool>,
 ) -> Result<Option<SpotifyHomePayload>, String> {
-    if !state.providers.spotify.is_connected_fast() {
+    if !state.ensure_spotify_session(true).await {
         return Ok(None);
     }
     let tz = time_zone.unwrap_or_default();

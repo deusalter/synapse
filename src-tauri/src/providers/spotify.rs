@@ -52,16 +52,21 @@ const PATHFINDER_SEARCH_HASH: &str =
 #[cfg(feature = "spotify-native")]
 const PATHFINDER_V2_URL: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 /// Persisted-query sha256 hashes for the web player's `home` operation (open.spotify.com Home page).
-/// Spotify rotates these with web-player deploys; a stale hash answers HTTP 412 / PersistedQueryNotFound
-/// and the Discover "From your Spotify" section simply hides. Refresh from the live web player
-/// (DevTools > Network > pathfinder `operationName: "home"`) when that happens.
-/// Current: 5fb7da7a... and previous: 76243c78..., both as of 2026-11-19 per
-/// https://github.com/ralph/Spotifly/pull/234 ("Refresh the Pathfinder hashes from the live web player").
+/// Spotify rotates these with web-player deploys; a retired hash answers HTTP 412 /
+/// PersistedQueryNotFound, so each is tried in order. To refresh: fetch open.spotify.com, open the
+/// `web-player.<hash>.js` bundle it links and search for `"home","query","<sha256>"`.
+/// b1580163... is from the live bundle (web-player.630c22ed.js, 2026-12-11); the two older ones
+/// (Spotifly PR #234, 2026-11) were still accepted on 2026-12-11.
 #[cfg(feature = "spotify-native")]
-const PATHFINDER_HOME_HASHES: [&str; 2] = [
+const PATHFINDER_HOME_HASHES: [&str; 3] = [
+    "b15801631eddd11480e2ffff75f2e7e68678c3f2fa4e9893829ee6b7dff1ff0b",
     "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1",
     "76243c78b0e20ecdbe41b794dec8cbe73f75e585b0a7201b8d2e84578412847a",
 ];
+/// Home feeds fetched and merged: the web player's "Music" chip (Made For You, Daily Mixes,
+/// favorite artists, ...) first, then the unfiltered feed (Recently played, Jump back in, ...).
+#[cfg(feature = "spotify-native")]
+const SPOTIFY_HOME_FACETS: [&str; 2] = ["music-chip", ""];
 #[cfg(feature = "spotify-native")]
 const SPOTIFY_HOME_CACHE_TTL_SECS: i64 = 30 * 60;
 
@@ -1536,8 +1541,9 @@ mod native {
         }
 
         /// Personalized Spotify Home shelves (Made For You, Daily Mixes, Recently played, ...)
-        /// via the web player's `home` persisted query on Pathfinder. Cached per account for
-        /// `SPOTIFY_HOME_CACHE_TTL_SECS`; `force` bypasses the cache.
+        /// via the web player's `home` persisted query on Pathfinder. Fetches the "Music" chip
+        /// feed and the unfiltered feed concurrently and merges them (either alone is enough).
+        /// Cached per account for `SPOTIFY_HOME_CACHE_TTL_SECS`; `force` bypasses the cache.
         pub async fn spotify_home(
             &self,
             db: &Database,
@@ -1545,11 +1551,13 @@ mod native {
             force: bool,
         ) -> Result<SpotifyHomePayload, String> {
             let (session, username) = self.active_session().await?;
-            let cache_key = format!("spotify_home:v1:{username}");
+            let cache_key = format!("spotify_home:v2:{username}");
             if !force {
                 if let Some(cached) = db.get_cached_json(&cache_key) {
                     if let Ok(payload) = serde_json::from_str::<SpotifyHomePayload>(&cached) {
-                        return Ok(payload);
+                        if !payload.shelves.is_empty() {
+                            return Ok(payload);
+                        }
                     }
                 }
             }
@@ -1567,14 +1575,49 @@ mod native {
                 .map_err(|e| format!("Spotify client token error: {e}"))?;
 
             let tz = if time_zone.trim().is_empty() { "UTC" } else { time_zone.trim() };
+            let sp_t = session.device_id().to_string();
+            let [primary_facet, secondary_facet] = SPOTIFY_HOME_FACETS;
+            let (primary, secondary) = tokio::join!(
+                self.fetch_home_feed(&access_token, &client_token, tz, &sp_t, primary_facet),
+                self.fetch_home_feed(&access_token, &client_token, tz, &sp_t, secondary_facet),
+            );
+
+            let payload = match (primary, secondary) {
+                (Ok(a), Ok(b)) => merge_spotify_home_payloads(a, Some(b)),
+                (Ok(a), Err(e)) | (Err(e), Ok(a)) => {
+                    debug!("Spotify Home: one feed failed, using the other: {e}");
+                    merge_spotify_home_payloads(a, None)
+                }
+                (Err(e), Err(_)) => return Err(e),
+            };
+            debug!("Spotify Home: {} shelves", payload.shelves.len());
+            if let Ok(serialized) = serde_json::to_string(&payload) {
+                db.set_cached_json(&cache_key, &serialized, SPOTIFY_HOME_CACHE_TTL_SECS);
+            }
+            Ok(payload)
+        }
+
+        /// One `home` Pathfinder call for `facet` ("" = unfiltered), trying each known hash on
+        /// both Pathfinder endpoint versions until one answers with a parseable home feed.
+        async fn fetch_home_feed(
+            &self,
+            access_token: &str,
+            client_token: &str,
+            time_zone: &str,
+            sp_t: &str,
+            facet: &str,
+        ) -> Result<SpotifyHomePayload, String> {
+            // Mirrors the web player's own `home` variables (web-player bundle, Dec 2026).
             let variables = json!({
-                "timeZone": tz,
-                "sp_t": session.device_id(),
-                "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER"
+                "timeZone": time_zone,
+                "sp_t": sp_t,
+                "facet": facet,
+                "sectionItemsLimit": SPOTIFY_HOME_MAX_ITEMS,
+                "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+                "includeHomeChapterVideoCards": false,
+                "includeEpisodeContentRatingsV2": false
             });
 
-            // Hashes rotate with web-player deploys: try the current one first on both
-            // Pathfinder endpoint versions, then the previous hash.
             let mut last_err = String::from("Spotify Home: no attempt made");
             for hash in PATHFINDER_HOME_HASHES {
                 for url in [PATHFINDER_V2_URL, PATHFINDER_URL] {
@@ -1588,12 +1631,12 @@ mod native {
                     let resp = match self
                         .http
                         .post(url)
-                        .bearer_auth(&access_token)
-                        .header("client-token", &client_token)
+                        .bearer_auth(access_token)
+                        .header("client-token", client_token)
                         .header("app-platform", "WebPlayer")
                         .header(CONTENT_TYPE, "application/json")
                         .header(ACCEPT, "application/json")
-                        .timeout(Duration::from_secs(8))
+                        .timeout(Duration::from_secs(10))
                         .json(&body)
                         .send()
                         .await
@@ -1627,27 +1670,19 @@ mod native {
                     match parse_pathfinder_home_response(&val) {
                         Ok(payload) => {
                             debug!(
-                                "Spotify Home: {} shelves via {url} (hash {})",
+                                "Spotify Home feed '{facet}': {} shelves via {url} (hash {})",
                                 payload.shelves.len(),
                                 &hash[..8]
                             );
-                            if let Ok(serialized) = serde_json::to_string(&payload) {
-                                db.set_cached_json(
-                                    &cache_key,
-                                    &serialized,
-                                    SPOTIFY_HOME_CACHE_TTL_SECS,
-                                );
-                            }
                             return Ok(payload);
                         }
-                        Err(e) => {
-                            last_err = e;
-                        }
+                        Err(e) => last_err = e,
                     }
                 }
             }
             Err(last_err)
         }
+
 
         fn check_resolve_cache(&self, cache_key: &str) -> Option<Option<String>> {
             let guard = self.resolve_cache.read().ok()?;
@@ -3461,9 +3496,12 @@ pub(crate) fn parse_pathfinder_search_response(query: &str, body: &Value) -> Sea
     }
 }
 
-/// Max shelves / items per shelf kept from a Spotify Home response.
-const SPOTIFY_HOME_MAX_SHELVES: usize = 14;
+/// Max shelves kept from the merged Spotify Home feeds / items kept per shelf
+/// (also sent as `sectionItemsLimit`; Spotify caps most sections at 10 regardless).
+const SPOTIFY_HOME_MAX_SHELVES: usize = 16;
 const SPOTIFY_HOME_MAX_ITEMS: usize = 20;
+/// Safety bound on sections parsed from one response before merging.
+const SPOTIFY_HOME_MAX_SECTIONS: usize = 60;
 
 /// Reads a Pathfinder label object (`{ transformedLabel, text, translatedBaseText }`) or a plain string.
 fn pathfinder_label(v: Option<&Value>) -> Option<String> {
@@ -3516,6 +3554,8 @@ fn spotify_home_item_id(item: &SpotifyHomeItem) -> &str {
 /// each section has `data.{__typename, title, subtitle}` and `sectionItems.items[].content.{__typename, data}`,
 /// where `content.__typename` is `PlaylistResponseWrapper` / `AlbumResponseWrapper` / `ArtistResponseWrapper`
 /// (entity at `content.data`) or `ListResponseWrapper` (entities at `content.data.items.items[].entity.data`).
+/// The feed's tail is many single-card `HomeFeedBaselineSectionData` sections that repeat a title
+/// ("Made for you" x5, "More like X" x2, ...); sections sharing a title are merged into one shelf.
 /// Podcasts, episodes, audiobooks and the Liked Songs collection are skipped. Every field is optional.
 #[allow(dead_code)]
 pub(crate) fn parse_pathfinder_home_response(body: &Value) -> Result<SpotifyHomePayload, String> {
@@ -3589,7 +3629,8 @@ pub(crate) fn parse_pathfinder_home_response(body: &Value) -> Result<SpotifyHome
         let title = pathfinder_label(sdata.get("title")).unwrap_or_else(|| {
             match section_kind {
                 "HomeRecentlyPlayedSectionData" => "Recently played".to_string(),
-                "HomeShortsSectionData" => greeting.clone().unwrap_or_else(|| "Jump back in".to_string()),
+                // The untitled quick-access grid under the greeting: your most recent picks.
+                "HomeShortsSectionData" => "Jump back in".to_string(),
                 _ => "Picked for you".to_string(),
             }
         });
@@ -3601,13 +3642,17 @@ pub(crate) fn parse_pathfinder_home_response(body: &Value) -> Result<SpotifyHome
             .map(String::from)
             .unwrap_or_else(|| format!("home-section-{idx}"));
 
-        shelves.push(SpotifyHomeShelf {
-            id,
-            title,
-            subtitle,
-            items,
-        });
-        if shelves.len() >= SPOTIFY_HOME_MAX_SHELVES {
+        push_or_merge_home_shelf(
+            &mut shelves,
+            SpotifyHomeShelf {
+                id,
+                title,
+                subtitle,
+                items,
+            },
+            None,
+        );
+        if shelves.len() >= SPOTIFY_HOME_MAX_SECTIONS {
             break;
         }
     }
@@ -3621,6 +3666,72 @@ pub(crate) fn parse_pathfinder_home_response(body: &Value) -> Result<SpotifyHome
         shelves,
         fetched_at: chrono::Utc::now().timestamp(),
     })
+}
+
+fn home_shelf_title_key(title: &str) -> String {
+    title.trim().to_lowercase()
+}
+
+/// Appends `shelf` (or inserts it at `at`), or, when a shelf with the same title already
+/// exists, folds its items into that one (deduped, capped at `SPOTIFY_HOME_MAX_ITEMS`).
+fn push_or_merge_home_shelf(shelves: &mut Vec<SpotifyHomeShelf>, shelf: SpotifyHomeShelf, at: Option<usize>) {
+    let key = home_shelf_title_key(&shelf.title);
+    if let Some(existing) = shelves.iter_mut().find(|s| home_shelf_title_key(&s.title) == key) {
+        let mut seen: HashSet<String> = existing
+            .items
+            .iter()
+            .map(|i| spotify_home_item_id(i).to_string())
+            .collect();
+        for item in shelf.items {
+            if existing.items.len() >= SPOTIFY_HOME_MAX_ITEMS {
+                break;
+            }
+            if seen.insert(spotify_home_item_id(&item).to_string()) {
+                existing.items.push(item);
+            }
+        }
+        if existing.subtitle.is_none() {
+            existing.subtitle = shelf.subtitle;
+        }
+        return;
+    }
+    match at {
+        Some(i) if i < shelves.len() => shelves.insert(i, shelf),
+        _ => shelves.push(shelf),
+    }
+}
+
+/// Merges a second Home feed into the first: same-titled shelves are combined, new ones are
+/// inserted near their position in the second feed. Caps the result at `SPOTIFY_HOME_MAX_SHELVES`.
+#[allow(dead_code)]
+pub(crate) fn merge_spotify_home_payloads(
+    primary: SpotifyHomePayload,
+    secondary: Option<SpotifyHomePayload>,
+) -> SpotifyHomePayload {
+    let SpotifyHomePayload {
+        greeting,
+        mut shelves,
+        ..
+    } = primary;
+    let mut greeting = greeting;
+    if let Some(second) = secondary {
+        if greeting.is_none() {
+            greeting = second.greeting;
+        }
+        for (idx, shelf) in second.shelves.into_iter().enumerate() {
+            push_or_merge_home_shelf(&mut shelves, shelf, Some(idx));
+        }
+    }
+    // Single-card shelves (lone "For fans of X" baseline cards) sink below the full rows.
+    let (full, sparse): (Vec<_>, Vec<_>) = shelves.into_iter().partition(|s| s.items.len() > 1);
+    let mut shelves = full;
+    shelves.extend(sparse);
+    shelves.truncate(SPOTIFY_HOME_MAX_SHELVES);
+    SpotifyHomePayload {
+        greeting,
+        shelves,
+        fetched_at: chrono::Utc::now().timestamp(),
+    }
 }
 
 fn pick_best_source_url(sources: Option<&Value>) -> Option<String> {
@@ -4105,7 +4216,7 @@ mod tests {
         assert_eq!(res.shelves.len(), 3);
 
         let shorts = &res.shelves[0];
-        assert_eq!(shorts.title, "Good evening");
+        assert_eq!(shorts.title, "Jump back in");
         assert_eq!(shorts.id, "spotify:section:shorts");
         assert_eq!(shorts.items.len(), 1);
         match &shorts.items[0] {
@@ -4142,6 +4253,50 @@ mod tests {
         }))
         .unwrap_err();
         assert!(err.contains("GenericError"));
+    }
+
+    #[test]
+    fn test_spotify_home_baseline_sections_and_feed_merge() {
+        let playlist_section = |uri: &str, title: &str, pl: &str| {
+            json!({
+                "uri": uri,
+                "data": { "__typename": "HomeFeedBaselineSectionData", "title": { "transformedLabel": title } },
+                "sectionItems": { "items": [
+                    { "content": { "__typename": "PlaylistResponseWrapper", "data": {
+                        "__typename": "Playlist", "uri": pl, "name": pl
+                    }}}
+                ]}
+            })
+        };
+        let feed = |sections: Vec<Value>| {
+            json!({ "data": { "home": {
+                "__typename": "HomeResponsePayload",
+                "sectionContainer": { "sections": { "items": sections } }
+            }}})
+        };
+
+        let music = parse_pathfinder_home_response(&feed(vec![
+            playlist_section("s:1", "Made For Deus", "spotify:playlist:dm1"),
+            playlist_section("s:2", "Made for you", "spotify:playlist:radio1"),
+            playlist_section("s:3", "Made for you", "spotify:playlist:radio2"),
+            playlist_section("s:4", "made for you", "spotify:playlist:radio1"),
+        ]))
+        .expect("music feed");
+        assert_eq!(music.shelves.len(), 2);
+        assert_eq!(music.shelves[1].title, "Made for you");
+        assert_eq!(music.shelves[1].items.len(), 2);
+
+        let all = parse_pathfinder_home_response(&feed(vec![
+            playlist_section("s:5", "Made For Deus", "spotify:playlist:dm2"),
+            playlist_section("s:6", "Recently played", "spotify:playlist:recent"),
+        ]))
+        .expect("default feed");
+
+        let merged = merge_spotify_home_payloads(music, Some(all));
+        let titles: Vec<&str> = merged.shelves.iter().map(|s| s.title.as_str()).collect();
+        // "Recently played" lands at index 1, then sinks below full rows (it has one card).
+        assert_eq!(titles, ["Made For Deus", "Made for you", "Recently played"]);
+        assert_eq!(merged.shelves[0].items.len(), 2);
     }
 
     #[test]

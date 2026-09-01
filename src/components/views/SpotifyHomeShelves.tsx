@@ -19,8 +19,9 @@ import './SpotifyHomeShelves.css';
 /**
  * "From your Spotify": the user's personalized Spotify Home shelves (Made For You, Daily Mixes,
  * Recently played, ...) at the top of Discover. Loads independently of Discover's own payload,
- * shows a skeleton while loading, then cross-fades in. Hidden entirely when Spotify isn't
- * connected or the Pathfinder call fails.
+ * shows a skeleton while loading, then cross-fades in. Renders nothing when Spotify isn't
+ * connected. A failed or empty fetch hides the section quietly (console.warn only) and retries a
+ * few times with backoff; a (re)connection starts over.
  */
 
 type Phase = 'idle' | 'loading' | 'ready' | 'hidden';
@@ -31,6 +32,8 @@ const CROSSFADE_MS = 360;
 const COLLAPSE_MS = 460;
 /** Shelves shown before "Show more", so Discover's own content stays near the top. */
 const INITIAL_SHELVES = 3;
+/** Quiet retries after a failed/empty fetch while Spotify reports connected. */
+const RETRY_DELAYS_MS = [6_000, 30_000, 120_000];
 
 let cachedHome: SpotifyHomePayload | null = null;
 let cachedHomeAt = 0;
@@ -71,36 +74,65 @@ export const SpotifyHomeShelves: React.FC<{ gap?: number }> = ({ gap = 24 }) => 
   const [refreshing, setRefreshing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const aliveRef = useRef(true);
+  const eligibleRef = useRef(eligible);
+  eligibleRef.current = eligible;
+  const retryRef = useRef<{ timer: number | null; attempt: number }>({ timer: null, attempt: 0 });
+
+  const clearRetry = useCallback(() => {
+    if (retryRef.current.timer !== null) window.clearTimeout(retryRef.current.timer);
+    retryRef.current.timer = null;
+  }, []);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      clearRetry();
     };
-  }, []);
+  }, [clearRetry]);
 
-  const load = useCallback(async (force: boolean) => {
-    if (force) setRefreshing(true);
-    try {
-      const next = await bridge.spotifyHome(force);
-      if (!aliveRef.current) return;
-      if (!next || next.shelves.length === 0) {
-        if (!cachedHome) setPhase('hidden');
-        return;
+  const load = useCallback(
+    async (force: boolean) => {
+      clearRetry();
+      if (force) setRefreshing(true);
+      let failed = false;
+      try {
+        const next = await bridge.spotifyHome(force);
+        if (!aliveRef.current || !eligibleRef.current) return;
+        if (!next || next.shelves.length === 0) {
+          // `null` = the backend had no live session yet (e.g. still reconnecting).
+          failed = true;
+          if (!cachedHome) setPhase('hidden');
+          return;
+        }
+        cachedHome = next;
+        cachedHomeAt = Date.now();
+        retryRef.current.attempt = 0;
+        setPayload(next);
+        setGone(false);
+        setPhase('ready');
+      } catch (err) {
+        console.warn('[discover] Spotify Home shelves unavailable:', err);
+        failed = true;
+        if (aliveRef.current && !cachedHome) setPhase('hidden');
+      } finally {
+        if (aliveRef.current) setRefreshing(false);
+        const attempt = retryRef.current.attempt;
+        if (failed && !cachedHome && aliveRef.current && eligibleRef.current && attempt < RETRY_DELAYS_MS.length) {
+          retryRef.current.attempt = attempt + 1;
+          retryRef.current.timer = window.setTimeout(() => {
+            retryRef.current.timer = null;
+            if (aliveRef.current && eligibleRef.current) void load(false);
+          }, RETRY_DELAYS_MS[attempt]);
+        }
       }
-      cachedHome = next;
-      cachedHomeAt = Date.now();
-      setPayload(next);
-      setPhase('ready');
-    } catch (err) {
-      console.warn('[discover] Spotify Home shelves unavailable:', err);
-      if (aliveRef.current && !cachedHome) setPhase('hidden');
-    } finally {
-      if (aliveRef.current) setRefreshing(false);
-    }
-  }, []);
+    },
+    [clearRetry]
+  );
 
   useEffect(() => {
+    clearRetry();
+    retryRef.current.attempt = 0;
     if (!eligible) {
       // Disconnected: drop anything we were showing.
       if (cachedHome) {
@@ -120,7 +152,7 @@ export const SpotifyHomeShelves: React.FC<{ gap?: number }> = ({ gap = 24 }) => 
     } else if (Date.now() - cachedHomeAt > FRONTEND_TTL_MS) {
       void load(false);
     }
-  }, [eligible, load]);
+  }, [eligible, load, clearRetry]);
 
   // Keep the skeleton mounted while it cross-fades out under the arriving shelves.
   useEffect(() => {

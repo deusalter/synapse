@@ -143,7 +143,6 @@ Switch between **6 distinct visual worlds**, **4 live Canvas2D artwork filters**
 <details>
 <summary><strong>Preview: Gatefold Album Specimen Plate</strong> — multi-disc track ledger, format telemetry, and one-click queue controls</summary>
 <br />
-<a id="top"></a>
 <div align="center">
   <img src="docs/media/album-gatefold.png" alt="SYNAPSE Album Gatefold View" width="94%" />
 </div>
@@ -172,7 +171,6 @@ Press <kbd>F</kbd> anywhere to launch the uninterrupted WebGL2 audiovisual stage
   </tr>
 </table>
 
-<a id="top"></a>
 <div align="center">
   <img src="docs/media/stage-shader-lab.png" alt="Live Shader Lab Console" width="100%" />
   <br />
@@ -364,7 +362,6 @@ npm.cmd run test:visual
 
 ---
 
-<a id="top"></a>
 <div align="center">
 
 **SYNAPSE** — *Cognitive Maximalism Audio Engine*

@@ -21,11 +21,25 @@ void main() {
 }
 `;
 
+/** Canonical 8x8 ordered Bayer threshold via integer bit ops (no LUT, no dynamic indexing). */
+export const BAYER8_GLSL = `
+float bayer8x8(vec2 p) {
+    ivec2 q = ivec2(mod(floor(p), 8.0));
+    int x = q.x;
+    int y = q.y;
+    int xc = x ^ y;
+    int b0 = (((xc & 1) << 1) | (y & 1)) << 4;
+    int b1 = ((((xc >> 1) & 1) << 1) | ((y >> 1) & 1)) << 2;
+    int b2 = ((((xc >> 2) & 1) << 1) | ((y >> 2) & 1));
+    return (float(b0 | b1 | b2) + 0.5) / 64.0;
+}
+`;
+
 /**
- * Matches the 256-byte (64 x f32) AudioAnalysisFrame binary contract byte-for-byte
- * in WebGL2 std140 UBO layout (binding = 0).
+ * AudioUniforms (binding 0) matches the 256-byte (64 x f32) AudioAnalysisFrame byte-for-byte in std140.
+ * SceneUniforms (binding 1) is 5 x vec4.
  */
-export const AUDIO_UNIFORMS_GLSL = `
+const UNIFORM_BLOCKS_GLSL = `
 layout(std140) uniform AudioUniforms {
     vec4 u_time;       // x: time_sec, y: dt_sec, z: track_progress (0..1), w: track_seed (0..1000)
     vec4 u_env;        // x: env_fast, y: env_med, z: section_energy, w: crest_factor
@@ -37,24 +51,18 @@ layout(std140) uniform AudioUniforms {
     vec4 u_macro;      // x: macro_a, y: macro_b, z: macro_c, w: energy_odometer
     vec4 u_bark32[8];  // 32 Bark-spaced spectral profile bands
 };
-`;
 
-/**
- * Unified Scene & Post-Processing UBO (64 bytes, 4 x vec4, binding = 1).
- */
-export const SCENE_UNIFORMS_GLSL = `
 layout(std140) uniform SceneUniforms {
     vec4 u_resolution; // xy: render target px, zw: 1.0 / render target px
     vec4 u_safe_zone;  // xy: normalized focal center shift, z: lyric rail width (0..0.5), w: lyric veil strength (0..1)
     vec4 u_morph;      // x: transition_t (0..1), y: visual_density (0.3..1.8), z: motion_intensity (0.2..2.0), w: is_silent (0..1)
-    vec4 u_params;     // x: pixel_scale (1..6), y: chromatic_offset (0..2), z: dither_mode (0..3), w: dpr
+    vec4 u_params;     // x: pixel_scale (1..6), y: chromatic_offset (0..2), z: dither_mode (0..3), w: px per css px
+    vec4 u_quality;    // x: low-power mode (0/1), y: raymarch step budget
 };
 `;
 
-/**
- * Shared GLSL ES 3.00 math, noise, curl, OKLab, Bark sampler, and 8x8 Bayer utilities.
- */
-export const GLSL_COMMON_UTILS = `
+/** Shared math, noise, curl, OKLab and Bark sampler utilities. */
+const GLSL_COMMON_UTILS = `
 const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
 
@@ -70,6 +78,12 @@ float safePow(float x, float p) {
 
 vec3 safePow3(vec3 x, float p) {
     return pow(max(x, vec3(1e-5)), vec3(p));
+}
+
+// Aspect-correct coordinates around the focal center, shifted by the lyrics safe zone
+vec2 focalSpace(vec2 uv, float shift) {
+    vec2 focal = vec2(0.5) + u_safe_zone.xy * shift;
+    return (uv - focal) * vec2(u_resolution.x * u_resolution.w, 1.0);
 }
 
 // ANGLE D3D11-safe constant-indexed accessor for u_bark32[8] (32 floats)
@@ -97,8 +111,7 @@ float sampleBark(float t) {
     float f = clamp(t, 0.0, 1.0) * 31.0;
     int i0 = int(floor(f));
     int i1 = min(i0 + 1, 31);
-    float frac = fract(f);
-    return mix(getBarkBin(i0), getBarkBin(i1), frac);
+    return mix(getBarkBin(i0), getBarkBin(i1), fract(f));
 }
 
 // Fast, artifact-free hashes (Dave Hoskins style)
@@ -126,7 +139,7 @@ float vnoise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    float a = hash12(i + vec2(0.0, 0.0));
+    float a = hash12(i);
     float b = hash12(i + vec2(1.0, 0.0));
     float c = hash12(i + vec2(0.0, 1.0));
     float d = hash12(i + vec2(1.0, 1.0));
@@ -172,25 +185,12 @@ float simplex2D(vec2 v) {
     return 130.0 * dot(m, g);
 }
 
-// 4-octave rotated Fractal Brownian Motion (for low-frequency warp fields)
-float fbm4(vec2 p) {
+// Rotated simplex fBM (no axis-alignment artifacts); octaves is a compile-time constant at every call site
+float fbm(vec2 p, float amp, int octaves) {
     const mat2 M = mat2(0.80, -0.60, 0.60, 0.80);
     float sum = 0.0;
-    float amp = 0.52;
-    for (int i = 0; i < 4; i++) {
-        sum += amp * (0.5 + 0.5 * simplex2D(p));
-        p = M * p * 2.03 + vec2(17.13, 31.71);
-        amp *= 0.5;
-    }
-    return sum;
-}
-
-// 5-octave rotated Fractal Brownian Motion (zero axis alignment artifacts)
-float fbm(vec2 p) {
-    const mat2 M = mat2(0.80, -0.60, 0.60, 0.80);
-    float sum = 0.0;
-    float amp = 0.5;
     for (int i = 0; i < 5; i++) {
+        if (i == octaves) break;
         sum += amp * (0.5 + 0.5 * simplex2D(p));
         p = M * p * 2.03 + vec2(17.13, 31.71);
         amp *= 0.5;
@@ -212,51 +212,22 @@ vec2 curlNoise(vec2 p) {
 // sRGB <-> Linear <-> OKLab perceptual color space (Bjorn Ottosson)
 vec3 srgbToLinear(vec3 c) {
     vec3 cl = clamp(c, 0.0, 1.0);
-    return mix(
-        cl / 12.92,
-        safePow3((cl + 0.055) / 1.055, 2.4),
-        step(vec3(0.04045), cl)
-    );
+    return mix(cl / 12.92, safePow3((cl + 0.055) / 1.055, 2.4), step(vec3(0.04045), cl));
 }
 
 vec3 linearToSrgb(vec3 c) {
     vec3 cl = clamp(c, 0.0, 1.0);
-    return mix(
-        12.92 * cl,
-        1.055 * safePow3(cl, 1.0 / 2.4) - 0.055,
-        step(vec3(0.0031308), cl)
-    );
+    return mix(12.92 * cl, 1.055 * safePow3(cl, 1.0 / 2.4) - 0.055, step(vec3(0.0031308), cl));
 }
 
-// Lightness-only OKLab L from sRGB (skips unused a/b channels in hot post-process pass)
+// OKLab lightness only: the post pass never needs the a/b channels of a scene sample
 float srgbToOklabL(vec3 srgb) {
     vec3 c = srgbToLinear(srgb);
     float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
     float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
     float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
-
-    float l_ = safePow(l, 0.33333333);
-    float m_ = safePow(m, 0.33333333);
-    float s_ = safePow(s, 0.33333333);
-
-    return 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
-}
-
-vec3 srgbToOklab(vec3 srgb) {
-    vec3 c = srgbToLinear(srgb);
-    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
-    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
-    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
-
-    float l_ = safePow(l, 0.33333333);
-    float m_ = safePow(m, 0.33333333);
-    float s_ = safePow(s, 0.33333333);
-
-    return vec3(
-        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
-        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
-        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
-    );
+    return 0.2104542553 * safePow(l, 0.33333333) + 0.7936177850 * safePow(m, 0.33333333)
+        - 0.0040720468 * safePow(s, 0.33333333);
 }
 
 vec3 oklabToSrgb(vec3 lab) {
@@ -275,19 +246,7 @@ vec3 oklabToSrgb(vec3 lab) {
     );
     return linearToSrgb(lin);
 }
-
-// Canonical 8x8 ordered Bayer threshold matrix via pure integer bit ops (zero LUT, zero dynamic indexing)
-float bayer8x8(vec2 p) {
-    ivec2 q = ivec2(mod(floor(p), 8.0));
-    int x = q.x;
-    int y = q.y;
-    int xc = x ^ y;
-    int b0 = (((xc & 1) << 1) | (y & 1)) << 4;
-    int b1 = ((((xc >> 1) & 1) << 1) | ((y >> 1) & 1)) << 2;
-    int b2 = ((((xc >> 2) & 1) << 1) | ((y >> 2) & 1));
-    return (float(b0 | b1 | b2) + 0.5) / 64.0;
-}
-`;
+${BAYER8_GLSL}`;
 
 export function buildFragmentShader(body: string): string {
   return `#version 300 es
@@ -296,10 +255,5 @@ precision highp int;
 
 in vec2 v_uv;
 out vec4 fragColor;
-
-${AUDIO_UNIFORMS_GLSL}
-${SCENE_UNIFORMS_GLSL}
-${GLSL_COMMON_UTILS}
-${body}
-`;
+${UNIFORM_BLOCKS_GLSL}${GLSL_COMMON_UTILS}${body}`;
 }

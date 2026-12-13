@@ -9,6 +9,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { audioStreamBridge } from '../../services/audioStream';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { AddToPlaylistButton } from '../views/_shared';
+import { QualityBadge } from './PlaybackPath';
 import {
   GlyphDisc,
   GlyphNext,
@@ -55,6 +56,52 @@ const ART_FLOOD_ADD_PLAYLIST_STYLE: React.CSSProperties = {
   height: 22,
   color: 'rgba(250,246,238,0.62)',
   flexShrink: 0,
+};
+
+/* Per-skin looks for the clickable quality / source badge */
+const TE_QUALITY_STYLE: React.CSSProperties = {
+  fontSize: 9,
+  color: '#7b8696',
+  letterSpacing: '0.08em',
+  padding: 0,
+};
+
+const PRISMATIC_QUALITY_STYLE: React.CSSProperties = {
+  fontSize: 9,
+  padding: '1px 5px',
+  background: 'rgba(0,240,255,0.14)',
+  border: '1px solid var(--accent-secondary)',
+  color: 'var(--accent-secondary)',
+};
+
+const PRISMATIC_QUALITY_ERROR_STYLE: React.CSSProperties = {
+  color: 'var(--accent-danger)',
+  borderColor: 'var(--accent-danger)',
+  background: 'rgba(255,46,136,0.12)',
+};
+
+const RISO_QUALITY_STYLE: React.CSSProperties = {
+  fontSize: 8,
+  padding: '2px 5px',
+  background: 'var(--accent-secondary)',
+  color: 'var(--bg-surface-solid)',
+};
+
+const RISO_QUALITY_ERROR_STYLE: React.CSSProperties = {
+  background: 'var(--accent-danger)',
+  color: '#ffffff',
+};
+
+const ART_FLOOD_QUALITY_STYLE: React.CSSProperties = {
+  fontSize: 9.5,
+  letterSpacing: '0.08em',
+  color: 'rgba(250,246,238,0.5)',
+  padding: 0,
+};
+
+const ART_FLOOD_QUALITY_ACTION_STYLE: React.CSSProperties = {
+  ...ART_FLOOD_QUALITY_STYLE,
+  color: 'var(--accent-secondary)',
 };
 
 /** Local preview store that syncs split scrubber bars & timecode readouts without re-rendering TransportChassis */
@@ -1014,14 +1061,6 @@ export const TransportChassis: React.FC = React.memo(() => {
       ? 0
       : Math.min(VOLUME_STEPS, Math.max(1, Math.round(effectiveVolume * VOLUME_STEPS)));
 
-  const formatLabel = currentTrack
-    ? currentTrack.isPreviewOnly
-      ? 'PREVIEW'
-      : currentTrack.format
-        ? currentTrack.format.toUpperCase()
-        : currentTrack.provider.toUpperCase()
-    : 'IDLE';
-
   const applyLinearVolFromClientX = (clientX: number) => {
     const el = volRef.current;
     if (!el) return;
@@ -1198,6 +1237,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               type="button"
               onClick={() => void togglePlayPause()}
               aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-busy={isBuffering}
               title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
               style={{
                 width: 50,
@@ -1356,9 +1396,8 @@ export const TransportChassis: React.FC = React.memo(() => {
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <TeOledSpectrum isPlaying={isPlaying} />
-              <span className="font-mono" style={{ fontSize: 9, color: '#7b8696', letterSpacing: '0.08em' }}>
-                {formatLabel}
-              </span>
+              <QualityBadge className="font-mono" style={TE_QUALITY_STYLE} placement="up" align="right" />
+
             </div>
 
             {/* OLED Scrub Track */}
@@ -1663,6 +1702,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               type="button"
               onClick={() => void togglePlayPause()}
               aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-busy={isBuffering}
               className="font-pixel"
               style={{
                 height: 28,
@@ -1942,19 +1982,13 @@ export const TransportChassis: React.FC = React.memo(() => {
                   {currentTrack ? currentTrack.artistName : 'Pick a record'}
                 </span>
                 {currentTrack && (
-                  <span
+                  <QualityBadge
                     className="font-mono"
-                    style={{
-                      fontSize: 9,
-                      padding: '1px 5px',
-                      background: 'rgba(0,240,255,0.14)',
-                      border: '1px solid var(--accent-secondary)',
-                      color: 'var(--accent-secondary)',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {formatLabel}
-                  </span>
+                    style={PRISMATIC_QUALITY_STYLE}
+                    errorStyle={PRISMATIC_QUALITY_ERROR_STYLE}
+                    placement="up"
+                    align="left"
+                  />
                 )}
               </div>
             </div>
@@ -2005,6 +2039,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               type="button"
               onClick={() => void togglePlayPause()}
               aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-busy={isBuffering}
               style={{
                 width: 42,
                 height: 42,
@@ -2275,18 +2310,13 @@ export const TransportChassis: React.FC = React.memo(() => {
                 {currentTrack ? currentTrack.artistName : 'Drop a record'}
               </span>
               {currentTrack && (
-                <span
+                <QualityBadge
                   className="font-pixel"
-                  style={{
-                    fontSize: 8,
-                    padding: '2px 5px',
-                    background: 'var(--accent-secondary)',
-                    color: 'var(--bg-surface-solid)',
-                    flexShrink: 0,
-                  }}
-                >
-                  {formatLabel}
-                </span>
+                  style={RISO_QUALITY_STYLE}
+                  errorStyle={RISO_QUALITY_ERROR_STYLE}
+                  placement="up"
+                  align="left"
+                />
               )}
             </div>
           </div>
@@ -2364,6 +2394,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               type="button"
               onClick={() => void togglePlayPause()}
               aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-busy={isBuffering}
               style={{
                 width: 44,
                 height: 32,
@@ -2602,16 +2633,28 @@ export const TransportChassis: React.FC = React.memo(() => {
               </>
             )}
           </div>
-          <div
-            style={{
-              fontSize: 11.5,
-              color: 'rgba(250,246,238,0.62)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {currentTrack ? currentTrack.artistName : 'Explore Discover'}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span
+              style={{
+                fontSize: 11.5,
+                color: 'rgba(250,246,238,0.62)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                minWidth: 0,
+              }}
+            >
+              {currentTrack ? currentTrack.artistName : 'Explore Discover'}
+            </span>
+            {currentTrack && (
+              <QualityBadge
+                className="font-mono"
+                style={ART_FLOOD_QUALITY_STYLE}
+                actionStyle={ART_FLOOD_QUALITY_ACTION_STYLE}
+                placement="up"
+                align="left"
+              />
+            )}
           </div>
         </div>
       </div>
@@ -2657,6 +2700,7 @@ export const TransportChassis: React.FC = React.memo(() => {
           type="button"
           onClick={() => void togglePlayPause()}
           aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-busy={isBuffering}
           style={{
             width: 36,
             height: 36,

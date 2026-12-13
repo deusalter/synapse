@@ -6,6 +6,8 @@
   "platforms": ["windows"],
   "permissions": [
     "core:default",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",
@@ -20,6 +22,13 @@
     "core:window:allow-is-fullscreen",
     "core:window:allow-set-size",
     "core:window:allow-set-always-on-top",
+    "core:window:allow-set-min-size",
+    "core:window:allow-set-shadow",
+    "core:window:allow-maximize",
+    "core:window:allow-center",
+    "core:window:allow-inner-size",
+    "core:window:allow-outer-position",
+    "core:window:allow-current-monitor",
     "dialog:default",
     "opener:default"
   ]

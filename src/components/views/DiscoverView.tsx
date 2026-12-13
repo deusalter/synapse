@@ -27,6 +27,10 @@ import {
   releaseTypeLabel,
 } from './_shared';
 import { SpotifyHomeShelves } from './SpotifyHomeShelves';
+import { PersonalShelves } from './PersonalShelves';
+import { ListeningStats } from './ListeningStats';
+import { isPrivateMode } from '../../services/personalData';
+import { useDesktop } from '../../services/desktop';
 
 type SourceFilter = 'all' | 'local' | 'spotify' | 'netease' | 'deezer';
 
@@ -52,6 +56,7 @@ export const DiscoverView: React.FC = () => {
   const [scanningLocal, setScanningLocal] = useState(false);
   const [importingFiles, setImportingFiles] = useState(false);
   const [queueingFeatured, setQueueingFeatured] = useState(false);
+  const privateMode = useDesktop(s => s.status?.private ?? isPrivateMode());
 
   const playAlbum = usePlayerStore((s) => s.playAlbum);
   const playTrack = usePlayerStore((s) => s.playTrack);
@@ -428,8 +433,12 @@ export const DiscoverView: React.FC = () => {
         </div>
       </header>
 
-      {/* FROM YOUR SPOTIFY: personalized Spotify Home shelves (loads independently) */}
-      <SpotifyHomeShelves gap={24} />
+      {/* FROM YOUR SPOTIFY: personalized Spotify Home shelves (loads independently).
+          Private listening keeps personalized requests on this machine, so it's skipped. */}
+      {!privateMode && <SpotifyHomeShelves gap={24} />}
+
+      {/* FROM YOUR OWN SHELVES: local history, saved albums, on-device acoustic index */}
+      <PersonalShelves />
 
       {/* FEATURED ALBUM ROW + 3-ITEM SWITCHER */}
       {activeFeatured && (
@@ -922,6 +931,9 @@ export const DiscoverView: React.FC = () => {
           </div>
         </section>
       )}
+
+      {/* LISTENING LEDGER: stats, monthly recap, classified play history */}
+      <ListeningStats />
     </div>
   );
 };

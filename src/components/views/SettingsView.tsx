@@ -17,8 +17,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { AudioCaptureMode, NeteaseQrInit } from '../../types/synapse';
-import { bridge } from '../../services/bridge';
+import { bridge, isTauriRuntime } from '../../services/bridge';
 import { LastfmConnect } from './LastfmConnect';
+import { PlaybackSourceSettings } from './PlaybackSourceSettings';
+import { ListeningSettings, GlobalKeys, SystemSettings } from './DesktopSettings';
+import { AudioSettings } from './AudioSettings';
+import { SpotifyConnectionTest } from './SpotifyConnectionTest';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useVisualizerStore } from '../../stores/visualizerStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
@@ -75,13 +79,14 @@ function formatAudioCaptureLabel(raw: string): string {
 }
 
 /* Settings is split into segments so each page stays focused. */
-type SettingsSegment = 'connections' | 'customize' | 'playback' | 'shortcuts';
+type SettingsSegment = 'connections' | 'customize' | 'playback' | 'shortcuts' | 'system';
 
 const SETTINGS_SEGMENTS: Array<{ id: SettingsSegment; label: string; icon: React.ReactNode }> = [
   { id: 'connections', label: 'Connections', icon: <Plug size={13} /> },
   { id: 'customize', label: 'Customize', icon: <Palette size={13} /> },
   { id: 'playback', label: 'Playback', icon: <SlidersHorizontal size={13} /> },
   { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={13} /> },
+  { id: 'system', label: 'System', icon: <Activity size={13} /> },
 ];
 
 const SEGMENT_STORAGE_KEY = 'synapse.settings.segment';
@@ -653,6 +658,8 @@ export const SettingsView: React.FC = () => {
                     </div>
                   )}
 
+                  <SpotifyConnectionTest />
+
                   {spotifyMsg && (
                     <div
                       className="font-mono"
@@ -920,6 +927,10 @@ export const SettingsView: React.FC = () => {
               </div>
             )}
 
+            <PlaybackSourceSettings />
+            <ListeningSettings />
+            {isTauriRuntime() && <AudioSettings />}
+
             <div
               style={{
                 display: 'flex',
@@ -1011,10 +1022,12 @@ export const SettingsView: React.FC = () => {
 
         )}
 
+        {shownSegment === 'system' && <SystemSettings />}
         {/* KEYBOARD SHORTCUTS */}
         {shownSegment === 'shortcuts' && (
           <section className="print-plate" style={{ padding: 20 }}>
             {renderSectionHeader('Keyboard Shortcuts')}
+            <GlobalKeys />
 
             <div
               style={{

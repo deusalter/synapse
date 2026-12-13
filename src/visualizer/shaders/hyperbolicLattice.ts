@@ -60,27 +60,34 @@ KifsParams buildKifsParams() {
     return kp;
 }
 
+// One Knighty KIFS fold: rotate BEFORE abs/octahedral sort, then scale with a true Menger z-wrap
+vec3 kifsFold(vec3 p, KifsParams kp) {
+    p.xy = kp.mA * p.xy;
+    p.yz = kp.mB * p.yz;
+
+    p = abs(p);
+    if (p.x < p.y) p.xy = p.yx;
+    if (p.x < p.z) p.xz = p.zx;
+    if (p.y < p.z) p.yz = p.zy;
+
+    p = p * kp.scale - kp.offsetScaled;
+    if (p.z < kp.negHalfZFold) {
+        p.z += kp.zFold;
+    }
+    return p;
+}
+
+vec3 kifsTwist(vec3 p, KifsParams kp) {
+    p.xy = rot2(kp.twistAmp * sin(u_macro.y + p.z * 0.42)) * p.xy;
+    return p;
+}
+
 // Fast distance-only KIFS evaluator for march steps, normals, and AO (skips trap & log2)
 float mapKIFSDist(vec3 p, KifsParams kp) {
-    float twist = kp.twistAmp * sin(u_macro.y + p.z * 0.42);
-    p.xy = rot2(twist) * p.xy;
-
-    // Fixed 7 Knighty KIFS iterations (rotate BEFORE abs/octahedral sort + true Menger z-wrap)
+    p = kifsTwist(p, kp);
     for (int i = 0; i < 7; i++) {
-        p.xy = kp.mA * p.xy;
-        p.yz = kp.mB * p.yz;
-
-        p = abs(p);
-        if (p.x < p.y) p.xy = p.yx;
-        if (p.x < p.z) p.xz = p.zx;
-        if (p.y < p.z) p.yz = p.zy;
-
-        p = p * kp.scale - kp.offsetScaled;
-        if (p.z < kp.negHalfZFold) {
-            p.z += kp.zFold;
-        }
+        p = kifsFold(p, kp);
     }
-
     vec3 q = abs(p) - vec3(1.06);
     float boxDist = length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
     return boxDist * kp.invScale7;
@@ -88,24 +95,10 @@ float mapKIFSDist(vec3 p, KifsParams kp) {
 
 // Orbit-trap evaluator called ONCE only on ray hit
 float evalKIFSTrap(vec3 p, KifsParams kp) {
-    float twist = kp.twistAmp * sin(u_macro.y + p.z * 0.42);
-    p.xy = rot2(twist) * p.xy;
-
+    p = kifsTwist(p, kp);
     float trap = 1e6;
     for (int i = 0; i < 7; i++) {
-        p.xy = kp.mA * p.xy;
-        p.yz = kp.mB * p.yz;
-
-        p = abs(p);
-        if (p.x < p.y) p.xy = p.yx;
-        if (p.x < p.z) p.xz = p.zx;
-        if (p.y < p.z) p.yz = p.zy;
-
-        p = p * kp.scale - kp.offsetScaled;
-        if (p.z < kp.negHalfZFold) {
-            p.z += kp.zFold;
-        }
-
+        p = kifsFold(p, kp);
         trap = min(trap, dot(p, p));
     }
     return clamp(log2(max(trap, 1e-4) + 1.0) * 0.34, 0.0, 1.0);
@@ -162,13 +155,15 @@ void main() {
     float fov = mix(1.38, 1.22, clamp(u_timbre.w * 0.6 + u_onsets.x * 0.25, 0.0, 1.0));
     vec3 rd = normalize(screen.x * uu + screen.y * vv + fov * ww);
 
-    // Bounded 48-step raymarcher with adaptive epsilon for razor-sharp KIFS geometry
+    // Bounded raymarcher (48 steps, fewer in low-power mode) with adaptive epsilon for razor-sharp KIFS geometry
+    int maxSteps = int(u_quality.y);
     float t = 0.05;
     float minDist = 1e5;
     float glowAccum = 0.0;
     bool hit = false;
 
     for (int i = 0; i < 48; i++) {
+        if (i >= maxSteps) break;
         vec3 p = ro + rd * t;
         float d = mapKIFSDist(p, kp);
         minDist = min(minDist, d);
@@ -232,11 +227,10 @@ void main() {
 
 export const LATTICE_COMPOSITE_FRAG = buildFragmentShader(`
 uniform sampler2D u_raymarchTex;
-uniform vec2 u_rayTexel;
 
 void main() {
     vec2 uv = v_uv;
-    vec2 tx = u_rayTexel;
+    vec2 tx = 1.0 / vec2(textureSize(u_raymarchTex, 0));
 
     vec4 c  = texture(u_raymarchTex, uv);
     vec4 tl = texture(u_raymarchTex, uv + vec2(-tx.x,  tx.y));

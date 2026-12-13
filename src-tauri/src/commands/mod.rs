@@ -1,4 +1,10 @@
+mod playback;
+mod gapless;
+pub mod listening;
+pub mod queue;
+
 use crate::audio::AudioEngine;
+use crate::models::PlaybackSource;
 use crate::db::Database;
 use crate::integrations::smtc::SmtcCommand;
 use crate::integrations::IntegrationsHub;
@@ -13,7 +19,6 @@ use crate::providers::spotify::{SessionHealth, KV_SPOTIFY_LAST_SYNC_KEY};
 
 const SPOTIFY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(60);
 use crate::providers::{local, ProviderHub};
-use rand::Rng;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,9 +39,13 @@ struct PlaybackRuntime {
     spotify_anchor_pos_ms: u64,
     spotify_anchor_instant: Option<Instant>,
     last_session_save: Instant,
+    /// Queue states before recent edits, newest last (see `queue::QueueUndo`).
+    queue_undo: Vec<queue::QueueUndo>,
 }
 
 pub struct AppState {
+    gapless: gapless::GaplessPlanner,
+    activity: listening::Activity,
     pub db: Arc<Database>,
     pub audio: Arc<AudioEngine>,
     pub providers: Arc<ProviderHub>,
@@ -101,6 +110,8 @@ impl AppState {
         restored.is_buffering = false;
 
         let state = Arc::new(Self {
+            gapless: gapless::GaplessPlanner::default(),
+            activity: listening::Activity::new(&db),
             db,
             audio,
             providers,
@@ -111,6 +122,7 @@ impl AppState {
                 spotify_anchor_pos_ms: 0,
                 spotify_anchor_instant: None,
                 last_session_save: Instant::now(),
+                queue_undo: Vec::new(),
             }),
             app_handle: Mutex::new(None),
             play_gen: Arc::new(AtomicU64::new(0)),
@@ -122,6 +134,15 @@ impl AppState {
             spotify_listen: Mutex::new(None),
         });
         let _ = state.self_weak.set(Arc::downgrade(&state));
+
+        let weak = Arc::downgrade(&state);
+        state.audio.set_gapless_handoff_callback(Arc::new(move |token| {
+            if let Some(st) = weak.upgrade() {
+                tauri::async_runtime::spawn(async move {
+                    st.handle_gapless_handoff(token).await;
+                });
+            }
+        }));
 
         // Wire natural track-ended auto-advance callback
         let weak = Arc::downgrade(&state);
@@ -137,23 +158,31 @@ impl AppState {
     }
 
     pub fn attach_app(self: &Arc<Self>, app: AppHandle) {
+        use crate::audio::{commands as output_commands, settings::OutputRole};
+        output_commands::init(Arc::clone(&self.db), Some(app.clone()));
+        let weak = Arc::downgrade(self);
+        output_commands::set_device_lost_handler(Arc::new(move |role, _| {
+            let Some(st) = weak.upgrade() else {return};
+            tauri::async_runtime::spawn(async move {
+                let active = st.runtime.lock().is_ok_and(|rt| rt.snapshot.is_playing &&
+                    matches!((rt.backend, role), (ActiveBackend::Decoder, OutputRole::Local) |
+                        (ActiveBackend::Spotify, OutputRole::Spotify)));
+                if active && crate::audio::output::is_held(role) {
+                    st.pause_playback().await;
+                    st.emit_toast("warn", "Output disconnected. Press Play to continue on the available device.");
+                }
+            });
+        }));
         if let Ok(mut guard) = self.app_handle.lock() {
             *guard = Some(app.clone());
         }
 
-        // Restore cached Spotify Premium session silently in background
+        // Share the reconnect lock with Play so a slow startup never replaces a live player.
         let st_spotify = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            match st_spotify.providers.spotify.try_restore_session(&st_spotify.db).await {
-                Ok(true) => {
-                    info!("Restored cached Spotify Premium session on boot");
-                    st_spotify.spawn_spotify_event_listener();
-                    st_spotify.emit_provider_status().await;
-                    st_spotify.spawn_spotify_library_sync(false);
-                    st_spotify.spawn_saved_album_prewarmer(Duration::from_secs(4));
-                }
-                Ok(false) => {}
-                Err(e) => warn!("Spotify session restore skipped: {e}"),
+            if st_spotify.ensure_spotify_session(false).await {
+                st_spotify.spawn_spotify_library_sync(false);
+                st_spotify.spawn_saved_album_prewarmer(Duration::from_secs(4));
             }
         });
 
@@ -288,7 +317,7 @@ impl AppState {
                         }
                         PlayerEvent::TimeToPreloadNextTrack { .. } => {
                             let next_uri = st.runtime.lock().ok().and_then(|rt| {
-                                let next_idx = rt.snapshot.queue_index + 1;
+                                let next_idx = queue::peek_next(&rt.snapshot)?;
                                 rt.snapshot.queue.get(next_idx).and_then(|tr| {
                                     if tr.provider == ProviderKind::Spotify {
                                         Some(
@@ -305,11 +334,19 @@ impl AppState {
                                 st.providers.spotify.preload_uri(&uri).await;
                             }
                         }
-                        PlayerEvent::Unavailable { .. } => {
+                        PlayerEvent::Unavailable { track_id, .. } => {
                             let mut should_broadcast = false;
                             let err_msg = "Spotify track is unavailable for playback".to_string();
                             if let Ok(mut rt) = st.runtime.lock() {
-                                if rt.backend == ActiveBackend::Spotify {
+                                // A preload failure arrives on the current play request,
+                                // but its track ID belongs to the upcoming recording.
+                                let current = rt.snapshot.current_track.as_ref();
+                                if rt.backend == ActiveBackend::Spotify
+                                    && current.and_then(spotify_track_uri) == track_id.to_uri().ok()
+                                {
+                                    rt.snapshot.preview_available = current.is_some_and(playback::can_preview);
+                                    rt.snapshot.playback_path = None;
+                                    rt.backend = ActiveBackend::None;
                                     rt.snapshot.is_playing = false;
                                     rt.snapshot.is_buffering = false;
                                     rt.spotify_anchor_instant = None;
@@ -318,6 +355,8 @@ impl AppState {
                                 }
                             }
                             if should_broadcast {
+                                st.note_error(&err_msg);
+                                st.checkpoint_pass(true, false);
                                 let snap = st.snapshot();
                                 st.broadcast_playback(&snap);
                                 st.emit_toast("warn", &err_msg);
@@ -446,6 +485,8 @@ impl AppState {
     }
 
     pub fn flush_session(&self) {
+        if self.is_private() { return; }
+        self.checkpoint_pass(false, false);
         if let Ok(mut rt) = self.runtime.lock() {
             match rt.backend {
                 ActiveBackend::Decoder => {
@@ -475,6 +516,7 @@ impl AppState {
 
     pub fn shutdown(&self) {
         self.flush_session();
+        self.gapless_invalidate();
         if self.shutdown_done.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -595,6 +637,10 @@ impl AppState {
             return Err("HTTP audio stream returned empty payload".to_string());
         }
 
+        let hint = self.runtime.lock().ok().and_then(|rt| {
+            let t = rt.snapshot.current_track.as_ref()?;
+            (t.provider == ProviderKind::Netease).then(|| (t.id.clone(), t.album_id.clone()))
+        });
         let audio = Arc::clone(&self.audio);
         let play_gen = Arc::clone(&self.play_gen);
         let start_lock = Arc::clone(&self.decoder_start_lock);
@@ -603,6 +649,7 @@ impl AppState {
             if play_gen.load(Ordering::Acquire) != my_gen {
                 return Ok(None);
             }
+            if let Some((key, album)) = hint { audio.set_stream_track_hint(Some(key), album); }
             audio
                 .play_bytes(bytes, &url, content_type.as_deref(), seed)
                 .map(Some)
@@ -643,6 +690,8 @@ impl AppState {
                 SmtcCommand::Next => st.next_track_inner().await,
                 SmtcCommand::Previous => st.prev_track_inner().await,
                 SmtcCommand::Stop => {
+                    st.gapless_invalidate();
+                    st.checkpoint_pass(true, false);
                     let stop_gen = st.play_gen.fetch_add(1, Ordering::SeqCst) + 1;
                     st.stop_audio_if_current(stop_gen).await;
                     let _ = st.providers.spotify.stop().await;
@@ -682,7 +731,10 @@ impl AppState {
                 let _ = app.emit("synapse://playback-state", snap);
             }
         }
-        self.integrations.on_playback_snapshot(snap);
+        if !self.is_private() {
+            self.observe_pass(snap);
+            self.integrations.on_playback_snapshot(snap);
+        }
     }
 
     pub async fn emit_provider_status(&self) {
@@ -727,6 +779,15 @@ impl AppState {
 
         if let Ok(mut rt) = self.runtime.lock() {
             rt.snapshot.audio_capture_active = self.audio.active_capture_label();
+            if let Some(path) = rt.snapshot.playback_path.as_mut() {
+                use crate::audio::settings::{live, OutputRole};
+                let role = if path.source == PlaybackSource::Spotify { OutputRole::Spotify } else { OutputRole::Local };
+                let output = live().output_status(role);
+                if output.open {
+                    path.output_device = output.device;
+                    path.output_sample_rate = output.sample_rate;
+                }
+            }
 
             match rt.backend {
                 ActiveBackend::Decoder => {
@@ -778,7 +839,8 @@ impl AppState {
         if let Some(ref snap) = maybe_snap {
             self.broadcast_playback(snap);
         }
-        if save_due {
+        if save_due && !self.is_private() {
+            self.checkpoint_pass(false, false);
             let db = Arc::clone(&self.db);
             let snap_to_save = maybe_snap.unwrap_or_else(|| self.snapshot());
             tokio::task::spawn_blocking(move || {
@@ -808,7 +870,7 @@ impl AppState {
         let Some(listen) = self.spotify_listen.lock().ok().and_then(|mut g| g.take()) else {
             return;
         };
-        if listen.played_ms < crate::providers::spotify_report::MIN_REPORTED_MS {
+        if self.is_private() || listen.played_ms < crate::providers::spotify_report::MIN_REPORTED_MS {
             return;
         }
         if self.db.get_kv(KV_SPOTIFY_REPORT_PLAYS).as_deref() == Some("0") {
@@ -832,6 +894,7 @@ impl AppState {
     }
 
     async fn handle_track_ended(&self) -> Result<(), String> {
+        self.checkpoint_pass(true, true);
         self.finish_spotify_listen(true);
         let (repeat, queue_len, idx) = {
             let rt = self.runtime.lock().map_err(|e| e.to_string())?;
@@ -869,33 +932,40 @@ impl AppState {
 
     async fn start_playing_resolved_at(
         &self,
-        mut track: Track,
+        track: Track,
         resume_pos_ms: u64,
     ) -> Result<PlaybackSnapshot, String> {
+        self.start_playback(track, resume_pos_ms, false).await
+    }
+
+    async fn start_playback(
+        &self,
+        mut track: Track,
+        resume_pos_ms: u64,
+        preview: bool,
+    ) -> Result<PlaybackSnapshot, String> {
         let my_gen = self.play_gen.fetch_add(1, Ordering::SeqCst) + 1;
-
-        let prev_backend = self
-            .runtime
-            .lock()
-            .map(|rt| rt.backend)
-            .unwrap_or(ActiveBackend::None);
-
-        // Only stop the local decoder if it was actually active (avoids blocking spawn on every Spotify click!)
-        if prev_backend == ActiveBackend::Decoder {
+        self.gapless_invalidate();
+        self.checkpoint_pass(true, false);
+        let (prev_backend, pending) = {
+            let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
+            let old = (rt.backend, rt.snapshot.is_buffering);
+            rt.backend = ActiveBackend::None;
+            rt.spotify_anchor_instant = None;
+            old
+        };
+        if prev_backend == ActiveBackend::Decoder || pending {
             self.stop_audio_if_current(my_gen).await;
-            if self.is_play_gen_stale(my_gen) {
-                return Ok(self.snapshot());
-            }
         }
-        // Only stop Spotify when switching AWAY from Spotify — when playing another Spotify track,
-        // `active.player.load()` replaces the stream directly with zero teardown gap!
-        if prev_backend == ActiveBackend::Spotify
-            && matches!(track.provider, ProviderKind::Local | ProviderKind::Netease)
-        {
+        // An explicit local selection or a catalog lookup can change backends.
+        // Stop the old stream before opening the decoder, including a pending load.
+        let switching = prev_backend == ActiveBackend::Spotify
+            && (preview || track.provider != ProviderKind::Spotify);
+        if !self.is_play_gen_stale(my_gen) && (pending || switching) {
             let _ = self.providers.spotify.stop().await;
-            if self.is_play_gen_stale(my_gen) {
-                return Ok(self.snapshot());
-            }
+        }
+        if self.is_play_gen_stale(my_gen) {
+            return Ok(self.snapshot());
         }
 
         // Hydrate favorite state
@@ -923,6 +993,8 @@ impl AppState {
                     return Ok(rt.snapshot.clone());
                 }
                 rt.snapshot.current_track = Some(track.clone());
+                rt.snapshot.playback_path = None;
+                rt.snapshot.preview_available = false;
                 rt.snapshot.is_buffering = true;
                 rt.snapshot.is_playing = false;
                 rt.snapshot.position_ms = initial_pos_ms;
@@ -937,237 +1009,28 @@ impl AppState {
             }
         }
 
-        let seed = Self::compute_track_seed(&track);
-        let mut backend_used = ActiveBackend::None;
-        let mut resolved_duration_ms = track.duration_ms;
-        let mut play_error: Option<String> = None;
-
-        match track.provider {
-            ProviderKind::Local => {
-                let path = track
-                    .stream_uri
-                    .clone()
-                    .ok_or_else(|| "Local track missing file path".to_string())?;
-                match self.play_local_guarded(path, seed, my_gen).await {
-                    Ok(Some(dur)) => {
-                        if dur > 0 {
-                            resolved_duration_ms = dur;
-                        }
-                        backend_used = ActiveBackend::Decoder;
-                    }
-                    Ok(None) => return Ok(self.snapshot()),
-                    Err(e) => play_error = Some(e),
-                }
-            }
-            ProviderKind::Spotify => {
-                let uri = track
-                    .stream_uri
-                    .clone()
-                    .unwrap_or_else(|| format!("spotify:track:{}", track.provider_id));
-                let connected = self.ensure_spotify_session(false).await;
-                if self.is_play_gen_stale(my_gen) {
-                    return Ok(self.snapshot());
-                }
-                if connected {
-                    let (vol, muted) = if let Ok(mut rt) = self.runtime.lock() {
-                        if !self.is_play_gen_stale(my_gen) {
-                            rt.backend = ActiveBackend::Spotify;
-                            rt.spotify_anchor_pos_ms = initial_pos_ms;
-                            rt.spotify_anchor_instant = None;
-                        }
-                        (rt.snapshot.volume, rt.snapshot.muted)
-                    } else {
-                        (0.8, false)
-                    };
-                    match self
-                        .providers
-                        .spotify
-                        .play_uri_at(&uri, initial_pos_ms as u32)
-                        .await
-                    {
-                        Ok(()) => {
-                            if self.is_play_gen_stale(my_gen) {
-                                return Ok(self.snapshot());
-                            }
-                            let _ = self
-                                .providers
-                                .spotify
-                                .set_volume(if muted { 0.0 } else { vol })
-                                .await;
-                            backend_used = ActiveBackend::Spotify;
-                        }
-                        Err(e) => play_error = Some(e),
-                    }
-                } else if let Some(ref preview) = track.preview_url {
-                    match self
-                        .play_http_url_guarded(preview.clone(), seed, my_gen)
-                        .await
-                    {
-                        Ok(Some(dur)) => {
-                            if dur > 0 {
-                                resolved_duration_ms = dur;
-                            }
-                            track.is_preview_only = true;
-                            backend_used = ActiveBackend::Decoder;
-                        }
-                        Ok(None) => return Ok(self.snapshot()),
-                        Err(e) => play_error = Some(e),
-                    }
-                } else {
-                    play_error = Some(
-                        "Connect Spotify Premium in Integrations to stream full Spotify tracks"
-                            .to_string(),
-                    );
-                }
-            }
-            ProviderKind::Netease => {
-                match self
-                    .providers
-                    .netease
-                    .get_song_url(&track.provider_id)
-                    .await
-                {
-                    Ok(Some(url)) => {
-                        if self.is_play_gen_stale(my_gen) {
-                            return Ok(self.snapshot());
-                        }
-                        match self.play_http_url_guarded(url, seed, my_gen).await {
-                            Ok(Some(dur)) => {
-                                if dur > 0 {
-                                    resolved_duration_ms = dur;
-                                }
-                                backend_used = ActiveBackend::Decoder;
-                            }
-                            Ok(None) => return Ok(self.snapshot()),
-                            Err(e) => play_error = Some(e),
-                        }
-                    }
-                    Ok(None) => {
-                        play_error = Some(
-                            "NetEase track requires VIP login or is unavailable in this region"
-                                .to_string(),
-                        );
-                    }
-                    Err(e) => play_error = Some(e),
-                }
-            }
-            ProviderKind::Deezer | ProviderKind::Musicbrainz => {
-                // Auto-upgrade Deezer/MusicBrainz catalog tracks to full 320kbps Spotify playback
-                // whenever Spotify Premium is connected.
-                let sp_connected = self.ensure_spotify_session(false).await;
-                if self.is_play_gen_stale(my_gen) {
-                    return Ok(self.snapshot());
-                }
-                if sp_connected {
-                    if let Some(sp_uri) = self
-                        .providers
-                        .spotify
-                        .resolve_track_uri_with_db(&self.db, &track.artist_name, &track.title)
-                        .await
-                    {
-                        if self.is_play_gen_stale(my_gen) {
-                            return Ok(self.snapshot());
-                        }
-                        let (vol, muted) = if let Ok(mut rt) = self.runtime.lock() {
-                            if !self.is_play_gen_stale(my_gen) {
-                                rt.backend = ActiveBackend::Spotify;
-                                rt.spotify_anchor_pos_ms = initial_pos_ms;
-                                rt.spotify_anchor_instant = None;
-                            }
-                            (rt.snapshot.volume, rt.snapshot.muted)
-                        } else {
-                            (0.8, false)
-                        };
-                        match self
-                            .providers
-                            .spotify
-                            .play_uri_at(&sp_uri, initial_pos_ms as u32)
-                            .await
-                        {
-                            Ok(()) => {
-                                if self.is_play_gen_stale(my_gen) {
-                                    return Ok(self.snapshot());
-                                }
-                                let _ = self
-                                    .providers
-                                    .spotify
-                                    .set_volume(if muted { 0.0 } else { vol })
-                                    .await;
-                                track.is_preview_only = false;
-                                track.format = Some("OGG 320".to_string());
-                                track.bitrate_kbps = Some(320);
-                                track.stream_uri = Some(sp_uri);
-                                backend_used = ActiveBackend::Spotify;
-                            }
-                            Err(e) => {
-                                warn!("Spotify auto-upgrade playback fallback to preview: {e}");
-                            }
-                        }
-                    }
-                }
-
-                // Fallback to Deezer 30s preview stream if Spotify is disconnected or unmatched
-                if backend_used == ActiveBackend::None {
-                    if let Some(ref preview) = track.preview_url {
-                        if !preview.is_empty() {
-                            let mut attempt = self
-                                .play_http_url_guarded(preview.clone(), seed, my_gen)
-                                .await;
-                            // Stored Deezer preview links expire after ~15 minutes: fetch a fresh one.
-                            if attempt.is_err() && track.provider == ProviderKind::Deezer {
-                                if let Some(fresh) = crate::providers::discovery::fresh_deezer_preview_url(
-                                    &self.providers.http,
-                                    &track.provider_id,
-                                )
-                                .await
-                                {
-                                    if self.is_play_gen_stale(my_gen) {
-                                        return Ok(self.snapshot());
-                                    }
-                                    track.preview_url = Some(fresh.clone());
-                                    attempt = self.play_http_url_guarded(fresh, seed, my_gen).await;
-                                }
-                            }
-                            match attempt
-                            {
-                                Ok(Some(dur)) => {
-                                    if dur > 0 {
-                                        resolved_duration_ms = dur;
-                                    }
-                                    track.is_preview_only = true;
-                                    backend_used = ActiveBackend::Decoder;
-                                }
-                                Ok(None) => return Ok(self.snapshot()),
-                                Err(e) => play_error = Some(e),
-                            }
-                        } else {
-                            play_error = Some(
-                                "No direct stream preview available — connect Spotify Premium or scan local FLAC/MP3 files"
-                                    .to_string(),
-                            );
-                        }
-                    } else {
-                        play_error = Some(
-                            "No direct stream preview available for this catalog track".to_string(),
-                        );
-                    }
-                }
-            }
-        }
-
+        let result = self
+            .start_source(&mut track, initial_pos_ms, my_gen, preview)
+            .await;
         if self.is_play_gen_stale(my_gen) {
             return Ok(self.snapshot());
         }
+        let (backend_used, resolved_duration_ms, playback_path, play_error) = match result {
+            Ok((path, duration)) => {
+                let backend = match path.source {
+                    PlaybackSource::Spotify => ActiveBackend::Spotify,
+                    _ => ActiveBackend::Decoder,
+                };
+                (backend, duration, Some(path), None)
+            }
+            Err(error) => (ActiveBackend::None, track.duration_ms, None, Some(error)),
+        };
 
         // Apply session-resume seek immediately on Decoder backend so restored playback resumes at saved position
-        let effective_start_ms = if resume_pos_ms > 0 {
-            if resolved_duration_ms > 0 && resume_pos_ms >= resolved_duration_ms {
-                0
-            } else {
-                resume_pos_ms
-            }
-        } else {
+        let effective_start_ms = if resolved_duration_ms > 0 && initial_pos_ms >= resolved_duration_ms {
             0
+        } else {
+            initial_pos_ms
         };
 
         if play_error.is_none() && backend_used == ActiveBackend::Decoder && effective_start_ms > 0
@@ -1177,12 +1040,9 @@ impl AppState {
             }
         }
 
-        let history_track = if play_error.is_none() {
-            Some(track.clone())
-        } else {
-            None
-        };
+        if let Some(ref error) = play_error { self.note_error(error); }
         let local_art_target = if play_error.is_none()
+            && !self.is_private()
             && track.provider == ProviderKind::Local
             && track.public_artwork_url.is_none()
         {
@@ -1197,7 +1057,7 @@ impl AppState {
 
         // A new play ends whatever listen was running; start counting the new one.
         self.finish_spotify_listen(false);
-        if backend_used == ActiveBackend::Spotify && play_error.is_none() {
+        if backend_used == ActiveBackend::Spotify && play_error.is_none() && !self.is_private() {
             if let Some(track_uri) = spotify_track_uri(&track) {
                 let shuffle = self.runtime.lock().map(|rt| rt.snapshot.shuffle).unwrap_or(false);
                 if let Ok(mut g) = self.spotify_listen.lock() {
@@ -1219,42 +1079,24 @@ impl AppState {
                     return Ok(rt.snapshot.clone());
                 }
                 rt.backend = backend_used;
+                rt.snapshot.playback_path = playback_path;
+                rt.snapshot.preview_available = play_error.is_some() && playback::can_preview(&track);
                 rt.snapshot.current_track = Some(track);
                 rt.snapshot.duration_ms = resolved_duration_ms;
                 rt.snapshot.audio_capture_active = self.audio.active_capture_label();
                 rt.snapshot.error = play_error.clone();
+                rt.snapshot.position_ms = effective_start_ms;
+                rt.snapshot.is_buffering = false;
+                rt.snapshot.is_playing = play_error.is_none();
                 if backend_used == ActiveBackend::Spotify {
-                    // Only wait in buffering if PlayerEvent::Playing hasn't already fired from cache
-                    if play_error.is_some() {
-                        rt.snapshot.is_buffering = false;
-                        rt.snapshot.is_playing = false;
-                        rt.spotify_anchor_instant = None;
-                    } else if rt.spotify_anchor_instant.is_none() {
-                        rt.snapshot.position_ms = effective_start_ms;
-                        rt.spotify_anchor_pos_ms = effective_start_ms;
-                        rt.snapshot.is_buffering = true;
-                        rt.snapshot.is_playing = false;
-                    }
-                } else {
-                    rt.snapshot.position_ms = effective_start_ms;
-                    rt.snapshot.is_buffering = false;
-                    rt.snapshot.is_playing = play_error.is_none();
-                    rt.spotify_anchor_instant = None;
+                    rt.spotify_anchor_pos_ms = effective_start_ms;
+                    rt.spotify_anchor_instant = Some(Instant::now());
                 }
 
-                if play_error.is_none() && !rt.snapshot.shuffle {
-                    let len = rt.snapshot.queue.len();
-                    if len > 0 {
-                        let next_idx = if rt.snapshot.queue_index + 1 < len {
-                            Some(rt.snapshot.queue_index + 1)
-                        } else if rt.snapshot.repeat_mode == RepeatMode::All && len > 1 {
-                            Some(0)
-                        } else {
-                            None
-                        };
-                        next_track_for_preload =
-                            next_idx.and_then(|i| rt.snapshot.queue.get(i).cloned());
-                    }
+                if play_error.is_none() {
+                    // Shuffle is the queue order itself, so the next entry is known.
+                    next_track_for_preload = queue::peek_next(&rt.snapshot)
+                        .and_then(|i| rt.snapshot.queue.get(i).cloned());
                 }
 
                 rt.snapshot.clone()
@@ -1265,15 +1107,10 @@ impl AppState {
 
         self.broadcast_playback(&snap);
 
-        // Offload SQLite writes (history + session persistence) to a background blocking task
-        // so `play_track` IPC returns IMMEDIATELY without waiting on disk I/O!
-        {
+        if !self.is_private() {
             let db = Arc::clone(&self.db);
             let snap_for_db = snap.clone();
             tokio::task::spawn_blocking(move || {
-                if let Some(ref tr) = history_track {
-                    let _ = db.record_history(tr);
-                }
                 let _ = db.save_session(&snap_for_db);
             });
         }
@@ -1285,6 +1122,7 @@ impl AppState {
             let integrations = Arc::clone(&self.integrations);
             let play_gen = Arc::clone(&self.play_gen);
             let snap_clone = snap.clone();
+            let owner = self.self_weak.get().cloned();
             tauri::async_runtime::spawn(async move {
                 if let Some(url) = providers
                     .resolve_public_artwork_url(&db, &artist, &album)
@@ -1297,13 +1135,16 @@ impl AppState {
                     if let Some(ref mut tr) = updated.current_track {
                         if tr.id == track_id {
                             tr.public_artwork_url = Some(url);
-                            integrations.discord.update_presence(&updated);
+                            if owner.and_then(|s| s.upgrade()).is_some_and(|st| !st.is_private()) {
+                                integrations.discord.update_presence(&updated);
+                            }
                         }
                     }
                 }
             });
         }
 
+        if backend_used == ActiveBackend::Decoder { self.gapless_refresh(); }
         // Eagerly preload next Spotify track & pre-warm next track's lyrics in background
         // so even immediate manual skips have 0ms track gap and 0ms cached lyrics!
         if let Some(next_tr) = next_track_for_preload {
@@ -1330,10 +1171,14 @@ impl AppState {
                             next_tr.provider,
                             ProviderKind::Deezer | ProviderKind::Musicbrainz
                         ) {
-                            providers
-                                .spotify
-                                .resolve_track_uri_with_db(&db, &next_tr.artist_name, &next_tr.title)
-                                .await
+                            let preference = db.get_settings().playback_preference;
+                            let local = playback::local_match(&db, &next_tr).await;
+                            if local.as_ref().is_some_and(|t| crate::providers::playback::local_first(&preference, t)) {
+                                None
+                            } else {
+                                playback::spotify_match(&db, &providers, &next_tr).await
+                                    .ok().flatten().as_ref().and_then(spotify_track_uri)
+                            }
                         } else {
                             None
                         };
@@ -1364,25 +1209,48 @@ impl AppState {
         track: Track,
         queue: Option<Vec<Track>>,
         start_index: Option<usize>,
+        position_ms: u64,
     ) -> Result<PlaybackSnapshot, String> {
-        {
-            let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
-            if let Some(q) = queue {
-                let idx = start_index.unwrap_or(0).min(q.len().saturating_sub(1));
-                rt.snapshot.queue = q;
-                rt.snapshot.queue_index = idx;
-            } else if rt.snapshot.queue.is_empty() {
-                rt.snapshot.queue = vec![track.clone()];
-                rt.snapshot.queue_index = 0;
-            } else if let Some(found) = rt.snapshot.queue.iter().position(|t| t.id == track.id) {
-                rt.snapshot.queue_index = found;
-            } else {
-                let insert_at = (rt.snapshot.queue_index + 1).min(rt.snapshot.queue.len());
-                rt.snapshot.queue.insert(insert_at, track.clone());
-                rt.snapshot.queue_index = insert_at;
+        let track = match queue.filter(|q| !q.is_empty()) {
+            Some(q) => {
+                let idx = start_index
+                    .or_else(|| q.iter().position(|t| t.id == track.id))
+                    .unwrap_or(0);
+                // Replacing the queue is an edit: Undo brings the old one back.
+                let snap = self.edit_queue(|s| {
+                    queue::replace(s, q, idx, &mut rand::thread_rng())
+                });
+                snap.queue.get(snap.queue_index).cloned().unwrap_or(track)
             }
+            None => {
+                let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
+                queue::play_single(&mut rt.snapshot, track)
+            }
+        };
+        self.start_playing_resolved_at(track, position_ms).await
+    }
+
+    async fn pause_playback(&self) {
+        let (backend, generation) = match self.runtime.lock() {
+            Ok(rt) if rt.snapshot.is_playing => (rt.backend,self.play_gen.load(Ordering::Acquire)),
+            _ => return
+        };
+        match backend {
+            ActiveBackend::Decoder => self.audio.pause(),
+            ActiveBackend::Spotify => { let _ = self.providers.spotify.pause().await; }
+            ActiveBackend::None => return,
         }
-        self.start_playing_resolved(track).await
+        if let Ok(mut rt) = self.runtime.lock() {
+            if self.is_play_gen_stale(generation) { return; }
+            if backend == ActiveBackend::Spotify {
+                if let Some(anchor) = rt.spotify_anchor_instant.take() {
+                    rt.spotify_anchor_pos_ms += anchor.elapsed().as_millis() as u64;
+                    rt.snapshot.position_ms = rt.spotify_anchor_pos_ms;
+                }
+            }
+            rt.snapshot.is_playing = false;
+        }
+        self.broadcast_playback(&self.snapshot());
     }
 
     pub async fn toggle_play_pause_inner(&self) -> Result<PlaybackSnapshot, String> {
@@ -1404,26 +1272,13 @@ impl AppState {
         }
 
         if is_playing {
-            match backend {
-                ActiveBackend::Decoder => self.audio.pause(),
-                ActiveBackend::Spotify => {
-                    let _ = self.providers.spotify.pause().await;
-                }
-                ActiveBackend::None => {}
-            }
-            if let Ok(mut rt) = self.runtime.lock() {
-                if backend == ActiveBackend::Spotify {
-                    if let Some(anchor) = rt.spotify_anchor_instant.take() {
-                        rt.spotify_anchor_pos_ms += anchor.elapsed().as_millis() as u64;
-                        rt.snapshot.position_ms = rt.spotify_anchor_pos_ms;
-                    }
-                }
-                rt.snapshot.is_playing = false;
-            }
+            self.pause_playback().await;
+            return Ok(self.snapshot());
         } else {
             match backend {
                 ActiveBackend::Decoder => self.audio.resume(),
                 ActiveBackend::Spotify => {
+                    crate::audio::output::release_hold(crate::audio::settings::OutputRole::Spotify);
                     let _ = self.providers.spotify.resume().await;
                 }
                 ActiveBackend::None => {}
@@ -1444,59 +1299,28 @@ impl AppState {
     pub async fn next_track_inner(&self) -> Result<PlaybackSnapshot, String> {
         let next_track = {
             let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
-            let len = rt.snapshot.queue.len();
-            if len == 0 {
-                return Ok(rt.snapshot.clone());
+            match queue::advance(&mut rt.snapshot, &mut rand::thread_rng()) {
+                Some(t) => t,
+                None => return Ok(rt.snapshot.clone()),
             }
-            let next_idx = if rt.snapshot.shuffle && len > 1 {
-                let mut rng = rand::thread_rng();
-                let mut candidate = rng.gen_range(0..len);
-                if candidate == rt.snapshot.queue_index {
-                    candidate = (candidate + 1) % len;
-                }
-                candidate
-            } else if rt.snapshot.queue_index + 1 < len {
-                rt.snapshot.queue_index + 1
-            } else if rt.snapshot.repeat_mode == RepeatMode::All {
-                0
-            } else {
-                return Ok(rt.snapshot.clone());
-            };
-            rt.snapshot.queue_index = next_idx;
-            rt.snapshot.queue[next_idx].clone()
         };
         self.start_playing_resolved(next_track).await
     }
 
     pub async fn prev_track_inner(&self) -> Result<PlaybackSnapshot, String> {
-        let pos = self
-            .runtime
-            .lock()
-            .map(|rt| rt.snapshot.position_ms)
-            .unwrap_or(0);
-        if pos > 3000 {
-            return self.seek_to_inner(0).await;
-        }
         let prev_track = {
             let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
-            let len = rt.snapshot.queue.len();
-            if len == 0 {
-                return Ok(rt.snapshot.clone());
-            }
-            let prev_idx = if rt.snapshot.queue_index > 0 {
-                rt.snapshot.queue_index - 1
-            } else if rt.snapshot.repeat_mode == RepeatMode::All {
-                len - 1
-            } else {
-                0
-            };
-            rt.snapshot.queue_index = prev_idx;
-            rt.snapshot.queue[prev_idx].clone()
+            queue::go_back(&mut rt.snapshot)
+        };
+        // Nothing earlier: restart the current track.
+        let Some(prev_track) = prev_track else {
+            return self.seek_to_inner(0).await;
         };
         self.start_playing_resolved(prev_track).await
     }
 
     pub async fn seek_to_inner(&self, position_ms: u64) -> Result<PlaybackSnapshot, String> {
+        if let Some(result) = self.gapless_seek_guard(position_ms).await { return result; }
         let (backend, clamped_pos) = {
             let rt = self.runtime.lock().map_err(|e| e.to_string())?;
             let clamped = if rt.snapshot.duration_ms > 0 {
@@ -1611,8 +1435,30 @@ pub async fn play_track(
     track: Track,
     queue: Option<Vec<Track>>,
     start_index: Option<usize>,
+    position_ms: Option<u64>,
 ) -> Result<PlaybackSnapshot, String> {
-    state.play_track_inner(track, queue, start_index).await
+    state.play_track_inner(track, queue, start_index, position_ms.unwrap_or(0)).await
+}
+
+#[tauri::command]
+pub async fn play_preview(
+    state: State<'_, Arc<AppState>>,
+) -> Result<PlaybackSnapshot, String> {
+    let snap = state.snapshot();
+    let track = snap.current_track
+        .filter(|t| snap.preview_available && playback::can_preview(t))
+        .ok_or("No preview is available for the current track")?;
+    state.start_playback(track, 0, true).await
+}
+
+#[tauri::command]
+pub async fn spotify_playback_diagnostics(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    state.ensure_spotify_session(false).await;
+    tokio::time::timeout(Duration::from_secs(35), state.providers.spotify.playback_diagnostics())
+        .await
+        .map_err(|_| "Spotify took too long to respond. Try again.".to_string())
 }
 
 #[tauri::command]
@@ -1645,7 +1491,7 @@ pub async fn play_album(
         .min(detail.tracks.len().saturating_sub(1));
     let first = detail.tracks[idx].clone();
     state
-        .play_track_inner(first, Some(detail.tracks), Some(idx))
+        .play_track_inner(first, Some(detail.tracks), Some(idx), 0)
         .await
 }
 
@@ -1680,7 +1526,7 @@ pub async fn set_volume(
     volume: f32,
 ) -> Result<PlaybackSnapshot, String> {
     let v = volume.clamp(0.0, 1.0);
-    state.audio.set_volume(v);
+    state.audio.set_volume(v * state.sleep_gain());
     let (muted, snap) = if let Ok(mut rt) = state.runtime.lock() {
         rt.snapshot.volume = v;
         (rt.snapshot.muted, rt.snapshot.clone())
@@ -1690,7 +1536,7 @@ pub async fn set_volume(
     let _ = state
         .providers
         .spotify
-        .set_volume(if muted { 0.0 } else { v })
+        .set_volume(if muted { 0.0 } else { v * state.sleep_gain() })
         .await;
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
@@ -1713,7 +1559,7 @@ pub async fn toggle_mute(state: State<'_, Arc<AppState>>) -> Result<PlaybackSnap
     let _ = state
         .providers
         .spotify
-        .set_volume(if muted { 0.0 } else { vol })
+        .set_volume(if muted { 0.0 } else { vol * state.sleep_gain() })
         .await;
     let snap = state.snapshot();
     state.broadcast_playback(&snap);
@@ -1722,12 +1568,10 @@ pub async fn toggle_mute(state: State<'_, Arc<AppState>>) -> Result<PlaybackSnap
 
 #[tauri::command]
 pub fn toggle_shuffle(state: State<'_, Arc<AppState>>) -> PlaybackSnapshot {
-    if let Ok(mut rt) = state.runtime.lock() {
-        rt.snapshot.shuffle = !rt.snapshot.shuffle;
-    }
-    let snap = state.snapshot();
-    state.broadcast_playback(&snap);
-    snap
+    state.edit_queue(|s| {
+        let on = !s.shuffle;
+        queue::set_shuffle(s, on, &mut rand::thread_rng())
+    })
 }
 
 #[tauri::command]
@@ -1740,52 +1584,25 @@ pub fn cycle_repeat(state: State<'_, Arc<AppState>>) -> PlaybackSnapshot {
         };
     }
     let snap = state.snapshot();
-    state.broadcast_playback(&snap);
+    state.publish_queue(&snap);
     snap
 }
 
 #[tauri::command]
 pub fn queue_add_next(state: State<'_, Arc<AppState>>, track: Track) -> PlaybackSnapshot {
-    if let Ok(mut rt) = state.runtime.lock() {
-        let insert_at = if rt.snapshot.queue.is_empty() {
-            0
-        } else {
-            (rt.snapshot.queue_index + 1).min(rt.snapshot.queue.len())
-        };
-        rt.snapshot.queue.insert(insert_at, track);
-    }
-    let snap = state.snapshot();
-    state.broadcast_playback(&snap);
-    snap
+    state.edit_queue(|s| queue::add_next(s, vec![track]))
 }
 
 #[tauri::command]
 pub fn queue_add_end(state: State<'_, Arc<AppState>>, track: Track) -> PlaybackSnapshot {
-    if let Ok(mut rt) = state.runtime.lock() {
-        rt.snapshot.queue.push(track);
-    }
-    let snap = state.snapshot();
-    state.broadcast_playback(&snap);
-    snap
+    state.edit_queue(|s| queue::add_end(s, vec![track]))
 }
 
 #[tauri::command]
 pub fn queue_remove(state: State<'_, Arc<AppState>>, index: usize) -> PlaybackSnapshot {
-    if let Ok(mut rt) = state.runtime.lock() {
-        if index < rt.snapshot.queue.len() {
-            rt.snapshot.queue.remove(index);
-            if rt.snapshot.queue_index > index {
-                rt.snapshot.queue_index -= 1;
-            } else if rt.snapshot.queue_index >= rt.snapshot.queue.len()
-                && !rt.snapshot.queue.is_empty()
-            {
-                rt.snapshot.queue_index = rt.snapshot.queue.len() - 1;
-            }
-        }
-    }
-    let snap = state.snapshot();
-    state.broadcast_playback(&snap);
-    snap
+    state.edit_queue(|s| {
+        queue::remove(s, index);
+    })
 }
 
 #[tauri::command]
@@ -1794,23 +1611,9 @@ pub fn queue_move(
     from_index: usize,
     to_index: usize,
 ) -> PlaybackSnapshot {
-    if let Ok(mut rt) = state.runtime.lock() {
-        let len = rt.snapshot.queue.len();
-        if from_index < len && to_index < len && from_index != to_index {
-            let item = rt.snapshot.queue.remove(from_index);
-            rt.snapshot.queue.insert(to_index, item);
-            if rt.snapshot.queue_index == from_index {
-                rt.snapshot.queue_index = to_index;
-            } else if from_index < rt.snapshot.queue_index && to_index >= rt.snapshot.queue_index {
-                rt.snapshot.queue_index -= 1;
-            } else if from_index > rt.snapshot.queue_index && to_index <= rt.snapshot.queue_index {
-                rt.snapshot.queue_index += 1;
-            }
-        }
-    }
-    let snap = state.snapshot();
-    state.broadcast_playback(&snap);
-    snap
+    state.edit_queue(|s| {
+        queue::move_entry(s, from_index, to_index);
+    })
 }
 
 #[tauri::command]
@@ -1820,29 +1623,17 @@ pub async fn queue_jump(
 ) -> Result<PlaybackSnapshot, String> {
     let track = {
         let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
-        if index >= rt.snapshot.queue.len() {
-            return Ok(rt.snapshot.clone());
+        match queue::jump(&mut rt.snapshot, index) {
+            Some(t) => t,
+            None => return Ok(rt.snapshot.clone()),
         }
-        rt.snapshot.queue_index = index;
-        rt.snapshot.queue[index].clone()
     };
     state.start_playing_resolved(track).await
 }
 
 #[tauri::command]
 pub fn queue_clear(state: State<'_, Arc<AppState>>) -> PlaybackSnapshot {
-    if let Ok(mut rt) = state.runtime.lock() {
-        if let Some(cur) = rt.snapshot.current_track.clone() {
-            rt.snapshot.queue = vec![cur];
-            rt.snapshot.queue_index = 0;
-        } else {
-            rt.snapshot.queue.clear();
-            rt.snapshot.queue_index = 0;
-        }
-    }
-    let snap = state.snapshot();
-    state.broadcast_playback(&snap);
-    snap
+    state.edit_queue(queue::clear)
 }
 
 #[tauri::command]
@@ -2033,7 +1824,7 @@ pub async fn import_local_paths(
     if play_first && !imported_tracks.is_empty() {
         let first = imported_tracks[0].clone();
         if let Err(e) = state
-            .play_track_inner(first, Some(imported_tracks.clone()), Some(0))
+            .play_track_inner(first, Some(imported_tracks.clone()), Some(0), 0)
             .await
         {
             warn!("Auto-play after local import failed: {e}");
@@ -2403,7 +2194,7 @@ pub async fn add_track_to_playlist(
                 .providers
                 .spotify
                 .resolve_track_uri_with_db(&state.db, &track.artist_name, &track.title)
-                .await
+                .await?
                 .ok_or_else(|| {
                     format!(
                         "Could not update Spotify playlist: no Spotify match found for '{}' by '{}'",
@@ -2581,7 +2372,8 @@ pub async fn save_settings(
 ) -> Result<AppSettings, String> {
     state.db.save_settings(&settings)?;
     state.integrations.apply_settings(&settings);
-    state.audio.set_volume(settings.volume);
+    state.audio.set_volume(settings.volume * state.sleep_gain());
+    state.gapless_refresh();
     state.emit_provider_status().await;
     Ok(settings)
 }

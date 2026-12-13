@@ -18,9 +18,12 @@ import { usePlayerStore } from '../../stores/playerStore';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { GlyphPlay } from '../visual/SynapseIcons';
+import { pathSourceTag, pathTagClass, rowAudioInfo, usePlaybackPath } from '../chrome/PlaybackPath';
+import { UnifiedAlbumCard } from './editions/UnifiedAlbumCard';
+import { useAlbumGroups } from './editions/useEditions';
+import type { AlbumGroup } from './editions/editionModel';
 import {
   AddToPlaylistButton,
-  AlbumSleeveCard,
   PlayingBars,
   QueueButtons,
   formatCompactNumber,
@@ -83,6 +86,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
   const savedAlbumIds = usePlayerStore((s) => s.savedAlbumIds);
   const favoriteTrackIds = usePlayerStore((s) => s.favoriteTrackIds);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const activePath = usePlaybackPath();
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
   const openAlbum = useNavigationStore((s) => s.openAlbum);
@@ -219,6 +223,32 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     return Array.from(map.values());
   }, [browseAlbums]);
 
+  // Unified albums: one card per work across providers (editions picked on the album page).
+  const browseGroups = useAlbumGroups(browseAlbums);
+  const resultAlbums = useMemo(() => results?.albums ?? [], [results]);
+  const resultGroups = useAlbumGroups(resultAlbums);
+
+  const renderAlbumGroup = (group: AlbumGroup, dual: boolean) => {
+    const album = group.primary.album;
+    const saved = savedAlbumIds.has(album.id) || Boolean(album.isSaved);
+    return (
+      <UnifiedAlbumCard
+        key={group.key + album.id}
+        group={group}
+        saved={saved}
+        showDualActions={dual}
+        showProvider
+        onOpen={() => openAlbum(album.id, album.title)}
+        onPlay={() => void playAlbum(album.id, 0)}
+        onArtistClick={() => {
+          if (album.artistId) openArtist(album.artistId, album.artistName);
+          else applyQuickQuery(album.artistName);
+        }}
+        onToggleSave={() => void toggleSaveAlbum(album)}
+      />
+    );
+  };
+
   const browseTracks = useMemo<Track[]>(() => {
     const list = browseData?.chartTracks ?? [];
     if (provider === 'all') return list;
@@ -244,6 +274,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
       {tracks.map((track: Track, idx: number) => {
         const isCurrent = currentTrack?.id === track.id;
         const isFav = favoriteTrackIds.has(track.id) || Boolean(track.isFavorite);
+        const rowPath = isCurrent ? activePath : null;
+        const audio = rowAudioInfo(track, rowPath);
         return (
           <div
             key={track.id}
@@ -294,7 +326,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                   E
                 </span>
               )}
-              {track.isPreviewOnly && (
+              {audio.showPreviewStamp && (
                 <span className="stamp-tag font-mono" style={{ fontSize: 9.5, padding: '1px 5px' }}>
                   Preview
                 </span>
@@ -344,12 +376,22 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
             </button>
 
             <div style={{ display: 'flex', justifyContent: 'center' }}>
-              <span
-                className={providerTagClass(track.provider)}
-                style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, padding: '2px 5px' }}
-              >
-                {providerLabel(track.provider)}
-              </span>
+              {rowPath ? (
+                <span
+                  className={pathTagClass(rowPath.source)}
+                  title={`Playing via ${audio.format?.label ?? pathSourceTag(rowPath.source)}`}
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, padding: '2px 5px' }}
+                >
+                  {pathSourceTag(rowPath.source)}
+                </span>
+              ) : (
+                <span
+                  className={providerTagClass(track.provider)}
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, padding: '2px 5px' }}
+                >
+                  {providerLabel(track.provider)}
+                </span>
+              )}
             </div>
 
             <span
@@ -498,7 +540,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                 <h2 className="font-display" style={{ fontSize: 19, fontWeight: 800 }}>
                   Albums{' '}
                   <span className="font-mono" style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--ink-muted)' }}>
-                    ({browseAlbums.length})
+                    ({browseGroups.length})
                   </span>
                 </h2>
 
@@ -519,24 +561,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                       gap: 14,
                     }}
                   >
-                    {browseAlbums.map((album) => {
-                      const saved = savedAlbumIds.has(album.id) || Boolean(album.isSaved);
-                      return (
-                        <AlbumSleeveCard
-                          key={album.id}
-                          album={album}
-                          saved={saved}
-                          showProvider
-                          onOpen={() => openAlbum(album.id, album.title)}
-                          onPlay={() => void playAlbum(album.id, 0)}
-                          onArtistClick={() => {
-                            if (album.artistId) openArtist(album.artistId, album.artistName);
-                            else applyQuickQuery(album.artistName);
-                          }}
-                          onToggleSave={() => void toggleSaveAlbum(album)}
-                        />
-                      );
-                    })}
+                    {browseGroups.map((group) => renderAlbumGroup(group, false))}
                   </div>
                 )}
               </section>
@@ -657,7 +682,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
 
             <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'stretch' }}>
               {[
-                { label: 'Albums', count: results.albums.length, ref: albumsSectionRef },
+                { label: 'Albums', count: resultGroups.length, ref: albumsSectionRef },
                 { label: 'Artists', count: results.artists.length, ref: artistsSectionRef },
                 { label: 'Tracks', count: results.tracks.length, ref: tracksSectionRef },
                 { label: 'Playlists', count: results.playlists.length, ref: playlistsSectionRef },
@@ -718,7 +743,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
               <h2 className="font-display" style={{ fontSize: 19, fontWeight: 800 }}>
                 Albums{' '}
                 <span className="font-mono" style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--ink-muted)' }}>
-                  ({results.albums.length})
+                  ({resultGroups.length})
                 </span>
               </h2>
 
@@ -729,25 +754,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                   gap: 14,
                 }}
               >
-                {results.albums.map((album: AlbumSummary) => {
-                  const saved = savedAlbumIds.has(album.id) || Boolean(album.isSaved);
-                  return (
-                    <AlbumSleeveCard
-                      key={album.id}
-                      album={album}
-                      saved={saved}
-                      showDualActions
-                      showProvider
-                      onOpen={() => openAlbum(album.id, album.title)}
-                      onPlay={() => void playAlbum(album.id, 0)}
-                      onArtistClick={() => {
-                        if (album.artistId) openArtist(album.artistId, album.artistName);
-                        else applyQuickQuery(album.artistName);
-                      }}
-                      onToggleSave={() => void toggleSaveAlbum(album)}
-                    />
-                  );
-                })}
+                {resultGroups.map((group) => renderAlbumGroup(group, true))}
               </div>
             </section>
           )}

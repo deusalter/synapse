@@ -10,7 +10,9 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test:visual": "node tests/visual/audit-ui.mjs"
+    "release:windows": "node scripts/signed-release.mjs",
+    "test:visual": "node tests/visual/audit-ui.mjs",
+    "test:unit": "node --test tests/unit/*.test.mjs tests/queue/*.test.mjs tests/audio-settings-model.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.1",
@@ -29,6 +31,7 @@
     "@fontsource/vt323": "^5.3.1",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/plugin-global-shortcut": "^2.4.1",
     "@tauri-apps/plugin-opener": "^2.2.0",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",

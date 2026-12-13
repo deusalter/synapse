@@ -2162,3 +2162,19 @@ html[data-display-synth='none'] .font-syne {
   color: #fff;
   background: rgba(196, 43, 28, 0.85);
 }
+
+/* Low-power mode (src/services/perfTier.ts): backdrop blur is the most expensive paint in the app */
+html[data-perf='low'] *,
+html[data-perf='low'] *::before,
+html[data-perf='low'] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-perf='low'] .stage-caption-btn--float {
+  filter: none;
+}
+
+html[data-perf='low'] .led-live {
+  animation: none;
+}

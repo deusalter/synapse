@@ -28,16 +28,20 @@ const DEEZER_MORE_BY_ARTIST_TIMEOUT: Duration = Duration::from_millis(1200);
 const ITUNES_ARTWORK_FALLBACK_TIMEOUT: Duration = Duration::from_millis(1500);
 
 pub fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    http_client_builder()
         .user_agent(SYNAPSE_USER_AGENT)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+pub(super) fn http_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .connect_timeout(Duration::from_secs(4))
         .tcp_nodelay(true)
         .pool_max_idle_per_host(12)
         .pool_idle_timeout(Duration::from_secs(90))
         .gzip(true)
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 /// Strict 1 req/sec rate limiter for MusicBrainz & Cover Art Archive APIs.

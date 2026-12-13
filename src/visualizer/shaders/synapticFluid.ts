@@ -10,9 +10,7 @@ import { buildFragmentShader } from './common';
 
 export const FLUID_INIT_FRAG = buildFragmentShader(`
 void main() {
-    float aspect = u_resolution.x * u_resolution.w;
-    vec2 focal = vec2(0.5) + u_safe_zone.xy * 0.42;
-    vec2 p = (v_uv - focal) * vec2(aspect, 1.0);
+    vec2 p = focalSpace(v_uv, 0.42);
 
     float seed = u_time.w * 0.27;
     vec2 c = curlNoise(p * 2.2 + vec2(seed, -seed));
@@ -28,11 +26,10 @@ void main() {
 
 export const FLUID_VEL_FRAG = buildFragmentShader(`
 uniform sampler2D u_velTex;
-uniform vec2 u_velTexel;
 
 void main() {
     vec2 uv = v_uv;
-    vec2 tx = u_velTexel;
+    vec2 tx = u_resolution.zw; // every velocity-grid pass renders at the size of its inputs
     float dt = clamp(u_time.y, 0.004, 0.033);
     float motion = clamp(u_morph.z, 0.2, 2.0);
 
@@ -72,9 +69,7 @@ void main() {
     v += vec2(N.y * curlC, -N.x * curlC) * vortStrength * dt;
 
     // 3. Ambient curl-noise ocean current (keeps fluid gently alive even in quiet passages)
-    float aspect = u_resolution.x * u_resolution.w;
-    vec2 focal = vec2(0.5) + u_safe_zone.xy * 0.42;
-    vec2 rel = (uv - focal) * vec2(aspect, 1.0);
+    vec2 rel = focalSpace(uv, 0.42);
 
     vec2 ambientCurl = curlNoise(rel * 1.9 + vec2(u_macro.w * 0.18 + u_time.x * 0.16, u_macro.y * 1.5));
     v += ambientCurl * (0.22 + 0.55 * u_bands1.z + 0.35 * u_env.z) * motion * dt;
@@ -118,11 +113,10 @@ void main() {
 
 export const FLUID_DIV_FRAG = buildFragmentShader(`
 uniform sampler2D u_velTex;
-uniform vec2 u_velTexel;
 
 void main() {
     vec2 uv = v_uv;
-    vec2 tx = u_velTexel;
+    vec2 tx = u_resolution.zw; // every velocity-grid pass renders at the size of its inputs
 
     float vL = texture(u_velTex, uv - vec2(tx.x, 0.0)).x;
     float vR = texture(u_velTex, uv + vec2(tx.x, 0.0)).x;
@@ -137,11 +131,10 @@ void main() {
 export const FLUID_PRESSURE_FRAG = buildFragmentShader(`
 uniform sampler2D u_pressureTex;
 uniform sampler2D u_divTex;
-uniform vec2 u_velTexel;
 
 void main() {
     vec2 uv = v_uv;
-    vec2 tx = u_velTexel;
+    vec2 tx = u_resolution.zw; // every velocity-grid pass renders at the size of its inputs
 
     float pL = texture(u_pressureTex, uv - vec2(tx.x, 0.0)).r;
     float pR = texture(u_pressureTex, uv + vec2(tx.x, 0.0)).r;
@@ -157,11 +150,10 @@ void main() {
 export const FLUID_GRADSUB_FRAG = buildFragmentShader(`
 uniform sampler2D u_velTex;
 uniform sampler2D u_pressureTex;
-uniform vec2 u_velTexel;
 
 void main() {
     vec2 uv = v_uv;
-    vec2 tx = u_velTexel;
+    vec2 tx = u_resolution.zw; // every velocity-grid pass renders at the size of its inputs
 
     vec4 velState = texture(u_velTex, uv);
     float pL = texture(u_pressureTex, uv - vec2(tx.x, 0.0)).r;
@@ -217,9 +209,7 @@ void main() {
     vec3 dye = vec3(dyeR * decayR, dyeG * decayG, dyeB * decayB);
 
     // Inject continuous harmonic plumes + percussive risograph ink bursts
-    float aspect = u_resolution.x * u_resolution.w;
-    vec2 focal = vec2(0.5) + u_safe_zone.xy * 0.42;
-    vec2 rel = (uv - focal) * vec2(aspect, 1.0);
+    vec2 rel = focalSpace(uv, 0.42);
 
     float orbitAng = u_macro.w * 0.75 + u_time.x * 0.55 + u_time.w;
     vec2 emitA = vec2(cos(orbitAng), sin(orbitAng * 0.85)) * (0.20 + 0.10 * u_timbre.w);
@@ -250,11 +240,10 @@ void main() {
 export const FLUID_RENDER_FRAG = buildFragmentShader(`
 uniform sampler2D u_dyeTex;
 uniform sampler2D u_velTex;
-uniform vec2 u_dyeTexel;
 
 void main() {
     vec2 uv = v_uv;
-    vec2 tx = u_dyeTexel;
+    vec2 tx = 1.0 / vec2(textureSize(u_dyeTex, 0));
 
     vec4 d = texture(u_dyeTex, uv);
     vec4 vel = texture(u_velTex, uv);

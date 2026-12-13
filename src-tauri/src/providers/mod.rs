@@ -1,6 +1,7 @@
 pub mod discovery;
 pub mod local;
 pub mod netease;
+pub mod playback;
 pub mod spotify;
 pub mod spotify_report;
 

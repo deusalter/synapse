@@ -21,18 +21,23 @@ import type {
   LyricsDocument,
   NeteaseQrInit,
   NeteaseQrPoll,
+  PlaybackPath,
   PlaybackSnapshot,
   Playlist,
   ProviderStatus,
   RepeatMode,
+  ShuffleMode,
   ScanReport,
   SearchResults,
+  SpotifyDiagnosticCheck,
+  SpotifyDiagnosticId,
   SpotifyHomeItem,
   SpotifyHomePayload,
   SpotifySyncReport,
   Track,
   SaveAlbumOutcome,
 } from '../types/synapse';
+import * as Q from './queueEngine';
 
 export interface ScanProgressEvent {
   scanned: number;
@@ -75,6 +80,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   albumBackdropIntensity: 0.6,
   customPalettes: {},
   customFonts: {},
+  playbackPreference: 'auto',
 };
 
 // ============================================================================
@@ -841,8 +847,35 @@ function getMockLyricsForTrack(track: Track): LyricsDocument {
 // ============================================================================
 
 const PREVIEW_SETTINGS_STORAGE_KEY = 'synapse.preview.settings.v1';
+const PREVIEW_QUEUE_STORAGE_KEY = 'synapse.preview.queue.v1';
 
 type Listener<T> = (payload: T) => void;
+
+function providerLabel(provider: 'local' | 'spotify' | 'netease'): string {
+  return provider === 'local' ? 'local file' : provider === 'spotify' ? 'Spotify' : 'NetEase';
+}
+
+const DIAGNOSTIC_IDS: readonly SpotifyDiagnosticId[] = ['session', 'search', 'stream'];
+const DIAGNOSTIC_STATUSES = new Set(['ok', 'error', 'skipped']);
+
+/** Keeps only well-formed checks, one per id, in session → search → stream order. */
+function normalizeDiagnostics(raw: unknown): SpotifyDiagnosticCheck[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const out: SpotifyDiagnosticCheck[] = [];
+  for (const id of DIAGNOSTIC_IDS) {
+    const hit = list.find(
+      (c): c is SpotifyDiagnosticCheck =>
+        Boolean(c) && typeof c === 'object' && (c as SpotifyDiagnosticCheck).id === id
+    );
+    if (!hit) continue;
+    out.push({
+      id,
+      status: DIAGNOSTIC_STATUSES.has(hit.status) ? hit.status : 'error',
+      detail: typeof hit.detail === 'string' ? hit.detail : '',
+    });
+  }
+  return out;
+}
 
 class BrowserPreviewBackend {
   private settings: AppSettings;
@@ -870,6 +903,8 @@ class BrowserPreviewBackend {
   private lastfmAuthTimer: ReturnType<typeof setTimeout> | null = null;
   private lastfmAuthListeners = new Set<Listener<LastfmConnectStatus>>();
   private discordConnected = false;
+  /** Track whose simulated 30-second preview clip is "playing" (browser preview only). */
+  private previewClipTrackId: string | null = null;
 
   constructor() {
     this.settings = this.loadPersistedSettings();
@@ -934,9 +969,102 @@ class BrowserPreviewBackend {
       repeatMode: 'off',
       queue: startQueue,
       queueIndex: 0,
+      shuffleMode: 'tracks',
+      queueOrigin: [],
+      playNextCount: 0,
+      queueHistory: [],
+      queueUndoDepth: 0,
       audioCaptureActive: 'Preview Audio Engine',
       error: null,
     };
+    this.restoreQueueState();
+  }
+
+  // ---- Queue (engine shared in spirit with commands/queue.rs) ----
+
+  private queueUndoStack: Q.QueueUndo[] = [];
+
+  /** The snapshot always carries every queue field (set in the constructor). */
+  private get qs(): Q.QueueState {
+    return this.snapshot as PlaybackSnapshot & Q.QueueState;
+  }
+
+  private restoreQueueState(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(PREVIEW_QUEUE_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as Partial<Q.QueueState>;
+      if (!Array.isArray(saved.queue)) return;
+      Object.assign(this.snapshot, {
+        currentTrack: saved.currentTrack ?? saved.queue[saved.queueIndex ?? 0] ?? null,
+        queue: saved.queue,
+        queueIndex: saved.queueIndex ?? 0,
+        shuffle: !!saved.shuffle,
+        shuffleMode: saved.shuffleMode ?? 'tracks',
+        repeatMode: saved.repeatMode ?? 'off',
+        queueOrigin: saved.queueOrigin ?? [],
+        playNextCount: saved.playNextCount ?? 0,
+        queueHistory: saved.queueHistory ?? [],
+      });
+      this.snapshot.durationMs = this.snapshot.currentTrack?.durationMs ?? 0;
+      this.snapshot.positionMs = 0;
+    } catch {
+      // ignore corrupt state
+    }
+  }
+
+  private persistQueueState(): void {
+    if (typeof window === 'undefined') return;
+    if (window.localStorage.getItem('synapse.private') === '1') return;
+    const s = this.qs;
+    try {
+      window.localStorage.setItem(
+        PREVIEW_QUEUE_STORAGE_KEY,
+        JSON.stringify({
+          currentTrack: s.currentTrack,
+          queue: s.queue,
+          queueIndex: s.queueIndex,
+          shuffle: s.shuffle,
+          shuffleMode: s.shuffleMode,
+          repeatMode: s.repeatMode,
+          queueOrigin: s.queueOrigin,
+          playNextCount: s.playNextCount,
+          queueHistory: s.queueHistory,
+        })
+      );
+    } catch {
+      // ignore storage quota / private mode
+    }
+  }
+
+  private editQueue(edit: (s: Q.QueueState) => void): PlaybackSnapshot {
+    const before = Q.captureQueue(this.qs);
+    edit(this.qs);
+    if (Q.queueDiffers(before, this.qs)) {
+      this.queueUndoStack = [...this.queueUndoStack, before].slice(-Q.UNDO_CAP);
+    }
+    this.snapshot.queueUndoDepth = this.queueUndoStack.length;
+    this.persistQueueState();
+    this.emitPlayback();
+    return this.getPlaybackState();
+  }
+
+  /** Starts `track` as the current track (queue position already set by the engine). */
+  private startQueued(track: Track | null): PlaybackSnapshot {
+    if (!track) return this.getPlaybackState();
+    this.previewClipTrackId = null;
+    this.snapshot.currentTrack = track;
+    this.snapshot.durationMs = track.durationMs;
+    this.snapshot.positionMs = 0;
+    this.snapshot.isPlaying = true;
+    this.snapshot.isBuffering = false;
+    this.snapshot.error = null;
+    this.recordHistory(track);
+    this.persistQueueState();
+    this.ensureClock();
+    this.emitPlayback();
+    return this.getPlaybackState();
   }
 
   private loadPersistedSettings(): AppSettings {
@@ -959,11 +1087,69 @@ class BrowserPreviewBackend {
     }
   }
 
-  private emitPlayback(): void {
-    const snap: PlaybackSnapshot = {
+  /**
+   * Browser preview never outputs audio, so the path is honest about that: no device, no sample
+   * rates, and a reason that says it is simulated. Catalog tracks (Deezer/MusicBrainz) get a
+   * pretend match that follows the playback preference, and a simulated 30-second preview clip.
+   */
+  private buildPlaybackPath(track: Track | null): PlaybackPath | null {
+    if (!track) return null;
+    if (this.previewClipTrackId === track.id) {
+      return {
+        source: 'preview',
+        format: null,
+        bitrateKbps: null,
+        outputDevice: null,
+        outputSampleRate: null,
+        sourceSampleRate: null,
+        reason: 'Browser preview: simulated 30-second preview clip. No audio is playing.',
+      };
+    }
+    const base = {
+      outputDevice: null,
+      outputSampleRate: null,
+      sourceSampleRate: null,
+    };
+    if (track.provider === 'local' || track.provider === 'spotify' || track.provider === 'netease') {
+      return {
+        ...base,
+        source: track.provider,
+        format: track.format ?? null,
+        bitrateKbps: track.bitrateKbps ?? null,
+        reason: `Browser preview: simulated ${providerLabel(track.provider)} playback. No audio is playing.`,
+      };
+    }
+    const pref = this.settings.playbackPreference ?? 'auto';
+    const source: 'local' | 'spotify' =
+      pref === 'local' ? 'local' : pref === 'spotify' ? 'spotify' : this.spotifyConnected ? 'spotify' : 'local';
+    return {
+      ...base,
+      source,
+      format: null,
+      bitrateKbps: null,
+      reason: `Browser preview: simulated ${providerLabel(source)} match for a catalog track (preference: ${pref}). No audio is playing.`,
+    };
+  }
+
+  private isPreviewAvailable(track: Track | null): boolean {
+    return Boolean(track && (track.previewUrl || track.provider === 'deezer'));
+  }
+
+  private decorateSnapshot(): PlaybackSnapshot {
+    const track = this.snapshot.currentTrack;
+    if (this.previewClipTrackId && this.previewClipTrackId !== track?.id) {
+      this.previewClipTrackId = null;
+    }
+    return {
       ...this.snapshot,
       queue: [...this.snapshot.queue],
+      playbackPath: this.buildPlaybackPath(track),
+      previewAvailable: this.isPreviewAvailable(track),
     };
+  }
+
+  private emitPlayback(): void {
+    const snap = this.decorateSnapshot();
     this.playbackListeners.forEach((fn) => fn(snap));
   }
 
@@ -991,7 +1177,7 @@ class BrowserPreviewBackend {
             this.snapshot.positionMs = 0;
             this.emitPlayback();
           } else {
-            this.nextTrack();
+            this.nextTrack(true);
           }
         } else {
           this.snapshot.positionMs = nextPos;
@@ -1217,42 +1403,61 @@ class BrowserPreviewBackend {
   }
 
   getPlaybackState(): PlaybackSnapshot {
-    return { ...this.snapshot, queue: [...this.snapshot.queue] };
+    return this.decorateSnapshot();
+  }
+
+  /** Simulated: restarts the current track as a 30-second clip. Plays no audio in the browser. */
+  playPreview(): PlaybackSnapshot {
+    const track = this.snapshot.currentTrack;
+    if (!track) throw new Error('Nothing is loaded to preview.');
+    if (!this.isPreviewAvailable(track)) {
+      throw new Error('No 30-second preview is available for this track.');
+    }
+    this.previewClipTrackId = track.id;
+    this.snapshot.durationMs = Math.min(30_000, track.durationMs || 30_000);
+    this.snapshot.positionMs = 0;
+    this.snapshot.isPlaying = true;
+    this.snapshot.isBuffering = false;
+    this.snapshot.error = null;
+    this.ensureClock();
+    this.emitPlayback();
+    return this.getPlaybackState();
+  }
+
+  async spotifyPlaybackDiagnostics(): Promise<SpotifyDiagnosticCheck[]> {
+    // Let the progress state be visible; nothing is sent anywhere.
+    await new Promise((r) => setTimeout(r, 900));
+    if (!this.spotifyConnected) {
+      return [
+        { id: 'session', status: 'error', detail: 'Not signed in to Spotify (browser preview).' },
+        { id: 'search', status: 'skipped', detail: 'Needs a working sign-in first.' },
+        { id: 'stream', status: 'skipped', detail: 'Needs a working sign-in first.' },
+      ];
+    }
+    return [
+      {
+        id: 'session',
+        status: 'ok',
+        detail: 'Simulated sign-in (browser preview). Nothing was sent to Spotify.',
+      },
+      { id: 'search', status: 'skipped', detail: 'Browser preview cannot reach Spotify search.' },
+      { id: 'stream', status: 'skipped', detail: 'Browser preview cannot open a Spotify stream.' },
+    ];
   }
 
   playTrack(track: Track, queue?: Track[] | null, startIndex?: number | null): PlaybackSnapshot {
     const decorated = this.decorateTrack(track);
     if (queue && queue.length > 0) {
-      this.snapshot.queue = queue.map((t) => this.decorateTrack(t));
+      const tracks = queue.map((t) => this.decorateTrack(t));
       const idx =
-        startIndex != null && startIndex >= 0 && startIndex < queue.length
+        startIndex != null && startIndex >= 0 && startIndex < tracks.length
           ? startIndex
-          : Math.max(
-              0,
-              this.snapshot.queue.findIndex((t) => t.id === decorated.id)
-            );
-      this.snapshot.queueIndex = idx;
-      this.snapshot.currentTrack = this.snapshot.queue[idx] ?? decorated;
-    } else {
-      const existingIdx = this.snapshot.queue.findIndex((t) => t.id === decorated.id);
-      if (existingIdx >= 0) {
-        this.snapshot.queueIndex = existingIdx;
-        this.snapshot.currentTrack = this.snapshot.queue[existingIdx];
-      } else {
-        this.snapshot.queue = [decorated, ...this.snapshot.queue];
-        this.snapshot.queueIndex = 0;
-        this.snapshot.currentTrack = decorated;
-      }
+          : Math.max(0, tracks.findIndex((t) => t.id === decorated.id));
+      // Replacing the queue is an edit: Undo brings the old one back.
+      this.editQueue((s) => Q.replaceQueue(s, tracks, idx));
+      return this.startQueued(this.snapshot.queue[this.snapshot.queueIndex] ?? decorated);
     }
-    this.snapshot.durationMs = this.snapshot.currentTrack.durationMs;
-    this.snapshot.positionMs = 0;
-    this.snapshot.isPlaying = true;
-    this.snapshot.isBuffering = false;
-    this.snapshot.error = null;
-    this.recordHistory(this.snapshot.currentTrack);
-    this.ensureClock();
-    this.emitPlayback();
-    return this.getPlaybackState();
+    return this.startQueued(Q.playSingle(this.qs, decorated));
   }
 
   playAlbum(albumId: string, startIndex?: number | null): PlaybackSnapshot {
@@ -1277,58 +1482,23 @@ class BrowserPreviewBackend {
     return this.getPlaybackState();
   }
 
-  nextTrack(): PlaybackSnapshot {
-    const q = this.snapshot.queue;
-    if (q.length === 0) return this.getPlaybackState();
-
-    let nextIdx = this.snapshot.queueIndex + 1;
-    if (this.snapshot.shuffle && q.length > 1) {
-      do {
-        nextIdx = Math.floor(Math.random() * q.length);
-      } while (nextIdx === this.snapshot.queueIndex);
-    } else if (nextIdx >= q.length) {
-      if (this.snapshot.repeatMode === 'all') {
-        nextIdx = 0;
-      } else {
-        this.snapshot.isPlaying = false;
-        this.snapshot.positionMs = this.snapshot.durationMs;
-        this.ensureClock();
-        this.emitPlayback();
-        return this.getPlaybackState();
-      }
+  /** `fromEnd`: the track finished by itself, so stop when nothing follows. */
+  nextTrack(fromEnd = false): PlaybackSnapshot {
+    const next = Q.advance(this.qs);
+    if (next) return this.startQueued(next);
+    if (fromEnd) {
+      this.snapshot.isPlaying = false;
+      this.snapshot.positionMs = this.snapshot.durationMs;
+      this.ensureClock();
+      this.emitPlayback();
     }
-
-    this.snapshot.queueIndex = nextIdx;
-    this.snapshot.currentTrack = q[nextIdx];
-    this.snapshot.durationMs = q[nextIdx].durationMs;
-    this.snapshot.positionMs = 0;
-    this.snapshot.isPlaying = true;
-    this.recordHistory(q[nextIdx]);
-    this.ensureClock();
-    this.emitPlayback();
     return this.getPlaybackState();
   }
 
   prevTrack(): PlaybackSnapshot {
-    if (this.snapshot.positionMs > 3000) {
-      this.snapshot.positionMs = 0;
-      this.emitPlayback();
-      return this.getPlaybackState();
-    }
-    const q = this.snapshot.queue;
-    if (q.length === 0) return this.getPlaybackState();
-    const prevIdx =
-      this.snapshot.queueIndex > 0
-        ? this.snapshot.queueIndex - 1
-        : this.snapshot.repeatMode === 'all'
-          ? q.length - 1
-          : 0;
-    this.snapshot.queueIndex = prevIdx;
-    this.snapshot.currentTrack = q[prevIdx];
-    this.snapshot.durationMs = q[prevIdx].durationMs;
+    const prev = Q.goBack(this.qs);
+    if (prev) return this.startQueued(prev);
     this.snapshot.positionMs = 0;
-    this.snapshot.isPlaying = true;
-    this.ensureClock();
     this.emitPlayback();
     return this.getPlaybackState();
   }
@@ -1356,99 +1526,83 @@ class BrowserPreviewBackend {
   }
 
   toggleShuffle(): PlaybackSnapshot {
-    this.snapshot.shuffle = !this.snapshot.shuffle;
-    this.emitPlayback();
-    return this.getPlaybackState();
+    return this.editQueue((s) => Q.setShuffle(s, !s.shuffle));
+  }
+
+  setShuffleMode(mode: ShuffleMode): PlaybackSnapshot {
+    return this.editQueue((s) => Q.applyShuffleMode(s, mode));
+  }
+
+  queueReshuffle(): PlaybackSnapshot {
+    return this.editQueue((s) => Q.reshuffle(s));
   }
 
   cycleRepeat(): PlaybackSnapshot {
     const order: RepeatMode[] = ['off', 'all', 'one'];
     const idx = order.indexOf(this.snapshot.repeatMode);
     this.snapshot.repeatMode = order[(idx + 1) % order.length];
+    this.persistQueueState();
     this.emitPlayback();
     return this.getPlaybackState();
   }
 
   queueAddNext(track: Track): PlaybackSnapshot {
-    const insertAt = Math.min(this.snapshot.queue.length, this.snapshot.queueIndex + 1);
-    this.snapshot.queue.splice(insertAt, 0, this.decorateTrack(track));
-    this.emitPlayback();
-    return this.getPlaybackState();
+    return this.queueAddNextMany([track]);
   }
 
   queueAddEnd(track: Track): PlaybackSnapshot {
-    this.snapshot.queue.push(this.decorateTrack(track));
-    this.emitPlayback();
-    return this.getPlaybackState();
+    return this.queueAddEndMany([track]);
+  }
+
+  queueAddNextMany(tracks: Track[]): PlaybackSnapshot {
+    const decorated = tracks.map((t) => this.decorateTrack(t));
+    return this.editQueue((s) => Q.addNext(s, decorated));
+  }
+
+  queueAddEndMany(tracks: Track[]): PlaybackSnapshot {
+    const decorated = tracks.map((t) => this.decorateTrack(t));
+    return this.editQueue((s) => Q.addEnd(s, decorated));
   }
 
   queueRemove(index: number): PlaybackSnapshot {
-    if (index < 0 || index >= this.snapshot.queue.length) return this.getPlaybackState();
-    this.snapshot.queue.splice(index, 1);
-    if (this.snapshot.queue.length === 0) {
-      this.snapshot.queueIndex = -1;
-      this.snapshot.currentTrack = null;
-      this.snapshot.isPlaying = false;
-      this.snapshot.positionMs = 0;
-      this.snapshot.durationMs = 0;
-      this.ensureClock();
-    } else if (index < this.snapshot.queueIndex) {
-      this.snapshot.queueIndex -= 1;
-    } else if (index === this.snapshot.queueIndex) {
-      this.snapshot.queueIndex = Math.min(index, this.snapshot.queue.length - 1);
-      this.snapshot.currentTrack = this.snapshot.queue[this.snapshot.queueIndex];
-      this.snapshot.durationMs = this.snapshot.currentTrack.durationMs;
-      this.snapshot.positionMs = 0;
-    }
-    this.emitPlayback();
-    return this.getPlaybackState();
+    return this.editQueue((s) => void Q.removeAt(s, index));
+  }
+
+  queueClearPriority(): PlaybackSnapshot {
+    return this.editQueue(s => {
+      const count = s.playNextCount;
+      for (let i = 0; i < count; i++) Q.removeAt(s, s.queueIndex + 1);
+    });
   }
 
   queueMove(fromIndex: number, toIndex: number): PlaybackSnapshot {
-    const q = this.snapshot.queue;
-    if (
-      fromIndex < 0 ||
-      fromIndex >= q.length ||
-      toIndex < 0 ||
-      toIndex >= q.length ||
-      fromIndex === toIndex
-    ) {
-      return this.getPlaybackState();
-    }
-    const [moved] = q.splice(fromIndex, 1);
-    q.splice(toIndex, 0, moved);
-    if (this.snapshot.queueIndex === fromIndex) {
-      this.snapshot.queueIndex = toIndex;
-    } else if (fromIndex < this.snapshot.queueIndex && toIndex >= this.snapshot.queueIndex) {
-      this.snapshot.queueIndex -= 1;
-    } else if (fromIndex > this.snapshot.queueIndex && toIndex <= this.snapshot.queueIndex) {
-      this.snapshot.queueIndex += 1;
-    }
-    this.emitPlayback();
-    return this.getPlaybackState();
+    return this.editQueue((s) => void Q.moveEntry(s, fromIndex, toIndex));
   }
 
   queueJump(index: number): PlaybackSnapshot {
-    if (index < 0 || index >= this.snapshot.queue.length) return this.getPlaybackState();
-    this.snapshot.queueIndex = index;
-    this.snapshot.currentTrack = this.snapshot.queue[index];
-    this.snapshot.durationMs = this.snapshot.currentTrack.durationMs;
-    this.snapshot.positionMs = 0;
-    this.snapshot.isPlaying = true;
-    this.recordHistory(this.snapshot.currentTrack);
-    this.ensureClock();
+    if (index === this.snapshot.queueIndex) return this.startQueued(this.snapshot.queue[index] ?? null);
+    return this.startQueued(Q.jump(this.qs, index));
+  }
+
+  queueClear(): PlaybackSnapshot {
+    return this.editQueue(Q.clearQueue);
+  }
+
+  queueUndo(): PlaybackSnapshot {
+    const last = this.queueUndoStack[this.queueUndoStack.length - 1];
+    if (last) {
+      this.queueUndoStack = this.queueUndoStack.slice(0, -1);
+      Q.restoreQueue(this.qs, last);
+    }
+    this.snapshot.queueUndoDepth = this.queueUndoStack.length;
+    this.persistQueueState();
     this.emitPlayback();
     return this.getPlaybackState();
   }
 
-  queueClear(): PlaybackSnapshot {
-    this.snapshot.queue = [];
-    this.snapshot.queueIndex = -1;
-    this.snapshot.currentTrack = null;
-    this.snapshot.isPlaying = false;
-    this.snapshot.positionMs = 0;
-    this.snapshot.durationMs = 0;
-    this.ensureClock();
+  queueClearHistory(): PlaybackSnapshot {
+    this.qs.queueHistory = [];
+    this.persistQueueState();
     this.emitPlayback();
     return this.getPlaybackState();
   }
@@ -2234,16 +2388,19 @@ export const bridge = {
   async playTrack(
     track: Track,
     queue?: Track[] | null,
-    startIndex?: number | null
+    startIndex?: number | null,
+    positionMs = 0
   ): Promise<PlaybackSnapshot> {
     if (isTauriRuntime()) {
       return invoke<PlaybackSnapshot>('play_track', {
         track,
         queue: queue ?? null,
         startIndex: startIndex ?? null,
+        positionMs: Math.max(0, Math.round(positionMs)),
       });
     }
-    return getPreview().playTrack(track, queue, startIndex);
+    const snap = getPreview().playTrack(track, queue, startIndex);
+    return positionMs > 0 ? getPreview().seekTo(positionMs) : snap;
   },
 
   async playAlbum(albumId: string, startIndex?: number | null): Promise<PlaybackSnapshot> {
@@ -2254,6 +2411,12 @@ export const bridge = {
       });
     }
     return getPreview().playAlbum(albumId, startIndex);
+  },
+
+  /** Explicitly play the current track's 30-second preview clip (after a full-track failure). */
+  async playPreview(): Promise<PlaybackSnapshot> {
+    if (isTauriRuntime()) return invoke<PlaybackSnapshot>('play_preview');
+    return getPreview().playPreview();
   },
 
   async preloadTrack(trackUri: string): Promise<void> {
@@ -2341,6 +2504,44 @@ export const bridge = {
   async queueClear(): Promise<PlaybackSnapshot> {
     if (isTauriRuntime()) return invoke<PlaybackSnapshot>('queue_clear');
     return getPreview().queueClear();
+  },
+
+  /** Play Next for several tracks (an album, a selection), kept in the given order. */
+  async queueAddNextMany(tracks: Track[]): Promise<PlaybackSnapshot> {
+    if (isTauriRuntime()) return invoke<PlaybackSnapshot>('queue_add_next_many', { tracks });
+    return getPreview().queueAddNextMany(tracks);
+  },
+
+  async queueAddEndMany(tracks: Track[]): Promise<PlaybackSnapshot> {
+    if (isTauriRuntime()) return invoke<PlaybackSnapshot>('queue_add_end_many', { tracks });
+    return getPreview().queueAddEndMany(tracks);
+  },
+
+  /** Reverts the last queue edit (add, remove, move, clear, replace, shuffle). */
+  async queueClearPriority(): Promise<PlaybackSnapshot> {
+    if (isTauriRuntime()) return invoke<PlaybackSnapshot>('queue_clear_priority');
+    return getPreview().queueClearPriority();
+  },
+
+  async queueUndo(): Promise<PlaybackSnapshot> {
+    if (isTauriRuntime()) return invoke<PlaybackSnapshot>('queue_undo');
+    return getPreview().queueUndo();
+  },
+
+  async setShuffleMode(mode: ShuffleMode): Promise<PlaybackSnapshot> {
+    if (isTauriRuntime()) return invoke<PlaybackSnapshot>('set_shuffle_mode', { mode });
+    return getPreview().setShuffleMode(mode);
+  },
+
+  /** New random order for everything after the current track (shuffle on only). */
+  async queueReshuffle(): Promise<PlaybackSnapshot> {
+    if (isTauriRuntime()) return invoke<PlaybackSnapshot>('queue_reshuffle');
+    return getPreview().queueReshuffle();
+  },
+
+  async queueClearHistory(): Promise<PlaybackSnapshot> {
+    if (isTauriRuntime()) return invoke<PlaybackSnapshot>('queue_clear_history');
+    return getPreview().queueClearHistory();
   },
 
   // Audio DSP Capture Mode
@@ -2566,6 +2767,14 @@ export const bridge = {
   async syncSpotifyLibrary(): Promise<SpotifySyncReport> {
     if (isTauriRuntime()) return invoke<SpotifySyncReport>('sync_spotify_library');
     return getPreview().syncSpotifyLibrary();
+  },
+
+  /** Checks Spotify sign-in, search and stream access. Plays nothing; returns no credentials. */
+  async spotifyPlaybackDiagnostics(): Promise<SpotifyDiagnosticCheck[]> {
+    const raw = isTauriRuntime()
+      ? await invoke<unknown>('spotify_playback_diagnostics')
+      : await getPreview().spotifyPlaybackDiagnostics();
+    return normalizeDiagnostics(raw);
   },
 
   async neteaseQrInit(): Promise<NeteaseQrInit> {

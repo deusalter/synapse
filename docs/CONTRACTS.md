@@ -155,6 +155,23 @@ export interface LyricsDocument {
 ### `PlaybackSnapshot` (Emitted on `synapse://playback-state` and returned by `get_playback_state`)
 ```ts
 export type RepeatMode = 'off' | 'all' | 'one';
+export type PlaybackPreference = 'auto' | 'local' | 'spotify';
+
+export interface PlaybackPath {
+  source: 'local' | 'spotify' | 'netease' | 'preview';
+  format: string | null;
+  bitrateKbps: number | null;
+  outputDevice: string | null;
+  outputSampleRate: number | null;
+  sourceSampleRate: number | null;
+  reason: string;
+}
+
+export interface SpotifyDiagnosticCheck {
+  id: 'session' | 'search' | 'stream';
+  status: 'ok' | 'error' | 'skipped';
+  detail: string;
+}
 export type AudioCaptureMode = 'auto' | 'direct_pcm' | 'wasapi_process' | 'wasapi_system';
 
 export interface PlaybackSnapshot {
@@ -169,7 +186,14 @@ export interface PlaybackSnapshot {
   repeatMode: RepeatMode;
   queue: Track[];
   queueIndex: number;
+  shuffleMode?: 'tracks' | 'albums';
+  queueOrigin?: number[];
+  playNextCount?: number;
+  queueHistory?: Track[];
+  queueUndoDepth?: number;
   audioCaptureActive: string;  // "Direct PCM Tap" | "WASAPI Process Loopback" | "WASAPI System Loopback" | "Idle"
+  playbackPath?: PlaybackPath | null; // Live source, cleared on track change and session restore
+  previewAvailable?: boolean;
   error?: string | null;
 }
 ```
@@ -193,6 +217,7 @@ export interface ProviderStatus {
 }
 
 export interface AppSettings {
+  playbackPreference?: PlaybackPreference; // Catalog tracks only. Defaults to auto.
   theme: 'nous_codex' | 'riso_press' | 'hyper_grid';
   sensoryLevel: 'hyperfocus' | 'standard' | 'overdrive';
   artworkMode: 'raw' | 'bayer' | 'xerox' | 'riso_2p';
@@ -244,7 +269,9 @@ Matches `AudioUniforms` `std140` WebGL2 UBO byte-for-byte:
 
 ### Playback & Queue
 - `get_playback_state() -> PlaybackSnapshot`
-- `play_track(track: Track, queue: Option<Vec<Track>>, startIndex: Option<usize>) -> PlaybackSnapshot`
+- `play_preview() -> PlaybackSnapshot` starts an available clip on explicit request after a full recording fails.
+- `spotify_playback_diagnostics() -> SpotifyDiagnosticCheck[]` checks session, search and stream access in order without starting playback.
+- `play_track(track: Track, queue: Option<Vec<Track>>, startIndex: Option<usize>, positionMs?: number) -> PlaybackSnapshot`
 - `play_album(albumId: String, startIndex: Option<usize>) -> PlaybackSnapshot`
 - `toggle_play_pause() -> PlaybackSnapshot`
 - `next_track() -> PlaybackSnapshot`
@@ -260,6 +287,19 @@ Matches `AudioUniforms` `std140` WebGL2 UBO byte-for-byte:
 - `queue_move(fromIndex: usize, toIndex: usize) -> PlaybackSnapshot`
 - `queue_jump(index: usize) -> PlaybackSnapshot`
 - `queue_clear() -> PlaybackSnapshot`
+- `queue_add_next_many(tracks)`, `queue_add_end_many(tracks)`, `queue_clear_priority()`, `queue_undo()`, `queue_reshuffle()`, `queue_clear_history()` and `set_shuffle_mode(mode)` all return the resulting snapshot. Queue order is playback order even in shuffle mode.
+- `sleep_timer(minutes)` returns the expiry time in Unix milliseconds. Zero cancels it.
+- `set_private_listening(enabled)` controls local measurement, session persistence and social reporting.
+- `desktop_status()` returns timer, privacy, folder, local track, device and session information along with up to 40 sanitized playback errors. `clear_playback_errors()` clears the log.
+- `listening_history()` returns measured plays newest first, including brief plays, with `{track, startedAt, playedMs, positionMs, completed}`. The first timestamp uses Unix milliseconds.
+
+### Collection and audio
+- The booklet opens with local track metadata. `liner_notes_quick({query})` returns a cached booklet, exact-match Wikipedia album notes, or null. It runs alongside `liner_notes_get({query, refresh})` and uses a separate lock from MusicBrainz. A nonempty `release.mbid` identifies edition-specific notes. Late album results and failed refreshes must preserve those notes.
+- `liner_notes_contributor`, `liner_notes_resolve_album` and `liner_notes_shared_credits` provide contributor records, playable albums and related releases.
+- `acoustic_index_library`, `acoustic_index_status` and `acoustic_similar_tracks` work on the local library.
+- `library_import_playlist` and `library_export_playlist` use native file dialogs. `library_monitor_status`, `library_monitor_configure` and `library_monitor_check_now` control folder checks.
+- `audio_get_settings`, `audio_set_settings`, `audio_list_output_devices`, `audio_get_status` and `audio_{save,load,delete}_eq_profile` manage the native audio engine independently of appearance settings.
+- `check_release()` returns the available version or null. `install_release(version)` rechecks the version, verifies the signed installer and requires paused playback.
 
 ### Real-Time Audio DSP Channel
 - `subscribe_audio_analysis(channel: Channel<tauri::ipc::Response>) -> ()`

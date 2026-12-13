@@ -3,6 +3,13 @@
   "productName": "SYNAPSE",
   "version": "0.1.0",
   "identifier": "app.synapse.desktop",
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0REZDOUM2QUJBQzE1MUQKUldRZEZheXJ4c25mcEs2R0UzTVkyUVB2ZkM0YWRNbkNHSDBRbnJyVDRmZUt6T0xWMDRTMHduNHUK",
+      "endpoints": ["https://github.com/deusalter/synapse/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  },
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",

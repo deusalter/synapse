@@ -3,15 +3,18 @@ import { useThemeStore } from '../../stores/themeStore';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { audioStreamBridge } from '../../services/audioStream';
 import { ditherField } from '../../services/ditherField';
+import { isLowPerf, onPerfChange } from '../../services/perfTier';
 import type { ThemeId } from '../../types/synapse';
 import { useAlbumBackdropStore, useBackdropAmount } from '../../services/albumBackdrop';
 import { useActivePaletteStore } from '../../services/customPalette';
+import { BAYER8_GLSL } from '../../visualizer/shaders/common';
 
 // ============================================================================
 // AMBIENT PIXEL-FIELD & RISOGRAPH DITHER BACKDROP (WebGL2)
-// Paints a living, heavily textured, multicolored pixelated Nous Research field
-// behind the entire application — reacting gently to the active album's OKLab
-// palette and musical energy, at ultra-low GPU cost (~18fps, 1/3 internal res).
+// A living, pixelated Bayer-dithered field behind the whole app, tinted by the
+// active album palette and musical energy. It renders at one pixel per dither
+// cell (capped 640x360), ~20 fps while drifting, 60 fps only during UI
+// interactions, and a single static frame per change in Calm or low-power mode.
 // ============================================================================
 
 const VERT_SRC = `#version 300 es
@@ -32,7 +35,6 @@ out vec4 fragColor;
 uniform vec2 u_res;
 uniform float u_time;
 uniform float u_energy;
-uniform float u_pixelSize;
 uniform float u_intensity;
 uniform float u_isLight;
 uniform vec3 u_c0;
@@ -46,7 +48,7 @@ uniform vec2 u_sweep;
 uniform sampler2D u_artTex;
 uniform sampler2D u_artPrevTex;
 uniform vec4 u_art; // x: backdrop amount, y: prev->current crossfade
-
+${BAYER8_GLSL}
 // Album cover drifting behind the field: cover-fit, slow zoom/pan, flowing with the ink warp.
 vec2 artCoord(vec2 uv, float aspect, vec2 flow, float t) {
   vec2 c = uv - 0.5;
@@ -56,18 +58,6 @@ vec2 artCoord(vec2 uv, float aspect, vec2 flow, float t) {
   c += (flow - 0.5) * 0.07;
   vec2 a = c + 0.5;
   return vec2(a.x, 1.0 - a.y); // canvas rows run top-down
-}
-
-// 8x8 Bayer ordered dithering (bit-op)
-float bayer8(ivec2 p) {
-  int x = p.x & 7;
-  int y = p.y & 7;
-  int v = 0;
-  int xc = x ^ y;
-  v |= ((xc & 1) << 5) | ((y & 1) << 4);
-  v |= (((xc >> 1) & 1) << 3) | (((y >> 1) & 1) << 2);
-  v |= (((xc >> 2) & 1) << 1) | ((y >> 2) & 1);
-  return (float(v) + 0.5) / 64.0;
 }
 
 float hash21(vec2 p) {
@@ -87,23 +77,12 @@ float vnoise(vec2 p) {
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-float fbm3(vec2 p) {
+// Value-noise fBM; octaves is a compile-time constant at every call site
+float fbm(vec2 p, float a, int octaves) {
   float s = 0.0;
-  float a = 0.54;
-  const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 3; i++) {
-    s += a * vnoise(p);
-    p = rot * p * 2.04 + vec2(3.1, 1.7);
-    a *= 0.5;
-  }
-  return s;
-}
-
-float fbm4(vec2 p) {
-  float s = 0.0;
-  float a = 0.52;
   const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
   for (int i = 0; i < 4; i++) {
+    if (i == octaves) break;
     s += a * vnoise(p);
     p = rot * p * 2.04 + vec2(3.1, 1.7);
     a *= 0.5;
@@ -120,11 +99,10 @@ vec3 sampleRamp(float t) {
 }
 
 void main() {
-  float px = max(u_pixelSize, 1.0);
-  vec2 fragPx = gl_FragCoord.xy;
-  ivec2 cell = ivec2(floor(fragPx / px));
+  // The backing store is one pixel per dither cell, so each fragment is one cell
+  vec2 cell = floor(gl_FragCoord.xy);
   vec2 invRes = 1.0 / max(u_res, vec2(1.0));
-  vec2 uv = (vec2(cell) * px + 0.5 * px) * invRes;
+  vec2 uv = (cell + 0.5) * invRes;
   float aspect = u_res.x * invRes.y;
 
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0) * 1.45;
@@ -132,15 +110,14 @@ void main() {
 
   // Domain-warped organic ink-bleed clouds (Nous tapestry texture)
   vec2 q = vec2(
-    fbm3(p * 1.1 + vec2(t, -t * 0.6)),
-    fbm3(p * 1.1 + vec2(-t * 0.5 + 4.2, t * 0.8 + 1.9))
+    fbm(p * 1.1 + vec2(t, -t * 0.6), 0.54, 3),
+    fbm(p * 1.1 + vec2(-t * 0.5 + 4.2, t * 0.8 + 1.9), 0.54, 3)
   );
   vec2 r = vec2(
-    fbm3(p * 1.35 + q * 2.1 + vec2(1.7, 9.2) + t * 0.35),
-    fbm3(p * 1.35 + q * 2.1 + vec2(8.3, 2.8) - t * 0.25)
+    fbm(p * 1.35 + q * 2.1 + vec2(1.7, 9.2) + t * 0.35, 0.54, 3),
+    fbm(p * 1.35 + q * 2.1 + vec2(8.3, 2.8) - t * 0.25, 0.54, 3)
   );
-  float rawField = fbm4(p * 1.2 + r * 1.65);
-  float field = smoothstep(0.18, 0.82, rawField);
+  float field = smoothstep(0.18, 0.82, fbm(p * 1.2 + r * 1.65, 0.52, 4));
 
   // Subtle topographic / interference contour accents
   float bands = sin((field * 7.5 + q.x * 2.2) * 3.14159) * 0.5 + 0.5;
@@ -168,16 +145,13 @@ void main() {
     float age = u_pulses[i].z;
     float str = u_pulses[i].w;
     if (age >= 0.0 && age <= 1.0 && str > 0.005) {
-      vec2 dr = (uv - u_pulses[i].xy) * vec2(aspect, 1.0);
-      float dist = length(dr);
+      float dist = length((uv - u_pulses[i].xy) * vec2(aspect, 1.0));
       float ringR = 0.02 + pow(max(age, 0.0001), 0.72) * 0.52;
       float ringW = mix(0.035, 0.075, age);
       float dRing = (dist - ringR) / ringW;
-      float ring = exp(-(dRing * dRing));
       float dEcho = (dist - ringR * 0.78) / (ringW * 0.85);
-      float echoRing = exp(-(dEcho * dEcho)) * 0.5;
+      float combined = exp(-(dRing * dRing)) + exp(-(dEcho * dEcho)) * 0.5;
       float env = pow(max(1.0 - age, 0.0001), 1.65) * str;
-      float combined = ring + echoRing;
       interactLift += combined * env * 0.17 * u_intensity;
       ditherBoost += combined * env * 0.075;
     }
@@ -216,12 +190,10 @@ void main() {
   }
 
   // Ordered Bayer 8x8 dithering quantized into 5 painterly color stops
-  float b = bayer8(cell) - 0.5;
+  float b = bayer8x8(cell) - 0.5;
   float ditherAmt = mix(0.12, 0.20, u_intensity) + ditherBoost;
   float qVal = clamp(value + b * ditherAmt, 0.0, 1.0);
-  // Crisp posterized step quantization with smooth dither transitions
-  float stopIdx = floor(qVal * 4.999) * 0.25;
-  vec3 col = sampleRamp(stopIdx);
+  vec3 col = sampleRamp(floor(qVal * 4.999) * 0.25);
 
   // A touch of the cover's real color, posterized to 5 levels with the same dither
   if (artAmt > 0.002) {
@@ -230,50 +202,54 @@ void main() {
   }
 
   // Subtle multicolored stipple grain (Nous xerographic dust)
-  float grain = (hash21(vec2(cell) + fract(u_time * 0.02)) - 0.5) * 0.055 * u_intensity;
-  col += grain;
+  col += (hash21(cell + fract(u_time * 0.02)) - 0.5) * 0.055 * u_intensity;
 
   // Keep center reading zone calm & legible while edges stay lush and expressive
   vec2 dCenter = uv - vec2(0.54, 0.48);
   float centerMask = exp(-dot(dCenter, dCenter) * 1.45);
-  vec3 baseCalm = u_c0;
   float washMix = u_isLight > 0.5
     ? mix(0.28, 0.68, centerMask) * (1.15 - u_intensity * 0.35)
     : mix(0.24, 0.64, centerMask) * (1.12 - u_intensity * 0.32);
   washMix *= (1.0 - clamp(interactLift * 2.4, 0.0, 0.45));
   washMix *= (1.0 - artAmt * 0.55);
 
-  col = mix(col, baseCalm, clamp(washMix, 0.12, 0.78));
-
+  col = mix(col, u_c0, clamp(washMix, 0.12, 0.78));
   fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;
 
 type Rgb = [number, number, number];
+type SensoryLevel = ReturnType<typeof useThemeStore.getState>['sensoryLevel'];
+
+interface ThemeField {
+  isLight: boolean;
+  /** CSS px per dither cell */
+  cellCss: number;
+  /** How strongly the album palette tints this world's stops */
+  albumWeight: number;
+  stops: [Rgb, Rgb, Rgb, Rgb, Rgb];
+}
 
 // 5-stop painterly Bayer-dithered color worlds matching all 6 design directions
-const THEME_PALETTES: Record<
-  ThemeId,
-  { isLight: boolean; cellCss: number; calmMix: number; stops: [Rgb, Rgb, Rgb, Rgb, Rgb] }
-> = {
-  // #5 DEFAULT — NOUS PIXEL OS: Vivid coarse 5px Nous Bayer desktop wallpaper
+const THEME_FIELDS: Record<ThemeId, ThemeField> = {
+  // Nous Pixel OS: vivid coarse 5px Nous Bayer desktop wallpaper
   nous_os: {
     isLight: false,
     cellCss: 5,
-    calmMix: 0.14,
+    albumWeight: 0.24,
     stops: [
       [0.078, 0.071, 0.149], // #141226 Deep Space Indigo
       [0.149, 0.169, 0.420], // #262B6B Royal Cobalt
       [0.255, 0.373, 0.839], // #415FD6 Electric Nous Blue
       [0.569, 0.204, 0.478], // #91347A Orchid Plum
-      [0.910, 0.345, 0.220], // #E85838 Vermilion Flare (blends toward #F2B84B ochre)
+      [0.910, 0.345, 0.220], // #E85838 Vermilion Flare
     ],
   },
-  // #1 — ART-FLOOD / NOUS TAPESTRY: Deep indigo-cobalt-plum-terracotta-gold tapestry
+  // Art-Flood / Nous Tapestry: deep indigo-cobalt-plum-terracotta tapestry
   art_flood: {
     isLight: false,
     cellCss: 4,
-    calmMix: 0.26,
+    albumWeight: 0.32,
     stops: [
       [0.047, 0.043, 0.086], // #0C0B16 Deep Night Ink
       [0.106, 0.114, 0.235], // #1B1D3C Indigo Shadow
@@ -282,11 +258,11 @@ const THEME_PALETTES: Record<
       [0.839, 0.298, 0.204], // #D64C34 Terracotta
     ],
   },
-  // #2 — DESIGNERS REPUBLIC / WIPEOUT Y2K: Obsidian, marine indigo, cyber teal & lime dusk
+  // Designers Republic / WipEout Y2K: obsidian, marine indigo, cyber teal & lime dusk
   tdr_y2k: {
     isLight: false,
     cellCss: 3,
-    calmMix: 0.22,
+    albumWeight: 0.32,
     stops: [
       [0.031, 0.035, 0.055], // #08090E Obsidian
       [0.067, 0.086, 0.149], // #111626 Deep Marine
@@ -295,11 +271,11 @@ const THEME_PALETTES: Record<
       [0.137, 0.231, 0.180], // #233B2E Acid Pine
     ],
   },
-  // #3 — TEENAGE ENGINEERING × WINAMP HARDWARE DECK: Anodized charcoal, slate teal & burnt sienna
+  // Hardware Deck: anodized charcoal, slate teal & burnt sienna
   te_deck: {
     isLight: false,
     cellCss: 4,
-    calmMix: 0.28,
+    albumWeight: 0.32,
     stops: [
       [0.067, 0.071, 0.078], // #111214 Graphite
       [0.114, 0.133, 0.161], // #1D2229 Slate Anodized
@@ -308,11 +284,11 @@ const THEME_PALETTES: Record<
       [0.620, 0.278, 0.165], // #9E472A Safety Sienna
     ],
   },
-  // #4 — UNDERGROUND RISOGRAPH / ACID COLLAGE: Luminous warm cotton paper + cobalt, pink & yellow ink
+  // Acid Risograph: luminous warm cotton paper + cobalt, pink & yellow ink washes
   acid_riso: {
     isLight: true,
     cellCss: 3,
-    calmMix: 0.18,
+    albumWeight: 0.22,
     stops: [
       [0.941, 0.914, 0.847], // #F0E9D8 Uncoated Cotton Paper
       [0.890, 0.847, 0.753], // #E3D8C0 Newsprint Cream
@@ -321,11 +297,11 @@ const THEME_PALETTES: Record<
       [0.922, 0.867, 0.580], // #EBDD94 Acid Yellow Wash
     ],
   },
-  // #6 — PRISMATIC DITHER / HYPER-SENSORY CHROMATIC: Velvet ultraviolet, hyper-magenta, coral & cyan
+  // Prismatic Dither: velvet ultraviolet, hyper-magenta, coral & cyan
   prismatic: {
     isLight: false,
     cellCss: 4,
-    calmMix: 0.18,
+    albumWeight: 0.32,
     stops: [
       [0.055, 0.031, 0.110], // #0E081C Velvet Void
       [0.169, 0.071, 0.349], // #2B1259 Deep Violet
@@ -336,56 +312,36 @@ const THEME_PALETTES: Record<
   },
 };
 
-// Zero-allocation palette blend writer into a pre-allocated 15-float buffer
-function writeBlendedStops(
-  theme: ThemeId,
-  album5: Rgb[] | undefined,
-  out15: Float32Array,
-  customStops?: Rgb[] | null
-): void {
-  const cfg = THEME_PALETTES[theme] ?? THEME_PALETTES.nous_os;
-  // A custom palette replaces the world's built-in ink ramp
-  const base = customStops && customStops.length >= 5 ? customStops : cfg.stops;
-  if (!album5 || album5.length < 5) {
-    for (let i = 0; i < 5; i++) {
-      const c = base[i];
-      const o = i * 3;
-      out15[o] = c[0];
-      out15[o + 1] = c[1];
-      out15[o + 2] = c[2];
-    }
-    return;
-  }
-  // Preserve each world's signature identity while delicately tinting mid/pop tones with active album art
-  const weight = theme === 'acid_riso' ? 0.22 : theme === 'nous_os' ? 0.24 : 0.32;
-  out15[0] = base[0][0];
-  out15[1] = base[0][1];
-  out15[2] = base[0][2];
-
-  const w1 = weight * 0.5;
-  const w2 = weight * 0.85;
-  const w3 = weight;
-  const w4 = weight * 0.75;
-
-  out15[3] = base[1][0] + (album5[1][0] - base[1][0]) * w1;
-  out15[4] = base[1][1] + (album5[1][1] - base[1][1]) * w1;
-  out15[5] = base[1][2] + (album5[1][2] - base[1][2]) * w1;
-
-  out15[6] = base[2][0] + (album5[2][0] - base[2][0]) * w2;
-  out15[7] = base[2][1] + (album5[2][1] - base[2][1]) * w2;
-  out15[8] = base[2][2] + (album5[2][2] - base[2][2]) * w2;
-
-  out15[9] = base[3][0] + (album5[3][0] - base[3][0]) * w3;
-  out15[10] = base[3][1] + (album5[3][1] - base[3][1]) * w3;
-  out15[11] = base[3][2] + (album5[3][2] - base[3][2]) * w3;
-
-  out15[12] = base[4][0] + (album5[4][0] - base[4][0]) * w4;
-  out15[13] = base[4][1] + (album5[4][1] - base[4][1]) * w4;
-  out15[14] = base[4][2] + (album5[4][2] - base[4][2]) * w4;
-}
+// Per-stop share of the album tint: the ground stays the world's own, mid/pop tones take the most
+const ALBUM_STOP_SHARE = [0, 0.5, 0.85, 1, 0.75];
 
 const MAX_BACKING_W = 640;
 const MAX_BACKING_H = 360;
+
+function themeField(theme: ThemeId): ThemeField {
+  return THEME_FIELDS[theme] ?? THEME_FIELDS.nous_os;
+}
+
+/** Writes the world's (or custom) stops, lightly tinted by the album palette, into a 15-float buffer. */
+function writeBlendedStops(theme: ThemeId, album5: Rgb[] | undefined, out15: Float32Array, custom?: Rgb[] | null) {
+  const field = themeField(theme);
+  // A custom palette replaces the world's built-in ink ramp
+  const base = custom && custom.length >= 5 ? custom : field.stops;
+  const hasAlbum = album5 !== undefined && album5.length >= 5;
+  for (let i = 0; i < 5; i++) {
+    const w = hasAlbum ? field.albumWeight * ALBUM_STOP_SHARE[i] : 0;
+    for (let ch = 0; ch < 3; ch++) {
+      out15[i * 3 + ch] = base[i][ch] + (hasAlbum ? (album5[i][ch] - base[i][ch]) * w : 0);
+    }
+  }
+}
+
+function cellCssFor(theme: ThemeId, level: SensoryLevel): number {
+  const base = themeField(theme).cellCss;
+  if (level === 'overdrive') return Math.min(6, base + 1);
+  if (level === 'hyperfocus') return Math.max(2, base - 1);
+  return base;
+}
 
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
   const sh = gl.createShader(type);
@@ -412,18 +368,7 @@ export const AmbientCanvas: React.FC = () => {
   const customStops = (customPalette?.stops as Rgb[] | undefined) ?? null;
   const customLight = customPalette ? customPalette.isLight : null;
 
-  const stateRef = useRef({
-    theme,
-    sensoryLevel,
-    albumPalette5,
-    fullscreenOpen,
-    backdropArt,
-    backdropVersion,
-    backdropAmt,
-    customStops,
-    customLight,
-  });
-  stateRef.current = {
+  const state = {
     theme,
     sensoryLevel,
     albumPalette5,
@@ -434,8 +379,10 @@ export const AmbientCanvas: React.FC = () => {
     customStops,
     customLight,
   };
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
-  // Imperative hook into the mounted WebGL effect so fullscreen/theme/sensory changes wake or halt rAF immediately
+  // Imperative hook into the mounted WebGL effect so fullscreen/theme/sensory changes wake or halt it immediately
   const syncControlRef = useRef<((forceRedraw?: boolean) => void) | null>(null);
 
   useEffect(() => {
@@ -457,10 +404,8 @@ export const AmbientCanvas: React.FC = () => {
 
     const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
-    if (!vs || !fs) return;
-
-    const prog = gl.createProgram();
-    if (!prog) return;
+    const prog = vs && fs ? gl.createProgram() : null;
+    if (!vs || !fs || !prog) return;
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
@@ -471,29 +416,21 @@ export const AmbientCanvas: React.FC = () => {
       return;
     }
 
-    const vao = gl.createVertexArray();
-    const locRes = gl.getUniformLocation(prog, 'u_res');
-    const locTime = gl.getUniformLocation(prog, 'u_time');
-    const locEnergy = gl.getUniformLocation(prog, 'u_energy');
-    const locPixel = gl.getUniformLocation(prog, 'u_pixelSize');
-    const locIntensity = gl.getUniformLocation(prog, 'u_intensity');
-    const locLight = gl.getUniformLocation(prog, 'u_isLight');
-    const locC0 = gl.getUniformLocation(prog, 'u_c0');
-    const locC1 = gl.getUniformLocation(prog, 'u_c1');
-    const locC2 = gl.getUniformLocation(prog, 'u_c2');
-    const locC3 = gl.getUniformLocation(prog, 'u_c3');
-    const locC4 = gl.getUniformLocation(prog, 'u_c4');
-    const locPointer = gl.getUniformLocation(prog, 'u_pointer');
-    const locPulses =
-      gl.getUniformLocation(prog, 'u_pulses') ?? gl.getUniformLocation(prog, 'u_pulses[0]');
-    const locSweep = gl.getUniformLocation(prog, 'u_sweep');
-    const locArt = gl.getUniformLocation(prog, 'u_art');
-    const locArtTex = gl.getUniformLocation(prog, 'u_artTex');
-    const locArtPrevTex = gl.getUniformLocation(prog, 'u_artPrevTex');
+    const loc = (name: string) => gl.getUniformLocation(prog, name);
+    const locRes = loc('u_res');
+    const locTime = loc('u_time');
+    const locEnergy = loc('u_energy');
+    const locIntensity = loc('u_intensity');
+    const locLight = loc('u_isLight');
+    const locStops = [loc('u_c0'), loc('u_c1'), loc('u_c2'), loc('u_c3'), loc('u_c4')];
+    const locPointer = loc('u_pointer');
+    const locPulses = loc('u_pulses') ?? loc('u_pulses[0]');
+    const locSweep = loc('u_sweep');
+    const locArt = loc('u_art');
 
-    const makeArtTexture = (): WebGLTexture | null => {
+    const makeArtTexture = (unit: number): WebGLTexture | null => {
       const tex = gl.createTexture();
-      if (!tex) return null;
+      gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -502,48 +439,42 @@ export const AmbientCanvas: React.FC = () => {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
       return tex;
     };
-    let artCurTex = makeArtTexture();
-    let artPrevTex = makeArtTexture();
+    // Unit 0 holds the current cover, unit 1 the previous one; uploads swap which texture sits where
+    let artCurTex = makeArtTexture(0);
+    let artPrevTex = makeArtTexture(1);
     let artVersion = -1;
     let hasArt = false;
     let artMix = 1;
     let artAmountCur = 0;
 
-    // Bind immutable single-program WebGL state ONCE (zero per-frame state churn)
+    // Single program, so all fixed GL state is bound once
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.STENCIL_TEST);
     gl.disable(gl.BLEND);
     gl.disable(gl.CULL_FACE);
     gl.useProgram(prog);
+    const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
-    gl.uniform1f(locPixel, 1.0);
-    gl.uniform1i(locArtTex, 0);
-    gl.uniform1i(locArtPrevTex, 1);
+    gl.uniform1i(loc('u_artTex'), 0);
+    gl.uniform1i(loc('u_artPrevTex'), 1);
 
-    // Pre-allocated flat Float32Arrays for zero-GC palette interpolation
+    // Pre-allocated palette buffers for allocation-free interpolation
     const curStops = new Float32Array(15);
     const targetStops = new Float32Array(15);
-    writeBlendedStops(stateRef.current.theme, stateRef.current.albumPalette5, curStops, stateRef.current.customStops);
+    writeBlendedStops(state.theme, state.albumPalette5, curStops, state.customStops);
     targetStops.set(curStops);
 
-    let lastTargetTheme: ThemeId = stateRef.current.theme;
-    let lastTargetAlbum: Rgb[] | undefined = stateRef.current.albumPalette5;
-    let lastTargetCustom: Rgb[] | null = stateRef.current.customStops;
-    let curLight = (THEME_PALETTES[stateRef.current.theme] ?? THEME_PALETTES.nous_os).isLight ? 1 : 0;
+    let lastTargetTheme: ThemeId = state.theme;
+    let lastTargetAlbum: Rgb[] | undefined = state.albumPalette5;
+    let lastTargetCustom: Rgb[] | null = state.customStops;
+    let curLight = themeField(state.theme).isLight ? 1 : 0;
     let paletteDirty = true;
-    let cachedW = 0;
-    let cachedH = 0;
+    let lastCellCss = 0;
 
-    const getCellCss = (themeId: ThemeId, level: typeof stateRef.current.sensoryLevel): number => {
-      const base = (THEME_PALETTES[themeId] ?? THEME_PALETTES.nous_os).cellCss;
-      if (level === 'overdrive') return Math.min(6, base + 1);
-      if (level === 'hyperfocus') return Math.max(2, base - 1);
-      return base;
-    };
-
+    /** Sizes the backing store to one pixel per CSS dither cell, capped at 640x360. */
     const resize = (): boolean => {
-      // Size canvas to integer CSS pixel blocks, capped cleanly at 640x360 so 4K stays <0.3ms GPU
-      const cellCss = getCellCss(stateRef.current.theme, stateRef.current.sensoryLevel);
+      const st = stateRef.current;
+      const cellCss = cellCssFor(st.theme, st.sensoryLevel);
       let w = Math.max(64, Math.ceil(window.innerWidth / cellCss));
       let h = Math.max(64, Math.ceil(window.innerHeight / cellCss));
       if (w > MAX_BACKING_W || h > MAX_BACKING_H) {
@@ -551,81 +482,87 @@ export const AmbientCanvas: React.FC = () => {
         w = Math.max(64, Math.round(w * scale));
         h = Math.max(64, Math.round(h * scale));
       }
-      if (canvas.width !== w || canvas.height !== h || cachedW !== w || cachedH !== h) {
-        canvas.width = w;
-        canvas.height = h;
-        cachedW = w;
-        cachedH = h;
-        gl.viewport(0, 0, w, h);
-        gl.uniform2f(locRes, w, h);
-        return true;
-      }
-      return false;
+      lastCellCss = cellCss;
+      if (canvas.width === w && canvas.height === h) return false;
+      canvas.width = w;
+      canvas.height = h;
+      gl.viewport(0, 0, w, h);
+      gl.uniform2f(locRes, w, h);
+      return true;
     };
     resize();
+    // A StrictMode remount reuses the sized canvas with a fresh program, so set these unconditionally
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.uniform2f(locRes, canvas.width, canvas.height);
 
     let rafId = 0;
+    let timerId = 0;
     let lastDraw = 0;
     let simTime = 12.4;
-    let drawnOnce = false;
-    let needsImmediateRedraw = true;
-    let lastActiveMotion = false;
-    let lastCellCss = getCellCss(stateRef.current.theme, stateRef.current.sensoryLevel);
+    let needsRedraw = true;
+    // Largest remaining palette / backdrop distance this frame, tracked by ease()
+    let maxDiff = 0;
+    const ease = (cur: number, target: number, alpha: number, eps: number): number => {
+      const diff = Math.abs(target - cur);
+      if (diff > maxDiff) maxDiff = diff;
+      return diff > eps ? cur + (target - cur) * alpha : target;
+    };
 
     const stopLoop = () => {
-      if (rafId !== 0) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
-
-    const shouldPause = (): boolean =>
-      stateRef.current.fullscreenOpen || (typeof document !== 'undefined' && document.hidden);
-
-    const uploadPaletteUniforms = () => {
-      gl.uniform3f(locC0, curStops[0], curStops[1], curStops[2]);
-      gl.uniform3f(locC1, curStops[3], curStops[4], curStops[5]);
-      gl.uniform3f(locC2, curStops[6], curStops[7], curStops[8]);
-      gl.uniform3f(locC3, curStops[9], curStops[10], curStops[11]);
-      gl.uniform3f(locC4, curStops[12], curStops[13], curStops[14]);
-      gl.uniform1f(locLight, curLight);
-      paletteDirty = false;
-    };
-
-    const renderFrame = (now: number) => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(timerId);
       rafId = 0;
-      if (shouldPause() || gl.isContextLost()) {
+      timerId = 0;
+    };
+
+    /** Next frame after delayMs: a plain timer for the slow cadences, so the page isn't woken every vsync. */
+    const scheduleFrame = (delayMs: number) => {
+      if (rafId !== 0 || timerId !== 0) return;
+      if (delayMs <= 0) {
+        rafId = requestAnimationFrame(renderFrame);
+        return;
+      }
+      timerId = window.setTimeout(() => {
+        timerId = 0;
+        rafId = requestAnimationFrame(renderFrame);
+      }, delayMs);
+    };
+
+    const shouldPause = (): boolean => stateRef.current.fullscreenOpen || document.hidden || gl.isContextLost();
+
+    const renderFrame = (now: number): void => {
+      rafId = 0;
+      if (shouldPause()) {
         lastDraw = 0;
         return;
       }
-
       const st = stateRef.current;
+      const isHyperfocus = st.sensoryLevel === 'hyperfocus';
+      // Calm mode and low-power mode draw one settled frame per change instead of animating
+      const isStatic = isHyperfocus || isLowPerf();
 
-      // Refresh target palette only when theme or album palette reference changes
       if (st.theme !== lastTargetTheme || st.albumPalette5 !== lastTargetAlbum || st.customStops !== lastTargetCustom) {
         lastTargetTheme = st.theme;
         lastTargetAlbum = st.albumPalette5;
         lastTargetCustom = st.customStops;
         writeBlendedStops(st.theme, st.albumPalette5, targetStops, st.customStops);
-        paletteDirty = true;
-        needsImmediateRedraw = true;
+        needsRedraw = true;
       }
-
-      const cellCss = getCellCss(st.theme, st.sensoryLevel);
-      const cellChanged = cellCss !== lastCellCss;
-      if (cellChanged) {
-        lastCellCss = cellCss;
+      if (cellCssFor(st.theme, st.sensoryLevel) !== lastCellCss) {
         resize();
-        needsImmediateRedraw = true;
+        needsRedraw = true;
       }
 
-      // New cover: keep the old one in the "previous" slot and cross-fade to the new one.
+      // New cover: the old one moves to the "previous" unit and the field cross-fades to the new one
       if (st.backdropVersion !== artVersion) {
         artVersion = st.backdropVersion;
         if (st.backdropArt) {
           const swap = artPrevTex;
           artPrevTex = artCurTex;
           artCurTex = swap;
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, artPrevTex);
+          gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, artCurTex);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, st.backdropArt);
           artMix = hasArt ? 0 : 1;
@@ -633,159 +570,97 @@ export const AmbientCanvas: React.FC = () => {
         } else {
           hasArt = false;
         }
-        needsImmediateRedraw = true;
-      }
-
-      const isHyperfocus = st.sensoryLevel === 'hyperfocus';
-      const targetInterval = isHyperfocus ? 250 : lastActiveMotion ? 16 : 50; // ~60fps on live interaction, ~20fps calm drift, ~4fps hyperfocus settle
-
-      if (!needsImmediateRedraw && drawnOnce && now - lastDraw < targetInterval) {
-        rafId = requestAnimationFrame(renderFrame);
-        return;
+        needsRedraw = true;
       }
 
       const dt = lastDraw > 0 ? Math.min(0.1, Math.max(0.001, (now - lastDraw) * 0.001)) : 0.0167;
       lastDraw = now;
+      if (!isStatic) simTime += dt;
 
-      if (!isHyperfocus) {
-        simTime += dt;
-      }
+      const dSnap = ditherField.step(performance.now(), dt, isStatic);
 
-      const dSnap = ditherField.step(performance.now(), dt, isHyperfocus);
-      lastActiveMotion = dSnap.hasActiveMotion;
-
-      // Zero-allocation exponential interpolation with convergence snap
-      const targetLight = (st.customLight ?? (THEME_PALETTES[st.theme] ?? THEME_PALETTES.nous_os).isLight) ? 1 : 0;
-      const lerpAlpha = 1 - Math.exp(-dt * 4.5);
-      let maxDiff = Math.abs(targetLight - curLight);
-      if (maxDiff > 1e-4) {
-        curLight += (targetLight - curLight) * lerpAlpha;
-        paletteDirty = true;
-      } else if (curLight !== targetLight) {
-        curLight = targetLight;
-        paletteDirty = true;
-      }
-
+      // Exponential palette / light / backdrop easing that snaps once converged (or at once when static)
+      const lerpAlpha = isLowPerf() ? 1 : 1 - Math.exp(-dt * 4.5);
+      maxDiff = 0;
+      const targetLight = (st.customLight ?? themeField(st.theme).isLight) ? 1 : 0;
+      const prevLight = curLight;
+      curLight = ease(curLight, targetLight, lerpAlpha, 1e-4);
+      paletteDirty ||= curLight !== prevLight;
       for (let i = 0; i < 15; i++) {
-        const diff = targetStops[i] - curStops[i];
-        const absDiff = diff < 0 ? -diff : diff;
-        if (absDiff > maxDiff) maxDiff = absDiff;
-        if (absDiff > 1e-4) {
-          curStops[i] += diff * lerpAlpha;
-          paletteDirty = true;
-        } else if (diff !== 0) {
-          curStops[i] = targetStops[i];
-          paletteDirty = true;
-        }
+        const prev = curStops[i];
+        curStops[i] = ease(prev, targetStops[i], lerpAlpha, 1e-4);
+        paletteDirty ||= curStops[i] !== prev;
       }
+      const artAlpha = isLowPerf() ? 1 : 1 - Math.exp(-dt * 2.2);
+      artAmountCur = ease(artAmountCur, hasArt ? st.backdropAmt : 0, artAlpha, 1e-3);
+      artMix = isLowPerf() ? 1 : Math.min(1, artMix + dt / 1.4);
+      maxDiff = Math.max(maxDiff, 1 - artMix);
+      const settled = maxDiff <= 1e-4;
 
-      const artTarget = hasArt ? st.backdropAmt : 0;
-      const artAlpha = 1 - Math.exp(-dt * 2.2);
-      if (Math.abs(artTarget - artAmountCur) > 1e-3) {
-        artAmountCur += (artTarget - artAmountCur) * artAlpha;
-        maxDiff = Math.max(maxDiff, Math.abs(artTarget - artAmountCur));
-      } else {
-        artAmountCur = artTarget;
-      }
-      if (artMix < 1) {
-        artMix = Math.min(1, artMix + dt / 1.4);
-        maxDiff = Math.max(maxDiff, 1 - artMix);
-      }
-
-      // In Calm (hyperfocus) mode, once converged & drawn, stop rAF completely (0% CPU/GPU) until a theme/resize event!
-      if (isHyperfocus && drawnOnce && !needsImmediateRedraw && maxDiff <= 1e-4) {
-        return;
-      }
-
-      drawnOnce = true;
-      needsImmediateRedraw = false;
-
-      const energy = isHyperfocus ? 0.08 : audioStreamBridge.getLatestEnergy();
-      const intensity = st.sensoryLevel === 'overdrive' ? 1.0 : isHyperfocus ? 0.32 : 0.72;
+      if (isStatic && !needsRedraw && settled) return;
+      needsRedraw = false;
 
       gl.uniform1f(locTime, simTime);
-      gl.uniform1f(locEnergy, energy);
-      gl.uniform1f(locIntensity, intensity);
-      if (locPointer) {
-        gl.uniform4f(
-          locPointer,
-          dSnap.pointerX,
-          dSnap.pointerY,
-          dSnap.pointerStrength,
-          dSnap.pointerRadius
-        );
-      }
-      if (locPulses) {
-        gl.uniform4fv(locPulses, dSnap.pulses);
-      }
-      if (locSweep) {
-        gl.uniform2f(locSweep, dSnap.sweepProgress, dSnap.sweepDir);
-      }
+      gl.uniform1f(locEnergy, isStatic ? 0.08 : audioStreamBridge.getLatestEnergy());
+      gl.uniform1f(locIntensity, st.sensoryLevel === 'overdrive' ? 1.0 : isHyperfocus ? 0.32 : 0.72);
+      gl.uniform4f(locPointer, dSnap.pointerX, dSnap.pointerY, dSnap.pointerStrength, dSnap.pointerRadius);
+      gl.uniform4fv(locPulses, dSnap.pulses);
+      gl.uniform2f(locSweep, dSnap.sweepProgress, dSnap.sweepDir);
       if (paletteDirty) {
-        uploadPaletteUniforms();
+        for (let i = 0; i < 5; i++) {
+          gl.uniform3f(locStops[i], curStops[i * 3], curStops[i * 3 + 1], curStops[i * 3 + 2]);
+        }
+        gl.uniform1f(locLight, curLight);
+        paletteDirty = false;
       }
-      if (locArt) {
-        const easedMix = artMix * artMix * (3 - 2 * artMix);
-        gl.uniform4f(locArt, artAmountCur, easedMix, 0, 0);
-      }
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, artCurTex);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, artPrevTex);
+      gl.uniform4f(locArt, artAmountCur, artMix * artMix * (3 - 2 * artMix), 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // Schedule next frame unless Calm mode has already settled cleanly
-      if (!isHyperfocus || maxDiff > 1e-4) {
-        rafId = requestAnimationFrame(renderFrame);
+      // ~60fps on live interaction, ~20fps calm drift; static modes keep going only until settled
+      if (!isStatic) {
+        scheduleFrame(dSnap.hasActiveMotion ? 0 : 46);
+      } else if (!settled) {
+        scheduleFrame(isHyperfocus ? 242 : 0);
       }
     };
 
     const syncLoopState = (forceRedraw = false) => {
-      if (forceRedraw) {
-        needsImmediateRedraw = true;
-      }
+      if (forceRedraw) needsRedraw = true;
       if (shouldPause()) {
         stopLoop();
         lastDraw = 0;
         return;
       }
       if (rafId === 0) {
+        clearTimeout(timerId);
+        timerId = 0;
         lastDraw = 0;
         rafId = requestAnimationFrame(renderFrame);
       }
     };
 
     const onResize = () => {
-      if (resize()) {
-        syncLoopState(true);
-      }
+      if (resize()) syncLoopState(true);
     };
-    const onVisibilityChange = () => {
-      syncLoopState(false);
-    };
+    const onVisibilityChange = () => syncLoopState(false);
 
     syncControlRef.current = syncLoopState;
     const unsubWake = ditherField.onWake(() => {
-      if (stateRef.current.sensoryLevel !== 'hyperfocus') {
-        lastActiveMotion = true;
-        syncLoopState(true);
-      }
+      if (stateRef.current.sensoryLevel !== 'hyperfocus' && !isLowPerf()) syncLoopState(true);
     });
+    const unsubPerf = onPerfChange(() => syncLoopState(true));
     window.addEventListener('resize', onResize);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     syncLoopState(true);
 
     return () => {
       unsubWake();
+      unsubPerf();
       syncControlRef.current = null;
       stopLoop();
       window.removeEventListener('resize', onResize);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       gl.deleteVertexArray(vao);
       gl.deleteProgram(prog);
       gl.deleteTexture(artCurTex);
@@ -793,11 +668,5 @@ export const AmbientCanvas: React.FC = () => {
     };
   }, []);
 
-  return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      className="synapse-ambient-canvas pixelated"
-    />
-  );
+  return <canvas ref={canvasRef} aria-hidden="true" className="synapse-ambient-canvas pixelated" />;
 };

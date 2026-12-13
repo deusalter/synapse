@@ -20,6 +20,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { audioStreamBridge } from '../../services/audioStream';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { AddToPlaylistButton } from '../views/_shared';
+import { QualityBadge, usePlaybackStatus } from './PlaybackPath';
 import {
   GlyphDisc,
   GlyphNext,
@@ -61,6 +62,20 @@ function useStableQueue(): Track[] {
     return next;
   });
 }
+
+const NOUS_QUALITY_STYLE: React.CSSProperties = {
+  fontSize: 9.5,
+  color: 'var(--ink-secondary)',
+  background: '#11111d',
+  border: '1px solid rgba(255,255,255,0.12)',
+  padding: '1px 5px',
+  height: 18,
+};
+
+const NOUS_QUALITY_ERROR_STYLE: React.CSSProperties = {
+  color: 'var(--accent-danger)',
+  borderColor: 'var(--accent-danger)',
+};
 
 function formatTimecode(ms: number): string {
   const safe = Math.max(0, Math.floor(ms / 1000));
@@ -1003,15 +1018,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
   const openArtist = useNavigationStore((s) => s.openArtist);
   const setFullscreen = useNavigationStore((s) => s.setFullscreen);
 
-  const formatTag = currentTrack
-    ? currentTrack.isPreviewOnly
-      ? 'PREVIEW'
-      : currentTrack.format
-        ? currentTrack.bitrateKbps
-          ? `${currentTrack.format.toUpperCase()} · ${currentTrack.bitrateKbps}K`
-          : currentTrack.format.toUpperCase()
-        : currentTrack.provider.toUpperCase()
-    : 'IDLE';
+  const playbackStatus = usePlaybackStatus();
 
   return (
     <aside className="nous-sidebar" aria-label="Now Playing and Up Next">
@@ -1034,21 +1041,13 @@ export const SpatialSidebar: React.FC = React.memo(() => {
             <span>NOW PLAYING</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-            <span
+            <QualityBadge
               className="font-mono"
-              style={{
-                fontSize: 9.5,
-                color: 'var(--ink-secondary)',
-                background: '#11111d',
-                border: '1px solid rgba(255,255,255,0.12)',
-                padding: '1px 5px',
-                height: 18,
-                display: 'inline-flex',
-                alignItems: 'center',
-              }}
-            >
-              {formatTag}
-            </span>
+              style={NOUS_QUALITY_STYLE}
+              errorStyle={NOUS_QUALITY_ERROR_STYLE}
+              placement="down"
+              align="right"
+            />
           </div>
         </div>
 
@@ -1222,11 +1221,26 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                   style={{
                     width: 5,
                     height: 5,
-                    background: isPlaying ? 'var(--accent-quaternary)' : '#565272',
+                    background:
+                      playbackStatus === 'error'
+                        ? 'var(--accent-danger)'
+                        : isPlaying
+                          ? 'var(--accent-quaternary)'
+                          : '#565272',
                     display: 'inline-block',
                   }}
                 />
-                <span>{isBuffering ? 'BUFFERING' : isPlaying ? 'ACTIVE SIGNAL' : 'STANDBY'}</span>
+                <span style={playbackStatus === 'error' ? { color: 'var(--accent-danger)' } : undefined}>
+                  {playbackStatus === 'error'
+                    ? 'NO SIGNAL'
+                    : playbackStatus === 'resolving'
+                      ? 'TUNING'
+                      : isBuffering
+                        ? 'BUFFERING'
+                        : isPlaying
+                          ? 'ACTIVE SIGNAL'
+                          : 'STANDBY'}
+                </span>
               </div>
             </div>
           </div>
@@ -1279,6 +1293,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
               type="button"
               onClick={() => void togglePlayPause()}
               aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-busy={isBuffering}
               title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
               className="btn btn--primary font-pixel"
               style={{

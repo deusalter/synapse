@@ -4,6 +4,10 @@ pub mod db;
 pub mod integrations;
 pub mod models;
 pub mod providers;
+mod updates;
+mod library_tools;
+mod liner_notes;
+mod similarity;
 
 use commands::AppState;
 use db::Database;
@@ -205,6 +209,8 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .register_asynchronous_uri_scheme_protocol("synapse", move |_ctx, request, responder| {
             let uri = request.uri().to_string();
@@ -404,6 +410,7 @@ pub fn run() {
         .manage(Arc::clone(&app_state))
         .setup(move |app| {
             let handle = app.handle().clone();
+            library_tools::start_library_monitor(handle.clone(), Arc::clone(&app_state_setup));
             app_state_setup.attach_app(handle);
 
             // Attach native Windows WinRT SMTC to main window HWND
@@ -448,6 +455,39 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::check_release,
+            updates::install_release,
+            audio::commands::audio_get_settings,
+            audio::commands::audio_set_settings,
+            audio::commands::audio_list_output_devices,
+            audio::commands::audio_get_status,
+            audio::commands::audio_save_eq_profile,
+            audio::commands::audio_delete_eq_profile,
+            audio::commands::audio_load_eq_profile,
+            library_tools::library_import_playlist,
+            library_tools::library_export_playlist,
+            library_tools::library_monitor_status,
+            library_tools::library_monitor_configure,
+            library_tools::library_monitor_check_now,
+            liner_notes::liner_notes_get,
+            liner_notes::liner_notes_quick,
+            liner_notes::liner_notes_contributor,
+            liner_notes::liner_notes_resolve_album,
+            liner_notes::liner_notes_shared_credits,
+            similarity::acoustic_similar_tracks,
+            similarity::acoustic_index_library,
+            commands::queue::queue_add_next_many,
+            commands::queue::queue_add_end_many,
+            commands::queue::queue_undo,
+            commands::queue::queue_clear_priority,
+            commands::queue::set_shuffle_mode,
+            commands::queue::queue_reshuffle,
+            commands::queue::queue_clear_history,
+            commands::listening::listening_history,
+            commands::listening::set_private_listening,
+            commands::listening::desktop_status,
+            commands::listening::clear_playback_errors,
+            commands::listening::sleep_timer,
             commands::discover_home,
             commands::spotify_home,
             commands::search_catalog,
@@ -455,6 +495,8 @@ pub fn run() {
             commands::get_artist_detail,
             commands::get_playback_state,
             commands::play_track,
+            commands::play_preview,
+            commands::spotify_playback_diagnostics,
             commands::preload_track,
             commands::play_album,
             commands::toggle_play_pause,

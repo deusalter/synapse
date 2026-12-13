@@ -140,7 +140,29 @@ export interface LyricsDocument {
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';
+export type ShuffleMode = 'tracks' | 'albums';
 export type AudioCaptureMode = 'auto' | 'direct_pcm' | 'wasapi_process' | 'wasapi_system';
+
+/** Where the playing audio actually comes from. 'preview' is a 30-second clip. */
+export type PlaybackSource = 'local' | 'spotify' | 'netease' | 'preview';
+
+/** The resolved playback path for the current track, as reported by the engine. */
+export interface PlaybackPath {
+  source: PlaybackSource;
+  format: string | null;
+  bitrateKbps: number | null;
+  outputDevice: string | null;
+  outputSampleRate: number | null;
+  sourceSampleRate: number | null;
+  /** Plain-English reason this source was picked (or why it fell back). */
+  reason: string;
+}
+
+/**
+ * Source preference for catalog tracks (Deezer/MusicBrainz results that need a playable match).
+ * auto: local lossless > Spotify > local lossy. Direct local/Spotify/NetEase picks keep their provider.
+ */
+export type PlaybackPreference = 'auto' | 'local' | 'spotify';
 
 export interface PlaybackSnapshot {
   isPlaying: boolean;
@@ -154,8 +176,32 @@ export interface PlaybackSnapshot {
   repeatMode: RepeatMode;
   queue: Track[];
   queueIndex: number;
+  /** 'albums' shuffles whole albums, each kept in track order. */
+  shuffleMode?: ShuffleMode;
+  /** While shuffled: each entry's place in the unshuffled order (parallel to `queue`). */
+  queueOrigin?: number[];
+  /** Entries right after `queueIndex` added with Play Next; they play first, in order. */
+  playNextCount?: number;
+  /** Tracks that played before the current one, oldest first (what Previous goes back to). */
+  queueHistory?: Track[];
+  /** Queue edits that `queueUndo` can still revert. */
+  queueUndoDepth?: number;
   audioCaptureActive: string;
   error?: string | null;
+  /** Resolved path for `currentTrack`; null/absent when nothing is loaded. */
+  playbackPath?: PlaybackPath | null;
+  /** A 30-second preview clip can be played for the current track (see `play_preview`). */
+  previewAvailable?: boolean;
+}
+
+export type SpotifyDiagnosticId = 'session' | 'search' | 'stream';
+export type SpotifyDiagnosticStatus = 'ok' | 'error' | 'skipped';
+
+/** One step of `spotify_playback_diagnostics` (never plays audio, never returns credentials). */
+export interface SpotifyDiagnosticCheck {
+  id: SpotifyDiagnosticId;
+  status: SpotifyDiagnosticStatus;
+  detail: string;
 }
 
 export interface ProviderStatus {
@@ -250,6 +296,8 @@ export interface AppSettings {
   customPalettes?: Partial<Record<ThemeId, ThemePaletteOverride>>;
   /** Per-theme typography: font ids from the font catalog (missing = theme default). */
   customFonts?: Partial<Record<ThemeId, ThemeFontOverride>>;
+  /** Which source catalog tracks resolve to (default 'auto'). */
+  playbackPreference?: PlaybackPreference;
 }
 
 export interface HistoryEntry {

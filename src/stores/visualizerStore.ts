@@ -90,14 +90,23 @@ export interface VisualizerStoreState {
   hydrateFromSettings: (settings: AppSettings) => void;
 }
 
-export const useVisualizerStore = create<VisualizerStoreState>((set, get) => ({
-  family: 'synaptic_fluid',
-  palette: 'infrared_signal',
+const DEFAULT_LOOK = {
+  family: 'synaptic_fluid' as VisualizerFamily,
+  palette: 'infrared_signal' as VisualizerPalette,
   pixelScale: 2,
-  ditherMode: 'bayer8',
+  ditherMode: 'bayer8' as DitherMode,
   motionIntensity: 1.0,
   visualDensity: 1.0,
   chromaticOffset: 0.65,
+};
+
+/** Clamps a slider value to 2 decimals (avoids float noise in persisted settings). */
+function slider(value: number, min: number, max: number): number {
+  return Number(clamp(value, min, max).toFixed(2));
+}
+
+export const useVisualizerStore = create<VisualizerStoreState>((set, get) => ({
+  ...DEFAULT_LOOK,
   audioCaptureMode: 'auto',
   showTranslations: false,
   showRomanization: false,
@@ -138,21 +147,21 @@ export const useVisualizerStore = create<VisualizerStoreState>((set, get) => ({
   },
 
   setMotionIntensity: (value) => {
-    const clamped = Number(clamp(value, 0.2, 2.0).toFixed(2));
-    set({ motionIntensity: clamped });
-    scheduleSettingsPersist({ motionIntensity: clamped });
+    const motionIntensity = slider(value, 0.2, 2.0);
+    set({ motionIntensity });
+    scheduleSettingsPersist({ motionIntensity });
   },
 
   setVisualDensity: (value) => {
-    const clamped = Number(clamp(value, 0.3, 1.8).toFixed(2));
-    set({ visualDensity: clamped });
-    scheduleSettingsPersist({ visualDensity: clamped });
+    const visualDensity = slider(value, 0.3, 1.8);
+    set({ visualDensity });
+    scheduleSettingsPersist({ visualDensity });
   },
 
   setChromaticOffset: (value) => {
-    const clamped = Number(clamp(value, 0.0, 2.0).toFixed(2));
-    set({ chromaticOffset: clamped });
-    scheduleSettingsPersist({ chromaticOffset: clamped });
+    const chromaticOffset = slider(value, 0.0, 2.0);
+    set({ chromaticOffset });
+    scheduleSettingsPersist({ chromaticOffset });
   },
 
   setAudioCaptureMode: async (audioCaptureMode) => {
@@ -196,28 +205,9 @@ export const useVisualizerStore = create<VisualizerStoreState>((set, get) => ({
   },
 
   resetDefaults: () => {
-    const defaults = {
-      family: 'synaptic_fluid' as VisualizerFamily,
-      palette: 'infrared_signal' as VisualizerPalette,
-      pixelScale: 2,
-      ditherMode: 'bayer8' as DitherMode,
-      motionIntensity: 1.0,
-      visualDensity: 1.0,
-      chromaticOffset: 0.65,
-    };
-    set(defaults);
-    scheduleSettingsPersist(
-      {
-        visualizerFamily: defaults.family,
-        visualizerPalette: defaults.palette,
-        pixelScale: defaults.pixelScale,
-        ditherMode: defaults.ditherMode,
-        motionIntensity: defaults.motionIntensity,
-        visualDensity: defaults.visualDensity,
-        chromaticOffset: defaults.chromaticOffset,
-      },
-      true
-    );
+    const { family, palette, ...rest } = DEFAULT_LOOK;
+    set(DEFAULT_LOOK);
+    scheduleSettingsPersist({ visualizerFamily: family, visualizerPalette: palette, ...rest }, true);
   },
 
   hydrateFromSettings: (settings) => {

@@ -48,7 +48,22 @@ Most players are a list of files with a play button, or a web app locked to one 
 - **Spotify Premium:** full 320 kbps streams through an embedded librespot engine; your saved albums, liked songs and playlists sync automatically; a Spotify Home row on Discover shows your Made For You mixes.
 - **NetEase Cloud Music:** in-app QR login, streaming, and word-by-word lyrics.
 - **Discover without an account:** charts, artist discographies and album pages from public catalogs. Save an album and Synapse quietly matches it to Spotify.
-- **Smart playback:** gapless Spotify with next-track preloading, catalog tracks auto-upgrade to full Spotify streams, and dead sessions reconnect on their own after sleep.
+- **Smart playback.** For catalog tracks, Synapse looks for a matching local lossless file, then Spotify, then a local lossy file. Change the order in **Settings → Playback**. Tracks you select directly from a provider stay on that provider.
+- **Playback details.** Click the source badge to see which recording source was chosen, the audio format and the output device. **Settings → Connections → Spotify → Test connection** checks sign-in, search and stream access without playing audio.
+
+### Albums and discovery
+- **Editions.** Search and Library group matching releases. Open the edition selector on an album to compare recordings, choose a preferred copy or separate an unrelated release.
+- **Liner notes.** Click the cover to open the booklet with the album’s track list. Album credits from Wikipedia can appear while MusicBrainz looks up your edition. Browse track credits, recording sessions, scans and album history where available. Click a musician or producer to find more of their records. Refresh keeps the current pages open.
+- **Personal shelves.** Discover offers unfinished albums, overlooked tracks, old favorites, unplayed saves, related contributors and a daily album pick. Sounds Like This analyzes short samples of your local files on this device.
+- **Listening Ledger.** Discover shows monthly recaps and measured listens. Plays under five seconds are shown separately. Earlier versions recorded starts only, so the ledger begins with your first measured play.
+
+### Everyday listening
+- **Up Next.** Press **Q** to see the play order. Shuffle individual tracks or whole albums. Play Next stays first. Previous follows playback history. Press **Ctrl+Z** in the drawer to undo a queue change.
+- **Mini player and lyrics window.** Use the title bar buttons. Press **L** to switch between the two or **Esc** to restore the full window. Resize the mini player to change its shape.
+- **Audio controls.** In **Settings → Playback**, select an output, choose resampling quality, save headphone EQ profiles and enable track or album normalization. A Spotify normalization change applies on reconnect. Optional WASAPI exclusive mode falls back to shared output when necessary. Local files can transition without a gap.
+- **Sleep timer and privacy.** The sleep timer fades over the last 30 seconds. Private listening suspends new history, saved playback sessions, Discord presence, Windows media details, Last.fm scrobbling and optional Spotify play reports. Streaming and metadata requests still reach their providers. The current queue remains available when you turn private mode off.
+- **Library tools.** Import M3U, M3U8 or JSON under Library → Playlists. Open a playlist to export M3U8 or JSON. Library → Local controls automatic checks for changed files.
+- **System controls.** Configure global shortcuts in **Settings → Shortcuts**. **Settings → System** contains offline checks, a local playback error log and signed update checks. You choose when to install an update.
 
 ### The stage
 - **Fullscreen visualizer (<kbd>F</kbd>)** with five shader families: Morphogenesis, Topography, Synaptic Fluid, Hyperbolic Lattice and Cellular Strata.
@@ -126,6 +141,10 @@ npm run tauri build
 
 The app lands in `src-tauri/target/release/synapse.exe` and the installer in `src-tauri/target/release/bundle/nsis/`.
 
+Run `npm run test:unit` for frontend unit tests and `cargo test --locked --manifest-path src-tauri/Cargo.toml` for the native suite. After `npm run build`, the offline UI tests are `node tests/visual/collection.mjs`, `node tests/visual/compact-modes.mjs` and `node tests/visual/playback-reliability.mjs`.
+
+For maintainers, [signed Windows releases](docs/WINDOWS_RELEASES.md) covers update signing and publication.
+
 ### Connect your services
 Open **Settings → Connections** to link Spotify Premium, NetEase, Last.fm and Discord, and **Settings → Playback** to add local folders. Spotify and NetEase log in through your browser or a QR code; nothing else needs an API key. Last.fm needs an API key, either baked in at build time or pasted in Settings; see [docs/SETUP_AND_CREDENTIALS.md](docs/SETUP_AND_CREDENTIALS.md).
 
@@ -179,7 +198,7 @@ src-tauri/src/
 ## FAQ
 
 **Do I need Spotify Premium?**
-No. Local files, NetEase and the Discover catalog work without it. Premium unlocks full Spotify streaming; without it, catalog tracks play 30-second previews.
+No. You can play local files, use NetEase and browse Discover without Spotify Premium. Premium enables full Spotify streams. If a full recording is unavailable, you can choose **Play preview** when the listing has a clip. Synapse never starts a preview automatically.
 
 **Do my plays count on Spotify?**
 Yes, for tracks streamed through Spotify, once you've listened for 30 seconds. Synapse reports them the way Spotify's own desktop app does. It's unofficial, so you can switch it off in **Settings → Connections**.

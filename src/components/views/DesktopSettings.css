@@ -1,0 +1,15 @@
+.desktop-system { padding:20px; }
+.desktop-options { background:var(--bg-elevated); color:var(--ink-primary); border:1px solid var(--border-hairline); padding:14px 16px; margin:0 0 14px; font-size:13px; }
+.desktop-options strong, .desktop-controls, .desktop-row { display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.desktop-row { justify-content:space-between; overflow-wrap:anywhere; }
+.desktop-row > div:first-child:not(.desktop-controls) { flex:1 1 245px; }
+.desktop-row + .desktop-row { border-top:1px solid var(--border-hairline); margin-top:12px; padding-top:12px; }
+.desktop-options strong { font-size:14px; }
+.desktop-options strong svg { width:16px; height:16px; color:var(--accent-primary); }
+.desktop-options p, .desktop-options time { color:var(--ink-secondary); font-size:12px; line-height:1.5; margin:4px 0; max-width:70ch; }
+.desktop-options p:empty { display:none; }
+.desktop-options .btn { padding:7px 12px; font-size:12px; box-shadow:none; }
+.desktop-options select option { color:var(--ink-primary); background:var(--bg-elevated); }
+.desktop-keys { display:grid; grid-template-columns:repeat(auto-fit,minmax(285px,1fr)); column-gap:22px; margin-top:14px; }
+.desktop-keys .desktop-row { padding:8px 0; margin:0; border-top:1px solid var(--border-hairline); }
+.desktop-options > p + .desktop-row { margin-top:14px; }

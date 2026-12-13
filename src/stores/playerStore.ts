@@ -3,10 +3,12 @@ import type {
   AlbumSummary,
   AppSettings,
   LyricsDocument,
+  PlaybackPath,
   PlaybackSnapshot,
   Playlist,
   ProviderStatus,
   RepeatMode,
+  ShuffleMode,
   SpotifySyncReport,
   Track,
 } from '../types/synapse';
@@ -45,9 +47,40 @@ const EMPTY_SNAPSHOT: PlaybackSnapshot = {
   queueIndex: -1,
   audioCaptureActive: 'Idle',
   error: null,
+  playbackPath: null,
+  previewAvailable: false,
 };
 
 let initPromise: Promise<void> | null = null;
+let previewInFlight: Promise<void> | null = null;
+
+function samePlaybackPath(a: PlaybackPath | null, b: PlaybackPath | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.source === b.source &&
+    a.format === b.format &&
+    a.bitrateKbps === b.bitrateKbps &&
+    a.outputDevice === b.outputDevice &&
+    a.outputSampleRate === b.outputSampleRate &&
+    a.sourceSampleRate === b.sourceSampleRate &&
+    a.reason === b.reason
+  );
+}
+
+/** Coerces a backend path into the exact contract shape (missing fields become null). */
+function normalizePlaybackPath(raw: PlaybackPath | null | undefined): PlaybackPath | null {
+  if (!raw || typeof raw !== 'object' || !raw.source) return null;
+  return {
+    source: raw.source,
+    format: raw.format ?? null,
+    bitrateKbps: raw.bitrateKbps ?? null,
+    outputDevice: raw.outputDevice ?? null,
+    outputSampleRate: raw.outputSampleRate ?? null,
+    sourceSampleRate: raw.sourceSampleRate ?? null,
+    reason: raw.reason ?? '',
+  };
+}
 let unsubscribers: Array<() => void> = [];
 let trackChangeSeq = 0;
 let lastResolvedTrackId: string | null = null;
@@ -92,9 +125,19 @@ export interface PlayerStoreState {
   repeatMode: RepeatMode;
   queue: Track[];
   queueIndex: number;
+  /** Play Next entries right after the current one (from the engine's `playNextCount`). */
   priorityCount: number;
+  shuffleMode: ShuffleMode;
+  /** What played before the current track, oldest first (Previous walks back through it). */
+  queueHistory: Track[];
+  /** Queue edits Undo can still revert. */
+  queueUndoDepth: number;
   audioCaptureActive: string;
   error: string | null;
+  /** Resolved source/format/output of the current track; null when nothing is loaded. */
+  playbackPath: PlaybackPath | null;
+  /** A 30-second preview clip can be played for the current track via `playPreview()`. */
+  previewAvailable: boolean;
 
   // Lyrics, providers, library, settings, toasts
   lyrics: LyricsDocument | null;
@@ -115,8 +158,10 @@ export interface PlayerStoreState {
   dispose: () => void;
 
   // Playback & Queue actions
-  playTrack: (track: Track, queue?: Track[], startIndex?: number) => Promise<void>;
+  playTrack: (track: Track, queue?: Track[], startIndex?: number, positionMs?: number) => Promise<void>;
   playAlbum: (albumId: string, startIndex?: number) => Promise<void>;
+  /** Explicitly play the current track's 30-second preview (never automatic). */
+  playPreview: () => Promise<void>;
   togglePlayPause: () => Promise<void>;
   next: () => Promise<void>;
   prev: () => Promise<void>;
@@ -134,6 +179,10 @@ export interface PlayerStoreState {
   queueMove: (fromIndex: number, toIndex: number) => Promise<void>;
   queueJump: (index: number) => Promise<void>;
   queueClear: () => Promise<void>;
+  queueUndo: () => Promise<void>;
+  setShuffleMode: (mode: ShuffleMode) => Promise<void>;
+  queueReshuffle: () => Promise<void>;
+  queueClearHistory: () => Promise<void>;
 
   // Library & Playlist actions
   toggleSaveAlbum: (album: AlbumSummary) => Promise<boolean>;
@@ -246,6 +295,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     normalized.positionMs = reconcileSeekPosition(normalized);
 
     const prevState = get();
+
+    // A path only ever describes the snapshot's own track: no track (or an omitted path) clears
+    // it so a stale source never lingers. Structurally equal paths keep their reference, so
+    // subscribers don't re-render on every position tick.
+    const incomingPath = normalized.currentTrack ? normalizePlaybackPath(normalized.playbackPath) : null;
+    const playbackPath = samePlaybackPath(prevState.playbackPath, incomingPath)
+      ? prevState.playbackPath
+      : incomingPath;
+    const previewAvailable = Boolean(normalized.currentTrack && normalized.previewAvailable);
+    normalized.playbackPath = playbackPath;
+    normalized.previewAvailable = previewAvailable;
+
     const maxRemaining = Math.max(
       0,
       normalized.queue.length - (normalized.queueIndex >= 0 ? normalized.queueIndex + 1 : 0)
@@ -263,6 +324,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         nextPriority = Math.max(0, nextPriority - (normalized.queueIndex - prevState.queueIndex));
       }
     }
+    // The engine tracks Play Next itself; the local estimate is only for older backends.
+    if (typeof normalized.playNextCount === 'number') nextPriority = normalized.playNextCount;
     nextPriority = Math.max(0, Math.min(nextPriority, maxRemaining));
 
     set({
@@ -279,8 +342,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       queue: normalized.queue,
       queueIndex: normalized.queueIndex,
       priorityCount: nextPriority,
+      shuffleMode: normalized.shuffleMode ?? 'tracks',
+      queueHistory: Array.isArray(normalized.queueHistory) ? normalized.queueHistory : [],
+      queueUndoDepth: normalized.queueUndoDepth ?? 0,
       audioCaptureActive: normalized.audioCaptureActive,
       error: normalized.error ?? null,
+      playbackPath,
+      previewAvailable,
     });
 
     audioStreamBridge.setPreviewPlaybackState({
@@ -308,8 +376,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     queue: EMPTY_SNAPSHOT.queue,
     queueIndex: EMPTY_SNAPSHOT.queueIndex,
     priorityCount: 0,
+    shuffleMode: 'tracks',
+    queueHistory: [],
+    queueUndoDepth: 0,
     audioCaptureActive: EMPTY_SNAPSHOT.audioCaptureActive,
     error: null,
+    playbackPath: null,
+    previewAvailable: false,
 
     lyrics: null,
     lyricsLoading: false,
@@ -406,13 +479,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       set({ initialized: false });
     },
 
-    playTrack: async (track, queue, startIndex) => {
+    playTrack: async (track, queue, startIndex, positionMs) => {
       try {
         const autoOpen = get().settings?.autoOpenVisualizer ?? true;
         if (autoOpen) {
           useNavigationStore.getState().setFullscreen(true);
         }
-        const snap = await bridge.playTrack(track, queue ?? null, startIndex ?? null);
+        const snap = await bridge.playTrack(track, queue ?? null, startIndex ?? null, positionMs);
         applySnapshot(snap, 0);
       } catch (err) {
         get().pushToast('error', `Playback failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -430,6 +503,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       } catch (err) {
         get().pushToast('error', `Failed to play album: ${err instanceof Error ? err.message : String(err)}`);
       }
+    },
+
+    playPreview: () => {
+      // One request at a time: a double click must not restart the clip twice.
+      if (previewInFlight) return previewInFlight;
+      previewInFlight = (async () => {
+        try {
+          const snap = await bridge.playPreview();
+          applySnapshot(snap);
+        } catch (err) {
+          get().pushToast(
+            'error',
+            `Preview failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        } finally {
+          previewInFlight = null;
+        }
+      })();
+      return previewInFlight;
     },
 
     togglePlayPause: async () => {
@@ -560,14 +652,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (tracks.length === 0) return;
       try {
         const prevPriority = get().priorityCount;
-        let latestSnap: PlaybackSnapshot | null = null;
-        // Insert in reverse order at queueIndex+1 so track 1..N stay in original album order
-        for (let i = tracks.length - 1; i >= 0; i--) {
-          latestSnap = await bridge.queueAddNext(tracks[i]);
-        }
-        if (latestSnap) {
-          applySnapshot(latestSnap, prevPriority + tracks.length);
-        }
+        // One edit (one undo step); the engine keeps them in order after earlier Play Next picks.
+        const snap = await bridge.queueAddNextMany(tracks);
+        applySnapshot(snap, prevPriority + tracks.length);
         get().pushToast(
           'success',
           label
@@ -583,13 +670,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (tracks.length === 0) return;
       try {
         const prevPriority = get().priorityCount;
-        let latestSnap: PlaybackSnapshot | null = null;
-        for (const track of tracks) {
-          latestSnap = await bridge.queueAddEnd(track);
-        }
-        if (latestSnap) {
-          applySnapshot(latestSnap, prevPriority);
-        }
+        const snap = await bridge.queueAddEndMany(tracks);
+        applySnapshot(snap, prevPriority);
         get().pushToast(
           'success',
           label
@@ -603,18 +685,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     queueClearPriority: async () => {
       try {
-        const { queueIndex, priorityCount } = get();
-        if (priorityCount <= 0) return;
-        let latestSnap: PlaybackSnapshot | null = null;
-        const targetIdx = Math.max(0, queueIndex + 1);
-        for (let i = 0; i < priorityCount; i++) {
-          latestSnap = await bridge.queueRemove(targetIdx);
-        }
-        if (latestSnap) {
-          applySnapshot(latestSnap, 0);
-        }
+        if (get().priorityCount > 0) applySnapshot(await bridge.queueClearPriority());
       } catch {
-        // ignore
+        get().pushToast('error', 'Could not clear Play Next.');
       }
     },
 
@@ -659,6 +732,40 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       try {
         const snap = await bridge.queueClear();
         applySnapshot(snap, 0);
+      } catch {
+        // ignore
+      }
+    },
+
+    queueUndo: async () => {
+      try {
+        if (get().queueUndoDepth <= 0) return;
+        applySnapshot(await bridge.queueUndo());
+        get().pushToast('info', 'Queue change undone');
+      } catch (err) {
+        get().pushToast('error', `Queue error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    setShuffleMode: async (mode) => {
+      try {
+        applySnapshot(await bridge.setShuffleMode(mode));
+      } catch {
+        // ignore
+      }
+    },
+
+    queueReshuffle: async () => {
+      try {
+        applySnapshot(await bridge.queueReshuffle());
+      } catch {
+        // ignore
+      }
+    },
+
+    queueClearHistory: async () => {
+      try {
+        applySnapshot(await bridge.queueClearHistory());
       } catch {
         // ignore
       }

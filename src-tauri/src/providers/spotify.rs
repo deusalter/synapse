@@ -26,8 +26,14 @@ const KV_CREDS_KEY: &str = "spotify_credentials_json";
 const KV_WEB_API_TOKEN_KEY: &str = "spotify_web_api_token";
 pub const KV_SPOTIFY_LAST_SYNC_KEY: &str = "spotify_last_sync_ts";
 
-#[cfg(feature = "spotify-native")]
 pub use crate::providers::spotify_report::PlayReport;
+
+mod health;
+mod stream;
+use stream::StartedStream;
+use health::{check, CheckStatus};
+#[cfg(feature = "spotify-native")]
+use health::{describe_search_error, retry_once, SearchError, SEARCH_BUDGET, TOKEN_TIMEOUT};
 
 /// Result of [`SpotifyManager::ensure_session`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +50,16 @@ pub enum SessionHealth {
 const RECONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(20);
 #[cfg(feature = "spotify-native")]
 const RECONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Minimum gap between forced reconnects of a session that is alive but failing searches.
+#[cfg(feature = "spotify-native")]
+const FORCED_RECOVERY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+/// Fixed, well-known query used by `playback_diagnostics`.
+#[cfg(feature = "spotify-native")]
+const DIAGNOSTIC_SEARCH_QUERY: &str = "Bohemian Rhapsody Queen";
+#[cfg(feature = "spotify-native")]
+const DIAGNOSTIC_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
+#[cfg(feature = "spotify-native")]
 const PATHFINDER_URL: &str = "https://api-partner.spotify.com/pathfinder/v1/query";
 #[cfg(feature = "spotify-native")]
 const PATHFINDER_SEARCH_HASH: &str =
@@ -91,7 +106,6 @@ p{color:#9CA690;font-size:13px;line-height:1.6;margin:0}
 #[cfg(feature = "spotify-native")]
 mod native {
     use super::*;
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use librespot_core::authentication::Credentials;
     use librespot_core::cache::Cache;
     use librespot_core::{Session, SessionConfig, SpotifyUri};
@@ -107,7 +121,7 @@ mod native {
     use librespot_playback::decoder::AudioPacket;
     use librespot_playback::mixer::softmixer::SoftMixer;
     use librespot_playback::mixer::{Mixer, MixerConfig};
-    use librespot_playback::player::{Player, PlayerEventChannel};
+    use librespot_playback::player::{Player, PlayerEvent, PlayerEventChannel};
     use librespot_playback::{NUM_CHANNELS, SAMPLE_RATE};
     use librespot_protocol::extended_metadata::{
         BatchedEntityRequest, EntityRequest, ExtensionQuery,
@@ -122,182 +136,130 @@ mod native {
     use reqwest::Method;
     use serde_json::json;
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::time::{Duration, Instant};
     use tokio::sync::{Mutex as AsyncMutex, Semaphore};
     use tokio::task::JoinSet;
 
-    /// Custom `librespot_playback::audio_backend::Sink` that outputs audio through CPAL
-    /// AND simultaneously taps raw `f64 -> f32` PCM frames straight into SYNAPSE's DSP engine.
+    /// Custom `librespot_playback::audio_backend::Sink` that plays through Synapse's
+    /// self-healing output host (chosen device, Bluetooth/USB recovery, optional WASAPI
+    /// exclusive mode, parametric EQ) AND taps raw PCM into SYNAPSE's DSP engine.
+    /// Resampling to the device rate happens here on the player thread, not in the
+    /// audio callback, using the configured resampler quality.
     pub struct SynapseTapSink {
+        output: Arc<std::sync::OnceLock<crate::audio::OutputInfo>>,
         tap: Arc<RwLock<Option<PcmTapCallback>>>,
         active: Arc<AtomicBool>,
         drain_ring: Arc<AtomicBool>,
         producer: Option<rtrb::Producer<f32>>,
-        stream: Option<cpal::Stream>,
+        host: Option<crate::audio::output::OutputHost>,
         scratch_f32: Vec<f32>,
+        resampled: Vec<f32>,
+        resampler: crate::audio::resampler::Resampler,
     }
+
+    /// Ring sized for 150 ms at up to 192 kHz; the writer limits fill to 150 ms at the live rate.
+    const SINK_RING_FLOATS: usize = 192_000 * 15 / 100 * 2;
 
     impl SynapseTapSink {
         pub fn new(tap: Arc<RwLock<Option<PcmTapCallback>>>) -> Self {
+            Self::with_output(tap, Arc::default())
+        }
+
+        fn with_output(
+            tap: Arc<RwLock<Option<PcmTapCallback>>>,
+            output: Arc<std::sync::OnceLock<crate::audio::OutputInfo>>,
+        ) -> Self {
             let mut sink = Self {
+                output,
                 tap,
                 active: Arc::new(AtomicBool::new(false)),
                 drain_ring: Arc::new(AtomicBool::new(false)),
                 producer: None,
-                stream: None,
+                host: None,
                 scratch_f32: Vec::with_capacity(4096),
+                resampled: Vec::with_capacity(8192),
+                resampler: crate::audio::resampler::Resampler::new(
+                    SAMPLE_RATE,
+                    SAMPLE_RATE,
+                    crate::audio::settings::live().resampler_quality(),
+                ),
             };
-            // Pre-warm the CPAL/WASAPI output stream once at player creation so the very
-            // first `start()` takes <1ms without re-enumerating Windows audio devices.
-            let _ = sink.ensure_output_stream();
+            // Pre-warm the shared-mode output so the first `start()` is instant. Exclusive
+            // mode opens on demand instead, so an idle Spotify player never locks the device.
+            if !crate::audio::settings::live().settings().exclusive_mode {
+                let _ = sink.ensure_output_stream();
+            }
             sink
         }
 
         fn ensure_output_stream(&mut self) -> SinkResult<()> {
-            if self.stream.is_some() && self.producer.is_some() {
+            if self.host.is_some() && self.producer.is_some() {
                 return Ok(());
             }
-
-            let host = cpal::default_host();
-            let device = host.default_output_device().ok_or_else(|| {
-                SinkError::NotConnected("No default CPAL audio output device found".into())
-            })?;
-
-            let supported_configs = device.supported_output_configs().map_err(|e| {
-                SinkError::InvalidParams(format!("Failed to query output configs: {e}"))
-            })?;
-
-            // Prefer 44100Hz stereo F32 (matches librespot native format), otherwise default config
-            let mut chosen_config: Option<cpal::StreamConfig> = None;
-            for range in supported_configs {
-                if range.channels() >= 2
-                    && range.sample_format() == cpal::SampleFormat::F32
-                    && range.min_sample_rate().0 <= SAMPLE_RATE
-                    && range.max_sample_rate().0 >= SAMPLE_RATE
-                {
-                    chosen_config = Some(range.with_sample_rate(cpal::SampleRate(SAMPLE_RATE)).into());
-                    break;
-                }
-            }
-
-            let config = match chosen_config {
-                Some(c) => c,
-                None => device
-                    .default_output_config()
-                    .map_err(|e| SinkError::InvalidParams(format!("Default output config: {e}")))?
-                    .into(),
-            };
-
-            let out_sr = config.sample_rate.0;
-            let out_ch = config.channels as usize;
-
-            // Low-latency ~150ms lock-free ring buffer (44.1kHz stereo f32) so audio hits speakers
-            // fast and librespot's decoder position stays tightly locked to heard audio.
-            let ring_capacity = ((SAMPLE_RATE as usize) * 15 / 100) * (NUM_CHANNELS as usize);
-            let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(ring_capacity);
-
+            let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(SINK_RING_FLOATS);
             let active_flag = self.active.clone();
             let drain_flag = self.drain_ring.clone();
+            let mut chain = crate::audio::eq::ProcessingChain::new(false);
 
-            // Real-time audio callback: zero allocations, zero locks.
-            // Linearly resamples if the hardware device rate != 44100 Hz.
-            let ratio = (SAMPLE_RATE as f64) / (out_sr as f64);
-            let mut frac_pos: f64 = 0.0;
-            let mut prev_l: f32 = 0.0;
-            let mut prev_r: f32 = 0.0;
-            let mut curr_l: f32 = 0.0;
-            let mut curr_r: f32 = 0.0;
-            let mut has_curr = false;
-
-            let err_fn = |err: cpal::StreamError| {
-                warn!("CPAL Spotify sink stream error: {err}");
-            };
-
-            let stream = device
-                .build_output_stream(
-                    &config,
-                    move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                        if drain_flag.swap(false, Ordering::AcqRel) {
-                            let avail = consumer.slots();
-                            if avail > 0 {
-                                if let Ok(chunk) = consumer.read_chunk(avail) {
-                                    chunk.commit_all();
-                                }
-                            }
-                            has_curr = false;
-                            frac_pos = 0.0;
+            // Real-time callback: zero allocations, zero blocking locks.
+            let render: crate::audio::output::RenderFn = Box::new(move |data: &mut [f32], rate: u32| {
+                if drain_flag.swap(false, Ordering::AcqRel) {
+                    let avail = consumer.slots();
+                    if avail > 0 {
+                        if let Ok(chunk) = consumer.read_chunk(avail) {
+                            chunk.commit_all();
                         }
-                        if !active_flag.load(Ordering::Acquire) {
-                            data.fill(0.0);
-                            return;
-                        }
+                    }
+                }
+                if !active_flag.load(Ordering::Acquire) {
+                    data.fill(0.0);
+                    return;
+                }
+                let take = (consumer.slots() & !1).min(data.len());
+                if take > 0 {
+                    if let Ok(chunk) = consumer.read_chunk(take) {
+                        let (s1, s2) = chunk.as_slices();
+                        data[..s1.len()].copy_from_slice(s1);
+                        data[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
+                        chunk.commit_all();
+                    }
+                }
+                data[take..].fill(0.0);
+                chain.process(&mut data[..take], rate);
+            });
+            // Samples queued for the old rate would play at the wrong pitch: drop them.
+            let rate_drain = self.drain_ring.clone();
+            let host = crate::audio::output::OutputHost::open(
+                crate::audio::settings::OutputRole::Spotify,
+                Some(SAMPLE_RATE),
+                render,
+                Some(Box::new(move |_sr| rate_drain.store(true, Ordering::Release))),
+            )
+            .map_err(SinkError::NotConnected)?;
 
-                        if out_sr == SAMPLE_RATE && out_ch == 2 {
-                            let avail = consumer.slots().min(data.len());
-                            if avail > 0 {
-                                if let Ok(chunk) = consumer.read_chunk(avail) {
-                                    let (s1, s2) = chunk.as_slices();
-                                    data[..s1.len()].copy_from_slice(s1);
-                                    if !s2.is_empty() {
-                                        data[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
-                                    }
-                                    chunk.commit_all();
-                                }
-                            }
-                            if avail < data.len() {
-                                data[avail..].fill(0.0);
-                            }
-                            return;
-                        }
-
-                        let frames = data.len() / out_ch.max(1);
-                        for f in 0..frames {
-                            while !has_curr || frac_pos >= 1.0 {
-                                if has_curr {
-                                    frac_pos -= 1.0;
-                                }
-                                prev_l = curr_l;
-                                prev_r = curr_r;
-                                curr_l = consumer.pop().unwrap_or(0.0);
-                                curr_r = consumer.pop().unwrap_or(0.0);
-                                has_curr = true;
-                            }
-
-                            let t = frac_pos as f32;
-                            let l = prev_l + (curr_l - prev_l) * t;
-                            let r = prev_r + (curr_r - prev_r) * t;
-                            frac_pos += ratio;
-
-                            let base = f * out_ch;
-                            if out_ch == 1 {
-                                data[base] = 0.5 * (l + r);
-                            } else {
-                                data[base] = l;
-                                data[base + 1] = r;
-                                for ch in 2..out_ch {
-                                    data[base + ch] = 0.0;
-                                }
-                            }
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-                .map_err(|e| SinkError::ConnectionRefused(format!("CPAL build_output_stream: {e}")))?;
-
-            stream
-                .play()
-                .map_err(|e| SinkError::StateChange(format!("CPAL stream play: {e}")))?;
-
+            let status = crate::audio::settings::live()
+                .output_status(crate::audio::settings::OutputRole::Spotify);
+            let _ = self.output.set(crate::audio::OutputInfo {
+                device: status.device,
+                sample_rate: Some(host.sample_rate()),
+                source_rate: Some(SAMPLE_RATE),
+            });
             self.producer = Some(producer);
-            self.stream = Some(stream);
+            self.host = Some(host);
             Ok(())
+        }
+
+        fn release_output(&mut self) {
+            self.host = None;
+            self.producer = None;
         }
     }
 
     impl Sink for SynapseTapSink {
         fn start(&mut self) -> SinkResult<()> {
+            // Playback (re)starting is the user's resume after a device-loss pause.
+            crate::audio::output::release_hold(crate::audio::settings::OutputRole::Spotify);
             self.drain_ring.store(false, Ordering::Release);
             self.ensure_output_stream()?;
             self.active.store(true, Ordering::Release);
@@ -305,10 +267,13 @@ mod native {
         }
 
         fn stop(&mut self) -> SinkResult<()> {
-            // Keep the CPAL/WASAPI output stream warm & open across track switches so starting
-            // the next track takes <1ms instead of re-enumerating Windows audio devices!
             self.active.store(false, Ordering::Release);
             self.drain_ring.store(true, Ordering::Release);
+            // Shared mode stays warm across track switches (<1 ms restart); exclusive mode
+            // releases the device so local playback and other apps can use it.
+            if self.host.as_ref().is_some_and(|h| h.is_exclusive()) {
+                self.release_output();
+            }
             Ok(())
         }
 
@@ -335,33 +300,43 @@ mod native {
                 }
             }
 
-            // 2. Push into lock-free CPAL playback ring buffer with backpressure
-            let Some(producer) = self.producer.as_mut() else {
-                return Err(SinkError::NotConnected("CPAL producer unavailable".into()));
-            };
-            let samples_f32 = self.scratch_f32.as_slice();
+            // 2. Resample 44.1 kHz -> live device rate on this (non-real-time) thread.
+            let device_rate = self.host.as_ref().map(|h| h.sample_rate()).unwrap_or(SAMPLE_RATE);
+            self.resampler.configure(
+                SAMPLE_RATE,
+                device_rate,
+                crate::audio::settings::live().resampler_quality(),
+            );
+            self.resampler.process(&self.scratch_f32, &mut self.resampled);
 
+            // 3. Push into the lock-free ring, keeping ~150 ms queued at the device rate.
+            let Some(producer) = self.producer.as_mut() else {
+                return Err(SinkError::NotConnected("Output unavailable".into()));
+            };
+            let target = ((device_rate as usize) * 15 / 100 * 2).min(SINK_RING_FLOATS);
+            let samples = self.resampled.as_slice();
             let mut offset = 0usize;
             let mut stall_spins = 0usize;
-            while offset < samples_f32.len() {
+            while offset < samples.len() {
                 if !self.active.load(Ordering::Acquire) {
                     break;
                 }
-                let avail = producer.slots();
-                if avail == 0 {
+                let queued = SINK_RING_FLOATS - producer.slots();
+                let room = target.saturating_sub(queued).min(producer.slots()) & !1;
+                if room == 0 {
                     std::thread::sleep(Duration::from_millis(1));
                     stall_spins += 1;
                     if stall_spins > 1000 {
-                        // Avoid deadlock if audio output device hung
+                        // Avoid deadlock if the output is held or hung
                         break;
                     }
                     continue;
                 }
                 stall_spins = 0;
-                let to_write = avail.min(samples_f32.len() - offset);
-                if let Ok(chunk) = producer.write_chunk_uninit(to_write) {
-                    chunk.fill_from_iter(samples_f32[offset..offset + to_write].iter().copied());
-                    offset += to_write;
+                let n = room.min(samples.len() - offset);
+                if let Ok(chunk) = producer.write_chunk_uninit(n) {
+                    chunk.fill_from_iter(samples[offset..offset + n].iter().copied());
+                    offset += n;
                 } else {
                     std::thread::sleep(Duration::from_millis(1));
                 }
@@ -372,11 +347,48 @@ mod native {
     }
 
     struct ActiveSpotifySession {
+        output: Arc<std::sync::OnceLock<crate::audio::OutputInfo>>,
         session: Session,
         player: Arc<Player>,
         mixer: SoftMixer,
         username: String,
         event_channel: Option<PlayerEventChannel>,
+        /// A track is loaded, playing or paused on this player. Recovery never replaces a
+        /// session while this is set.
+        playback_engaged: Arc<AtomicBool>,
+    }
+
+    /// Conditions a new session must still meet when it is about to replace the current one.
+    #[derive(Clone, Copy, Default)]
+    struct ConnectGuard {
+        /// Abort if `disconnect` ran after this logout generation was read.
+        logout_gen: Option<u64>,
+        /// Abort instead of stopping a player that has a track loaded.
+        keep_live_playback: bool,
+    }
+
+    /// Mirrors the player's events into `engaged`: set while a track is loading, playing or
+    /// paused, cleared when it stops or ends. Ends with the player.
+    fn spawn_playback_watch(mut rx: PlayerEventChannel, engaged: Arc<AtomicBool>) {
+        tokio::spawn(async move {
+            let mut current = None;
+            while let Some(event) = rx.recv().await {
+                match event {
+                    PlayerEvent::Loading { track_id, .. }
+                    | PlayerEvent::Playing { track_id, .. }
+                    | PlayerEvent::Paused { track_id, .. }
+                    | PlayerEvent::Seeked { track_id, .. } => {
+                        current = Some(track_id);
+                        engaged.store(true, Ordering::Release);
+                    }
+                    PlayerEvent::Unavailable { track_id, .. } if current.as_ref() != Some(&track_id) => {}
+                    PlayerEvent::Stopped { .. }
+                    | PlayerEvent::EndOfTrack { .. }
+                    | PlayerEvent::Unavailable { .. } => engaged.store(false, Ordering::Release),
+                    _ => {}
+                }
+            }
+        });
     }
 
     const RESOLVE_CACHE_MAX_ENTRIES: usize = 1_000;
@@ -390,6 +402,7 @@ mod native {
 
     pub struct SpotifyManager {
         http: reqwest::Client,
+        pathfinder_http: reqwest::Client,
         data_dir: PathBuf,
         tap: Arc<RwLock<Option<PcmTapCallback>>>,
         state: AsyncMutex<Option<ActiveSpotifySession>>,
@@ -398,6 +411,12 @@ mod native {
         resolve_cache: RwLock<HashMap<String, ResolveCacheEntry>>,
         reconnect_lock: AsyncMutex<()>,
         last_reconnect_attempt: std::sync::Mutex<Option<Instant>>,
+        /// Set when a search failure points at the session's credentials (HTTP 401 or no
+        /// token); cleared by a successful search or a new session.
+        session_suspect: AtomicBool,
+        /// Bumped by every `disconnect`, so an in-flight reconnect can't undo a logout.
+        logout_gen: AtomicU64,
+        last_forced_recovery: std::sync::Mutex<Option<Instant>>,
         report_app_session_id: [u8; 16],
         report_sequence_id: [u8; 20],
         report_sequence: std::sync::atomic::AtomicI64,
@@ -406,8 +425,14 @@ mod native {
 
     impl SpotifyManager {
         pub fn new(http: reqwest::Client, data_dir: PathBuf) -> Self {
+            // Pathfinder returns HTTP 403 with the public catalog's SYNAPSE User-Agent.
+            // Use reqwest's default headers for both search and Home.
+            let pathfinder_http = crate::providers::discovery::http_client_builder()
+                .build()
+                .unwrap_or_default();
             Self {
                 http,
+                pathfinder_http,
                 data_dir,
                 tap: Arc::new(RwLock::new(None)),
                 state: AsyncMutex::new(None),
@@ -416,6 +441,9 @@ mod native {
                 resolve_cache: RwLock::new(HashMap::new()),
                 reconnect_lock: AsyncMutex::new(()),
                 last_reconnect_attempt: std::sync::Mutex::new(None),
+                session_suspect: AtomicBool::new(false),
+                logout_gen: AtomicU64::new(0),
+                last_forced_recovery: std::sync::Mutex::new(None),
                 report_app_session_id: rand::random(),
                 report_sequence_id: rand::random(),
                 report_sequence: std::sync::atomic::AtomicI64::new(0),
@@ -618,6 +646,7 @@ mod native {
             &self,
             credentials: Credentials,
             db: &Database,
+            guard: ConnectGuard,
         ) -> Result<String, String> {
             let cache = self.build_cache()?;
             let session_config = SessionConfig::default();
@@ -630,13 +659,6 @@ mod native {
 
             let username = session.username();
 
-            // Persist reusable cached credentials to keyring + SQLite KV for reliable auto-restore
-            if let Some(reusable) = cache.credentials() {
-                if let Ok(json_str) = serde_json::to_string(&reusable) {
-                    store_spotify_secret(&json_str, db);
-                }
-            }
-
             let mixer = SoftMixer::open(MixerConfig {
                 volume_ctrl: VolumeCtrl::Log(VolumeCtrl::DEFAULT_DB_RANGE),
                 ..MixerConfig::default()
@@ -644,40 +666,98 @@ mod native {
             .map_err(|e| format!("SoftMixer init failed: {e}"))?;
             mixer.set_volume((0.8 * VolumeCtrl::MAX_VOLUME as f32) as u16);
 
+            // Loudness normalization uses Spotify's own track/album gain data. It is fixed
+            // per player, so a settings change applies on the next connect.
+            let norm = crate::audio::settings::live().settings().normalization;
+            crate::audio::commands::note_spotify_normalization(norm.mode);
             let player_config = PlayerConfig {
                 bitrate: Bitrate::Bitrate320,
                 gapless: true,
-                normalisation: false,
+                normalisation: norm.mode != crate::audio::settings::NormalizationMode::Off,
+                normalisation_type: match norm.mode {
+                    crate::audio::settings::NormalizationMode::Album => {
+                        librespot_playback::config::NormalisationType::Album
+                    }
+                    _ => librespot_playback::config::NormalisationType::Track,
+                },
+                normalisation_method: librespot_playback::config::NormalisationMethod::Basic,
+                // librespot targets -14 LUFS; shift to the configured target.
+                normalisation_pregain_db: (norm.target_lufs + 14.0) as f64,
                 ditherer: None,
                 position_update_interval: Some(Duration::from_millis(120)),
                 ..PlayerConfig::default()
             };
 
             let tap_clone = self.tap.clone();
+            let output = Arc::new(std::sync::OnceLock::new());
+            let sink_output = output.clone();
             let player = Player::new(
                 player_config,
                 session.clone(),
                 mixer.get_soft_volume(),
-                move || Box::new(SynapseTapSink::new(tap_clone)),
+                move || Box::new(SynapseTapSink::with_output(tap_clone, sink_output)),
             );
 
             let event_channel = Some(player.get_player_event_channel());
+            let playback_engaged = Arc::new(AtomicBool::new(false));
+            spawn_playback_watch(
+                player.get_player_event_channel(),
+                Arc::clone(&playback_engaged),
+            );
 
-            let mut guard = self.state.lock().await;
-            if let Some(old) = guard.take() {
+            let mut state = self.state.lock().await;
+            let refusal = if guard
+                .logout_gen
+                .is_some_and(|g| g != self.logout_gen.load(Ordering::Acquire))
+            {
+                Some("Spotify was logged out while reconnecting")
+            } else if guard.keep_live_playback
+                && state
+                    .as_ref()
+                    .is_some_and(|old| old.playback_engaged.load(Ordering::Acquire))
+            {
+                Some("Spotify playback started while reconnecting")
+            } else {
+                None
+            };
+            if let Some(reason) = refusal {
+                drop(state);
+                player.stop();
+                session.shutdown();
+                return Err(reason.to_string());
+            }
+
+            // Persist reusable cached credentials to keyring + SQLite KV for reliable auto-restore
+            if let Some(reusable) = cache.credentials() {
+                if let Ok(json_str) = serde_json::to_string(&reusable) {
+                    store_spotify_secret(&json_str, db);
+                }
+            }
+
+            let carried_volume = state.as_ref().map(|old| old.mixer.volume());
+            if let Some(old) = state.take() {
                 old.player.stop();
                 old.session.shutdown();
             }
-            *guard = Some(ActiveSpotifySession {
+            // A reconnect keeps the old player's volume instead of jumping back to 80%.
+            if let Some(vol) = carried_volume {
+                mixer.set_volume(vol);
+            }
+            *state = Some(ActiveSpotifySession {
+                output,
                 session,
                 player,
                 mixer,
                 username: username.clone(),
                 event_channel,
+                playback_engaged,
             });
             self.connected_flag.store(true, Ordering::Release);
-            self.last_volume_bits
-                .store(0.8_f32.to_bits(), Ordering::Release);
+            self.session_suspect.store(false, Ordering::Release);
+            if carried_volume.is_none() {
+                self.last_volume_bits
+                    .store(0.8_f32.to_bits(), Ordering::Release);
+            }
 
             info!("Spotify Premium connected as '{username}'");
             Ok(username)
@@ -706,11 +786,24 @@ mod native {
             .map_err(|e| format!("OAuth task join error: {e}"))??;
 
             let creds = Credentials::with_access_token(token.access_token);
-            self.connect_with_credentials(creds, db).await
+            self.connect_with_credentials(creds, db, ConnectGuard::default())
+                .await
         }
 
         /// Attempts to restore a previously authenticated Spotify session automatically on boot.
         pub async fn try_restore_session(&self, db: &Database) -> Result<bool, String> {
+            let guard = ConnectGuard {
+                logout_gen: Some(self.logout_gen.load(Ordering::Acquire)),
+                keep_live_playback: false,
+            };
+            self.restore_session_guarded(db, guard).await
+        }
+
+        async fn restore_session_guarded(
+            &self,
+            db: &Database,
+            guard: ConnectGuard,
+        ) -> Result<bool, String> {
             // 1. Check keyring / SQLite KV first
             let stored = load_spotify_secret(db)
                 .and_then(|raw| serde_json::from_str::<Credentials>(&raw).ok());
@@ -725,7 +818,7 @@ mod native {
                 return Ok(false);
             };
 
-            match self.connect_with_credentials(credentials, db).await {
+            match self.connect_with_credentials(credentials, db, guard).await {
                 Ok(_) => Ok(true),
                 Err(e) => {
                     warn!("Spotify session auto-restore failed: {e}");
@@ -749,8 +842,50 @@ mod native {
                 self.connected_flag.store(false, Ordering::Release);
                 return Err("Spotify session expired — reconnect in Settings".to_string());
             }
+            // Set before the player's own Loading event arrives, so a recovery that takes the
+            // state lock next already sees the track.
+            active.playback_engaged.store(true, Ordering::Release);
             active.player.load(spotify_uri, true, position_ms);
             Ok(())
+        }
+
+        pub(crate) async fn play_confirmed(
+            &self,
+            uri: &str,
+            position_ms: u32,
+            generation: &std::sync::atomic::AtomicU64,
+            expected: u64,
+        ) -> Result<StartedStream, String> {
+            let uri = SpotifyUri::from_uri(uri).map_err(|_| "Invalid Spotify recording")?;
+            let (events, player, output) = {
+                let guard = self.state.lock().await;
+                let active = guard.as_ref().ok_or("Spotify is not connected")?;
+                if active.session.is_invalid() {
+                    return Err("Spotify session expired".into());
+                }
+                if generation.load(Ordering::Acquire) != expected {
+                    return Err("Playback superseded".into());
+                }
+                let events = active.player.get_player_event_channel();
+                active.playback_engaged.store(true, Ordering::Release);
+                active.player.load(uri, true, position_ms);
+                (events, active.player.clone(), active.output.clone())
+            };
+            let result = tokio::time::timeout(Duration::from_secs(15), stream::wait_for_start(events))
+                .await
+                .unwrap_or_else(|_| Err("Spotify playback timed out. Press Play to retry.".into()));
+            if result.is_err() || output.get().is_none() {
+                let _guard = self.state.lock().await;
+                if generation.load(Ordering::Acquire) == expected {
+                    player.stop();
+                }
+            }
+            let mut stream = result?;
+            stream.output = output
+                .get()
+                .cloned()
+                .ok_or("Spotify could not open the audio output")?;
+            Ok(stream)
         }
 
         /// Preloads the upcoming Spotify track in the background for instant 0ms gapless transitions.
@@ -802,6 +937,7 @@ mod native {
             let guard = self.state.lock().await;
             if let Some(active) = guard.as_ref() {
                 active.player.stop();
+                active.playback_engaged.store(false, Ordering::Release);
             }
             Ok(())
         }
@@ -826,6 +962,8 @@ mod native {
         }
 
         pub async fn disconnect(&self, db: &Database) -> Result<(), String> {
+            self.logout_gen.fetch_add(1, Ordering::AcqRel);
+            self.session_suspect.store(false, Ordering::Release);
             self.connected_flag.store(false, Ordering::Release);
             self.last_volume_bits.store(u32::MAX, Ordering::Release);
             {
@@ -1484,18 +1622,197 @@ mod native {
             }
 
             let (session, _) = self.active_session().await?;
-            let access_token = session
-                .login5()
-                .auth_token()
+            let attempts = retry_once(|| async {
+                let (access_token, client_token) = search_tokens(&session).await?;
+                self.fetch_search(PATHFINDER_URL, &access_token, &client_token, trimmed, limit)
+                    .await
+            });
+            let result = tokio::time::timeout(SEARCH_BUDGET, attempts)
                 .await
-                .map_err(|e| format!("Spotify login5 auth token error: {e}"))?
-                .access_token;
-            let client_token = session
-                .spclient()
-                .client_token()
-                .await
-                .map_err(|e| format!("Spotify client token error: {e}"))?;
+                .unwrap_or(Err(SearchError::TimedOut));
+            match &result {
+                Ok(_) => self.session_suspect.store(false, Ordering::Release),
+                Err(e) if e.implicates_session() => {
+                    self.session_suspect.store(true, Ordering::Release)
+                }
+                Err(_) => {}
+            }
+            result.map_err(|e| e.to_string())
+        }
 
+        /// Replaces a session that is alive but keeps failing searches with a fresh one from the
+        /// stored credentials. Call it after a failed lookup.
+        ///
+        /// - No session (never connected, or logged out): `Unavailable`; nothing is restored.
+        /// - Session marked invalid: same as `ensure_session(db, true)`.
+        /// - Session alive and no search failure blamed on it (only HTTP 401 or a missing token
+        ///   count, not 403, rate limits or network errors): `Connected`, untouched.
+        /// - Session suspect, but a track is loaded, playing or paused, a forced recovery ran in
+        ///   the last `FORCED_RECOVERY_COOLDOWN`, another caller already replaced the session,
+        ///   or the reconnect fails: `Connected`, the existing session is kept.
+        /// - Otherwise reconnects (bounded by `RECONNECT_TIMEOUT`) and returns `Reconnected`:
+        ///   the player and its event channel are new. The old session is only replaced once
+        ///   the new one is up, and not if `disconnect` ran or playback started meanwhile.
+        ///
+        /// Single-flight with `ensure_session` through `reconnect_lock`.
+        pub async fn recover_session(&self, db: &Database) -> SessionHealth {
+            let (invalid, engaged) = {
+                let state = self.state.lock().await;
+                match state.as_ref() {
+                    None => return SessionHealth::Unavailable,
+                    Some(active) => (
+                        active.session.is_invalid(),
+                        active.playback_engaged.load(Ordering::Acquire),
+                    ),
+                }
+            };
+            if invalid {
+                return self.ensure_session(db, true).await;
+            }
+            if !self.session_suspect.load(Ordering::Acquire) {
+                return SessionHealth::Connected;
+            }
+            if engaged {
+                info!("Spotify session looks unhealthy; keeping it until playback stops");
+                return SessionHealth::Connected;
+            }
+
+            let logout_gen = self.logout_gen.load(Ordering::Acquire);
+            let _reconnecting = self.reconnect_lock.lock().await;
+            // Another caller may have reconnected (clearing the flag) or logged out meanwhile.
+            if !self.session_suspect.load(Ordering::Acquire)
+                || logout_gen != self.logout_gen.load(Ordering::Acquire)
+            {
+                return if self.state.lock().await.is_some() {
+                    SessionHealth::Connected
+                } else {
+                    SessionHealth::Unavailable
+                };
+            }
+            if let Ok(mut last) = self.last_forced_recovery.lock() {
+                if last.is_some_and(|t| t.elapsed() < FORCED_RECOVERY_COOLDOWN) {
+                    return SessionHealth::Connected;
+                }
+                *last = Some(Instant::now());
+            }
+
+            let guard = ConnectGuard {
+                logout_gen: Some(logout_gen),
+                keep_live_playback: true,
+            };
+            match tokio::time::timeout(RECONNECT_TIMEOUT, self.restore_session_guarded(db, guard))
+                .await
+            {
+                Ok(Ok(true)) => {
+                    info!("Spotify session kept failing searches; replaced it with a new one");
+                    SessionHealth::Reconnected
+                }
+                Ok(_) => SessionHealth::Connected,
+                Err(_) => {
+                    warn!("Spotify session recovery timed out; keeping the current session");
+                    SessionHealth::Connected
+                }
+            }
+        }
+
+        /// Checks, without playing anything, that Spotify playback can work end to end:
+        /// `session` (signed in, access token issued), `search` (a real catalog search) and
+        /// `stream` (for a search result: track metadata, an audio decryption key and the
+        /// file's CDN location; no audio is downloaded and the player is never touched).
+        /// Returns a JSON array of `{id, status: "ok"|"error"|"skipped", detail}`.
+        pub async fn playback_diagnostics(&self) -> Value {
+            let skip_after = |what: &str| format!("Skipped because the {what} check failed.");
+
+            let session = match self.active_session().await {
+                Ok((session, _)) => session,
+                Err(e) => {
+                    let detail = if e.contains("expired") {
+                        "The Spotify session has expired. Reconnect Spotify in Settings."
+                    } else {
+                        "Spotify is not connected."
+                    };
+                    return json!([
+                        check("session", CheckStatus::Error, detail),
+                        check("search", CheckStatus::Skipped, skip_after("session")),
+                        check("stream", CheckStatus::Skipped, skip_after("session")),
+                    ]);
+                }
+            };
+            let session_row = match search_tokens(&session).await {
+                Ok(_) => check(
+                    "session",
+                    CheckStatus::Ok,
+                    "Signed in, and Spotify issued an access token.",
+                ),
+                Err(e) => {
+                    return json!([
+                        check("session", CheckStatus::Error, describe_search_error(&e)),
+                        check("search", CheckStatus::Skipped, skip_after("session")),
+                        check("stream", CheckStatus::Skipped, skip_after("session")),
+                    ]);
+                }
+            };
+
+            let candidates: Vec<String> = match tokio::time::timeout(
+                SEARCH_BUDGET,
+                retry_once(|| async {
+                    let (access_token, client_token) = search_tokens(&session).await?;
+                    self.fetch_search(
+                        PATHFINDER_URL,
+                        &access_token,
+                        &client_token,
+                        DIAGNOSTIC_SEARCH_QUERY,
+                        5,
+                    )
+                    .await
+                }),
+            )
+            .await
+            .unwrap_or(Err(SearchError::TimedOut))
+            {
+                Ok(res) if res.tracks.is_empty() => {
+                    return json!([
+                        session_row,
+                        check(
+                            "search",
+                            CheckStatus::Error,
+                            "Spotify search answered but found no tracks for a well-known song.",
+                        ),
+                        check("stream", CheckStatus::Skipped, "Skipped because search found no tracks."),
+                    ]);
+                }
+                Ok(res) => res
+                    .tracks
+                    .iter()
+                    .filter_map(|t| t.stream_uri.clone())
+                    .filter(|uri| uri.starts_with("spotify:track:"))
+                    .take(3)
+                    .collect(),
+                Err(e) => {
+                    return json!([
+                        session_row,
+                        check("search", CheckStatus::Error, describe_search_error(&e)),
+                        check("stream", CheckStatus::Skipped, skip_after("search")),
+                    ]);
+                }
+            };
+            let search_row = check(
+                "search",
+                CheckStatus::Ok,
+                "A catalog search returned matching tracks.",
+            );
+            let stream_row = check_stream_access(&session, &candidates).await;
+            json!([session_row, search_row, stream_row])
+        }
+
+        async fn fetch_search(
+            &self,
+            url: &str,
+            access_token: &str,
+            client_token: &str,
+            trimmed: &str,
+            limit: usize,
+        ) -> Result<SearchResults, SearchError> {
             let body = json!({
                 "variables": {
                     "searchTerm": trimmed,
@@ -1516,28 +1833,28 @@ mod native {
             });
 
             let resp = self
-                .http
-                .post(PATHFINDER_URL)
-                .bearer_auth(&access_token)
-                .header("client-token", &client_token)
+                .pathfinder_http
+                .post(url)
+                .bearer_auth(access_token)
+                .header("client-token", client_token)
                 .header(CONTENT_TYPE, "application/json")
                 .header(ACCEPT, "application/json")
                 .timeout(Duration::from_secs(5))
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("Spotify Pathfinder request failed: {e}"))?;
+                .map_err(|e| SearchError::Transport(e.to_string()))?;
 
             if !resp.status().is_success() {
-                return Err(format!("Spotify Pathfinder returned HTTP {}", resp.status()));
+                return Err(SearchError::Http(resp.status().as_u16()));
             }
 
             let val: Value = resp
                 .json()
                 .await
-                .map_err(|e| format!("Spotify Pathfinder JSON parse error: {e}"))?;
+                .map_err(|e| SearchError::Decode(e.to_string()))?;
 
-            Ok(parse_pathfinder_search_response(trimmed, &val))
+            parse_pathfinder_search_response(trimmed, &val).map_err(SearchError::Rejected)
         }
 
         /// Personalized Spotify Home shelves (Made For You, Daily Mixes, Recently played, ...)
@@ -1629,7 +1946,7 @@ mod native {
                         }
                     });
                     let resp = match self
-                        .http
+                        .pathfinder_http
                         .post(url)
                         .bearer_auth(access_token)
                         .header("client-token", client_token)
@@ -1726,20 +2043,19 @@ mod native {
             }
         }
 
-        async fn resolve_track_uri_network(&self, artist: &str, title: &str) -> Option<String> {
+        async fn resolve_track_uri_network(
+            &self,
+            artist: &str,
+            title: &str,
+        ) -> Result<Option<String>, String> {
             let query = if artist.is_empty() {
                 title.to_string()
             } else {
                 format!("{title} {artist}")
             };
 
-            let mut matched = match self.pathfinder_search(&query, 6).await {
-                Ok(res) => pick_best_spotify_track_match(&res.tracks, artist, title),
-                Err(e) => {
-                    debug!("Spotify track auto-upgrade search failed for '{query}': {e}");
-                    None
-                }
-            };
+            let res = self.pathfinder_search(&query, 6).await?;
+            let mut matched = pick_best_spotify_track_match(&res.tracks, artist, title);
 
             if matched.is_none() {
                 let clean_t = strip_track_decorations(title);
@@ -1750,13 +2066,12 @@ mod native {
                     } else {
                         format!("{clean_t} {primary_a}")
                     };
-                    if let Ok(res) = self.pathfinder_search(&retry_q, 6).await {
-                        matched = pick_best_spotify_track_match(&res.tracks, primary_a, &clean_t);
-                    }
+                    let res = self.pathfinder_search(&retry_q, 6).await?;
+                    matched = pick_best_spotify_track_match(&res.tracks, primary_a, &clean_t);
                 }
             }
 
-            matched
+            Ok(matched)
         }
 
         /// Matches any external catalog track (Deezer / MusicBrainz) to a full-length 320kbps
@@ -1777,7 +2092,7 @@ mod native {
                 return None;
             }
 
-            let matched = self.resolve_track_uri_network(a, t).await;
+            let matched = self.resolve_track_uri_network(a, t).await.ok()?;
             self.insert_resolve_cache(cache_key, matched.clone());
             matched
         }
@@ -1785,42 +2100,38 @@ mod native {
         /// Matches any external catalog track to a `spotify:track:...` URI using a 2-tier
         /// RAM (`<0.01ms`) + persistent SQLite `metadata_cache` (`<1ms` across restarts) cache,
         /// falling back to native Pathfinder search only on cold cache misses.
-        /// Short-lived misses are cached in RAM only and never written to SQLite.
+        /// Only confirmed misses are cached in RAM. Failed requests must be retryable immediately.
         pub async fn resolve_track_uri_with_db(
             &self,
             db: &Database,
             artist: &str,
             title: &str,
-        ) -> Option<String> {
+        ) -> Result<Option<String>, String> {
             let a = artist.trim();
             let t = title.trim();
             if t.is_empty() {
-                return None;
+                return Ok(None);
             }
 
             let cache_key = format!("{}|{}", a.to_lowercase(), t.to_lowercase());
             if let Some(cached) = self.check_resolve_cache(&cache_key) {
-                return cached;
+                return Ok(cached);
             }
 
             let db_key = format!("spotify:resolve:v1:{cache_key}");
             if let Some(cached_uri) = db.get_cached_json(&db_key) {
                 if cached_uri.starts_with("spotify:track:") {
                     self.insert_resolve_cache(cache_key, Some(cached_uri.clone()));
-                    return Some(cached_uri);
+                    return Ok(Some(cached_uri));
                 }
             }
 
-            if self.active_session().await.is_err() {
-                return None;
-            }
-
-            let matched = self.resolve_track_uri_network(a, t).await;
+            let matched = self.resolve_track_uri_network(a, t).await?;
             self.insert_resolve_cache(cache_key, matched.clone());
             if let Some(ref uri) = matched {
                 db.set_cached_json(&db_key, uri, RESOLVE_SQLITE_TTL_SECS);
             }
-            matched
+            Ok(matched)
         }
 
         /// Optional Spotify Web API search helper (active only when the user configures their own
@@ -1861,6 +2172,154 @@ mod native {
         artist_name: String,
         artwork_url: Option<String>,
         release_year: Option<i32>,
+    }
+
+    /// Login5 access token + client token for Pathfinder, each bounded by `TOKEN_TIMEOUT`.
+    /// A refusal blames the session (`Token`); a timeout is treated as a network problem.
+    async fn search_tokens(session: &Session) -> Result<(String, String), SearchError> {
+        let access_token = match tokio::time::timeout(TOKEN_TIMEOUT, session.login5().auth_token())
+            .await
+        {
+            Ok(Ok(token)) => token.access_token,
+            Ok(Err(e)) => {
+                return Err(SearchError::Token(format!(
+                    "Spotify login5 auth token error: {e}"
+                )))
+            }
+            Err(_) => {
+                return Err(SearchError::Transport(
+                    "Spotify login5 auth token timed out".to_string(),
+                ))
+            }
+        };
+        let client_token =
+            match tokio::time::timeout(TOKEN_TIMEOUT, session.spclient().client_token()).await {
+                Ok(Ok(token)) => token,
+                Ok(Err(e)) => {
+                    return Err(SearchError::Token(format!("Spotify client token error: {e}")))
+                }
+                Err(_) => {
+                    return Err(SearchError::Transport(
+                        "Spotify client token timed out".to_string(),
+                    ))
+                }
+            };
+        Ok((access_token, client_token))
+    }
+
+    /// The `stream` diagnostics row. For up to three candidate tracks: loads track metadata
+    /// (following one relinked alternative, as the player does), picks the Vorbis file the
+    /// player would use, requests its audio key and resolves its CDN location. Nothing is
+    /// downloaded or played, and the player, queue and listening history are not touched.
+    async fn check_stream_access(session: &Session, candidates: &[String]) -> Value {
+        use librespot_core::cdn_url::CdnUrl;
+        use librespot_core::{FileId, SpotifyId};
+        use librespot_metadata::audio::AudioFileFormat as F;
+
+        const FORMATS: [(F, &str); 3] = [
+            (F::OGG_VORBIS_320, "320 kbps"),
+            (F::OGG_VORBIS_160, "160 kbps"),
+            (F::OGG_VORBIS_96, "96 kbps"),
+        ];
+        let pick = |track: &SpTrack| -> Option<(FileId, &'static str)> {
+            FORMATS
+                .iter()
+                .find_map(|(fmt, label)| track.files.get(fmt).map(|id| (*id, *label)))
+        };
+        let load = |uri: SpotifyUri| async move {
+            match tokio::time::timeout(DIAGNOSTIC_STEP_TIMEOUT, SpTrack::get(session, &uri)).await {
+                Ok(Ok(track)) => Ok(track),
+                Ok(Err(_)) => Err("Spotify would not send track details."),
+                Err(_) => Err("Loading track details from Spotify timed out."),
+            }
+        };
+
+        let mut problem: Option<&'static str> = None;
+        for uri in candidates {
+            let Ok(sp_uri) = SpotifyUri::from_uri(uri) else {
+                continue;
+            };
+            let mut track = match load(sp_uri).await {
+                Ok(track) => track,
+                Err(p) => {
+                    problem = Some(p);
+                    continue;
+                }
+            };
+            if pick(&track).is_none() {
+                if let Some(alt) = track.alternatives.first().cloned() {
+                    match load(alt).await {
+                        Ok(alt_track) => track = alt_track,
+                        Err(p) => {
+                            problem = Some(p);
+                            continue;
+                        }
+                    }
+                }
+            }
+            let Some((file_id, label)) = pick(&track) else {
+                continue;
+            };
+            let Ok(track_id) = SpotifyId::try_from(&track.id) else {
+                continue;
+            };
+
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                session.audio_key().request(track_id, file_id),
+            )
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) => {
+                    problem = Some(
+                        "Spotify declined stream access. Check your subscription and track availability.",
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    problem = Some("Spotify did not answer the audio key request in time.");
+                    continue;
+                }
+            }
+
+            let located = tokio::time::timeout(
+                DIAGNOSTIC_STEP_TIMEOUT,
+                CdnUrl::new(file_id).resolve_audio(session),
+            )
+            .await;
+            match located {
+                Ok(Ok(cdn)) if cdn.try_get_urls().is_ok_and(|urls| !urls.is_empty()) => {
+                    return check(
+                        "stream",
+                        CheckStatus::Ok,
+                        format!(
+                            "Spotify granted the audio key and a stream location for a \
+                             {label} track. Nothing was played."
+                        ),
+                    );
+                }
+                Ok(_) => {
+                    problem = Some(
+                        "Spotify granted the audio key but returned no stream location for it.",
+                    )
+                }
+                Err(_) => {
+                    problem = Some(
+                        "Spotify granted the audio key but locating the stream timed out.",
+                    )
+                }
+            }
+        }
+
+        match problem {
+            Some(p) => check("stream", CheckStatus::Error, p),
+            None => check(
+                "stream",
+                CheckStatus::Skipped,
+                "None of the search results had an audio file that could be checked.",
+            ),
+        }
     }
 
     fn best_sp_image_url(primary: &[SpImage], fallback: &[SpImage]) -> Option<String> {
@@ -2825,6 +3284,195 @@ mod native {
         indexed.sort_by_key(|(idx, _)| *idx);
         indexed.into_iter().map(|(_, p)| p).collect()
     }
+
+    #[tokio::test]
+    async fn grace_search_omits_the_public_catalog_user_agent() {
+        use crate::providers::discovery::{build_http_client, SYNAPSE_USER_AGENT};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        // reqwest applies client defaults at send time, so inspect the actual HTTP request.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/query", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                assert!(!line.contains(SYNAPSE_USER_AGENT));
+                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = size.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).await.unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["variables"]["searchTerm"], "Grace Jeff Buckley");
+            let response = json!({"data": {"searchV2": {"tracksV2": {"items": [
+                {"item": {"data": {
+                    "uri": "spotify:track:64SIlhd3BaHCCMSfajXG7l",
+                    "name": "Grace",
+                    "artists": {"items": [{"profile": {"name": "Jeff Buckley"}}]}
+                }}}
+            ]}}}});
+            let reply = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{response}");
+            reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        });
+        let mgr = SpotifyManager::new(build_http_client(), PathBuf::new());
+        let result = mgr
+            .fetch_search(&url, "test", "test", "Grace Jeff Buckley", 6)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            pick_best_spotify_track_match(&result.tracks, "Jeff Buckley", "Grace").as_deref(),
+            Some("spotify:track:64SIlhd3BaHCCMSfajXG7l")
+        );
+    }
+
+    #[cfg(test)]
+    mod recovery_tests {
+        use super::*;
+        use crate::providers::discovery::build_http_client;
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        /// Answers the n-th request with `statuses[n]` (the last one repeats) and counts requests.
+        async fn scripted_pathfinder(statuses: Vec<u16>) -> (String, Arc<AtomicUsize>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/query", listener.local_addr().unwrap());
+            let hits = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&hits);
+            tokio::spawn(async move {
+                loop {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let n = counter.fetch_add(1, Ordering::SeqCst);
+                    let status = statuses[n.min(statuses.len() - 1)];
+                    let mut reader = BufReader::new(socket);
+                    let mut length = 0;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = size.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).await.unwrap();
+                    let payload = if status == 200 {
+                        json!({"data": {"searchV2": {"tracksV2": {"items": [
+                            {"item": {"data": {
+                                "uri": "spotify:track:64SIlhd3BaHCCMSfajXG7l",
+                                "name": "Grace",
+                                "artists": {"items": [{"profile": {"name": "Jeff Buckley"}}]}
+                            }}}
+                        ]}}}})
+                        .to_string()
+                    } else {
+                        String::new()
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = reader.get_mut().write_all(reply.as_bytes()).await;
+                }
+            });
+            (url, hits)
+        }
+
+        async fn search_with_retry(
+            mgr: &SpotifyManager,
+            url: &str,
+        ) -> Result<SearchResults, SearchError> {
+            retry_once(|| mgr.fetch_search(url, "test", "test", "Grace Jeff Buckley", 6)).await
+        }
+
+        #[tokio::test]
+        async fn transient_search_failures_are_retried_once() {
+            let mgr = SpotifyManager::new(build_http_client(), PathBuf::new());
+
+            let (url, hits) = scripted_pathfinder(vec![503, 200]).await;
+            let res = search_with_retry(&mgr, &url).await.unwrap();
+            assert_eq!(res.tracks.len(), 1);
+            assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+            let (url, hits) = scripted_pathfinder(vec![502, 502, 200]).await;
+            assert_eq!(search_with_retry(&mgr, &url).await.unwrap_err(), SearchError::Http(502));
+            assert_eq!(hits.load(Ordering::SeqCst), 2, "never more than one retry");
+        }
+
+        #[tokio::test]
+        async fn forbidden_and_rate_limited_searches_are_not_retried() {
+            let mgr = SpotifyManager::new(build_http_client(), PathBuf::new());
+            for status in [403, 429, 401] {
+                let (url, hits) = scripted_pathfinder(vec![status, 200]).await;
+                let err = search_with_retry(&mgr, &url).await.unwrap_err();
+                assert_eq!(err, SearchError::Http(status));
+                assert_eq!(err.implicates_session(), status == 401);
+                assert_eq!(hits.load(Ordering::SeqCst), 1, "HTTP {status} must not retry");
+            }
+        }
+
+        #[tokio::test]
+        async fn search_failures_keep_their_messages() {
+            let mgr = SpotifyManager::new(build_http_client(), PathBuf::new());
+            let (url, _) = scripted_pathfinder(vec![403]).await;
+            let err = search_with_retry(&mgr, &url).await.unwrap_err();
+            assert_eq!(err.to_string(), "Spotify Pathfinder returned HTTP 403");
+            assert_eq!(
+                mgr.pathfinder_search("Grace", 6).await.unwrap_err(),
+                "Spotify is not connected"
+            );
+        }
+
+        fn temp_db(tag: &str) -> (Database, PathBuf) {
+            let dir = std::env::temp_dir().join(format!(
+                "synapse_spotify_{tag}_{}",
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            (Database::open(&dir).expect("open test db"), dir)
+        }
+
+        #[tokio::test]
+        async fn recovery_never_starts_a_session_that_was_not_there() {
+            let (db, dir) = temp_db("recover");
+            let mgr = SpotifyManager::new(reqwest::Client::new(), dir.clone());
+            assert_eq!(mgr.recover_session(&db).await, SessionHealth::Unavailable);
+
+            // A suspect flag left over from a failed search doesn't change that, and no
+            // reconnect attempt (or cooldown) is spent on it. (`disconnect` is not called here:
+            // it would clear this machine's real keyring entry.)
+            mgr.session_suspect.store(true, Ordering::Release);
+            mgr.logout_gen.fetch_add(1, Ordering::AcqRel);
+            assert_eq!(mgr.recover_session(&db).await, SessionHealth::Unavailable);
+            assert!(mgr.last_forced_recovery.lock().unwrap().is_none());
+            assert!(mgr.last_reconnect_attempt.lock().unwrap().is_none());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[tokio::test]
+        async fn diagnostics_without_a_session_skip_search_and_stream() {
+            let mgr = SpotifyManager::new(reqwest::Client::new(), PathBuf::new());
+            let rows = mgr.playback_diagnostics().await;
+            let rows = rows.as_array().unwrap();
+            let ids: Vec<_> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+            let statuses: Vec<_> = rows.iter().map(|r| r["status"].as_str().unwrap()).collect();
+            assert_eq!(ids, ["session", "search", "stream"]);
+            assert_eq!(statuses, ["error", "skipped", "skipped"]);
+            assert_eq!(rows[0]["detail"], "Spotify is not connected.");
+            assert!(rows.iter().all(|r| !r["detail"].as_str().unwrap().is_empty()));
+        }
+    }
 }
 
 #[cfg(feature = "spotify-native")]
@@ -2863,6 +3511,23 @@ mod stub {
             SessionHealth::Unavailable
         }
 
+        pub async fn recover_session(&self, _db: &Database) -> SessionHealth {
+            SessionHealth::Unavailable
+        }
+
+        pub async fn playback_diagnostics(&self) -> Value {
+            let skipped = "Skipped because the session check failed.";
+            serde_json::json!([
+                check(
+                    "session",
+                    CheckStatus::Error,
+                    "This build of SYNAPSE was made without Spotify playback support.",
+                ),
+                check("search", CheckStatus::Skipped, skipped),
+                check("stream", CheckStatus::Skipped, skipped),
+            ])
+        }
+
         pub async fn report_play(&self, _report: &PlayReport) -> Result<(), String> {
             Err("Built without 'spotify-native' feature".to_string())
         }
@@ -2883,6 +3548,16 @@ mod stub {
 
         pub async fn play_uri_at(&self, _uri: &str, _position_ms: u32) -> Result<(), String> {
             Err("Built without 'spotify-native' feature".to_string())
+        }
+
+        pub(crate) async fn play_confirmed(
+            &self,
+            _uri: &str,
+            _position_ms: u32,
+            _generation: &std::sync::atomic::AtomicU64,
+            _expected: u64,
+        ) -> Result<StartedStream, String> {
+            Err("Spotify is unavailable in this build".into())
         }
 
         pub async fn preload_uri(&self, _uri: &str) {}
@@ -3001,8 +3676,8 @@ mod stub {
             _db: &Database,
             _artist: &str,
             _title: &str,
-        ) -> Option<String> {
-            None
+        ) -> Result<Option<String>, String> {
+            Ok(None)
         }
 
         pub async fn web_api_search(
@@ -3460,8 +4135,16 @@ pub(crate) fn extract_playlist_uris_from_bytes(bytes: &[u8]) -> Vec<String> {
 }
 
 #[allow(dead_code)]
-pub(crate) fn parse_pathfinder_search_response(query: &str, body: &Value) -> SearchResults {
-    let search_v2 = body.pointer("/data/searchV2").unwrap_or(&Value::Null);
+pub(crate) fn parse_pathfinder_search_response(
+    query: &str,
+    body: &Value,
+) -> Result<SearchResults, String> {
+    // GraphQL can return HTTP 200 for a rejected query or a failed tracks section.
+    let search_v2 = &body["data"]["searchV2"];
+    let items = search_v2
+        .pointer("/tracksV2/items")
+        .and_then(Value::as_array)
+        .ok_or("Spotify search returned no track results section")?;
 
     let albums: Vec<AlbumSummary> = search_v2
         .pointer("/albumsV2/items")
@@ -3475,11 +4158,10 @@ pub(crate) fn parse_pathfinder_search_response(query: &str, body: &Value) -> Sea
         .map(|arr| arr.iter().filter_map(parse_pathfinder_artist).collect())
         .unwrap_or_default();
 
-    let tracks: Vec<Track> = search_v2
-        .pointer("/tracksV2/items")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(parse_pathfinder_track).collect())
-        .unwrap_or_default();
+    let tracks: Vec<Track> = items.iter().filter_map(parse_pathfinder_track).collect();
+    if tracks.is_empty() && (!items.is_empty() || body.pointer("/errors/0").is_some()) {
+        return Err("Spotify search returned unusable track results".to_string());
+    }
 
     let playlists: Vec<Playlist> = search_v2
         .pointer("/playlists/items")
@@ -3487,13 +4169,13 @@ pub(crate) fn parse_pathfinder_search_response(query: &str, body: &Value) -> Sea
         .map(|arr| arr.iter().filter_map(parse_pathfinder_playlist).collect())
         .unwrap_or_default();
 
-    SearchResults {
+    Ok(SearchResults {
         query: query.to_string(),
         albums,
         artists,
         tracks,
         playlists,
-    }
+    })
 }
 
 /// Max shelves kept from the merged Spotify Home feeds / items kept per shelf
@@ -4357,7 +5039,7 @@ mod tests {
             }
         });
 
-        let res = parse_pathfinder_search_response("Pink Floyd", &sample);
+        let res = parse_pathfinder_search_response("Pink Floyd", &sample).unwrap();
         assert_eq!(res.albums.len(), 1);
         assert_eq!(res.albums[0].artwork_url.as_deref(), Some("https://i.scdn.co/image/big"));
         assert_eq!(res.artists.len(), 1);
@@ -4416,6 +5098,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn search_errors_are_not_empty_results() {
+        let rejected = json!({"errors": [{"message": "PersistedQueryNotFound"}]});
+        let malformed = json!({"data": {"searchV2": {"tracksV2": {"items": [{}]}}}});
+        let empty = json!({"data": {"searchV2": {"tracksV2": {"items": []}}}});
+        assert!(parse_pathfinder_search_response("Grace", &rejected).is_err());
+        assert!(parse_pathfinder_search_response("Grace", &malformed).is_err());
+        assert!(parse_pathfinder_search_response("Grace", &empty)
+            .unwrap()
+            .tracks
+            .is_empty());
+    }
+
     #[cfg(feature = "spotify-native")]
     #[tokio::test]
     async fn test_resolve_track_uri_ram_and_sqlite_cache() {
@@ -4425,6 +5120,12 @@ mod tests {
         ));
         let db = Database::open(&tmp).expect("open test db");
         let mgr = SpotifyManager::new(reqwest::Client::new(), tmp.clone());
+
+        // A failed lookup (no active session) must not mask an immediate retry.
+        assert!(mgr
+            .resolve_track_uri_with_db(&db, "Pink Floyd", "Time")
+            .await
+            .is_err());
 
         // Seed persistent SQLite cache and verify resolve_track_uri_with_db hits it without a session
         // and promotes the result into the RAM resolve_cache.
@@ -4436,7 +5137,8 @@ mod tests {
 
         let from_db = mgr
             .resolve_track_uri_with_db(&db, "  Pink Floyd ", " TIME ")
-            .await;
+            .await
+            .unwrap();
         assert_eq!(
             from_db.as_deref(),
             Some("spotify:track:3TO7bbrUKrOSPGRTB5MeCz")

@@ -20,6 +20,8 @@ import { usePlayerStore } from '../../stores/playerStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { GlyphStage, GlyphSynapseMark } from '../visual/SynapseIcons';
+import { QualityBadge } from './PlaybackPath';
+import { CompactModeButtons } from '../compact/CompactPlayer';
 
 type SearchProviderTab = 'all' | 'spotify' | 'local' | 'deezer' | 'netease';
 
@@ -65,6 +67,32 @@ function formatDur(ms: number): string {
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
 }
+
+const TDR_QUALITY_STYLE_BASE: React.CSSProperties = {
+  fontSize: 8,
+  padding: '2px 6px',
+  letterSpacing: '0.06em',
+};
+
+const TDR_QUALITY_STYLE_LIVE: React.CSSProperties = {
+  ...TDR_QUALITY_STYLE_BASE,
+  background: 'rgba(204,255,0,0.12)',
+  border: '1px solid rgba(204,255,0,0.48)',
+  color: 'var(--accent-primary)',
+};
+
+const TDR_QUALITY_STYLE_IDLE: React.CSSProperties = {
+  ...TDR_QUALITY_STYLE_BASE,
+  background: 'rgba(0,229,255,0.10)',
+  border: '1px solid rgba(0,229,255,0.35)',
+  color: 'var(--accent-secondary)',
+};
+
+const TDR_QUALITY_ERROR_STYLE: React.CSSProperties = {
+  background: 'rgba(255,51,68,0.12)',
+  borderColor: 'var(--accent-danger)',
+  color: 'var(--accent-danger)',
+};
 
 export const TitleBar: React.FC = () => {
   const theme = useThemeStore((s) => s.theme);
@@ -481,16 +509,6 @@ export const TitleBar: React.FC = () => {
       </button>
     );
   };
-
-  const audioFormatTag = currentTrack
-    ? currentTrack.isPreviewOnly
-      ? 'PREVIEW'
-      : currentTrack.format
-        ? currentTrack.bitrateKbps
-          ? `${currentTrack.format.toUpperCase()} ${currentTrack.bitrateKbps}K`
-          : currentTrack.format.toUpperCase()
-        : currentTrack.provider.toUpperCase()
-    : 'STANDBY';
 
   const winCtrlHeight = isNous ? 20 : isTe ? 22 : isTdr ? 34 : 36;
   const winCtrlInk = isRiso ? '#f3ede0' : isTdr ? '#8ca0c4' : 'var(--ink-secondary)';
@@ -1024,22 +1042,18 @@ export const TitleBar: React.FC = () => {
           }}
         >
           {isTdr && (
-            <span
+            <QualityBadge
+              idleLabel="STANDBY"
               className="font-pixel"
-              style={{
-                fontSize: 8,
-                padding: '2px 6px',
-                background: currentTrack ? 'rgba(204,255,0,0.12)' : 'rgba(0,229,255,0.10)',
-                border: currentTrack
-                  ? '1px solid rgba(204,255,0,0.48)'
-                  : '1px solid rgba(0,229,255,0.35)',
-                color: currentTrack ? 'var(--accent-primary)' : 'var(--accent-secondary)',
-                letterSpacing: '0.06em',
-              }}
-            >
-              {audioFormatTag}
-            </span>
+              style={currentTrack ? TDR_QUALITY_STYLE_LIVE : TDR_QUALITY_STYLE_IDLE}
+              errorStyle={TDR_QUALITY_ERROR_STYLE}
+              placement="down"
+              align="right"
+            />
           )}
+
+          {/* Mini player + windowed lyrics (every theme) */}
+          <CompactModeButtons height={winCtrlHeight} ink={winCtrlInk} />
 
           <div
             data-no-drag="true"

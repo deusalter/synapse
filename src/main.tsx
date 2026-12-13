@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import './index.css';
 import './services/fontCatalog.css';
 import App from './App';
+import { startDesktop } from './services/desktop';
 import { startAlbumBackdrop } from './services/albumBackdrop';
 import { startCustomPalettes } from './services/customPalette';
 import { startCustomFonts } from './services/customFonts';
@@ -18,6 +19,7 @@ startAlbumBackdrop();
 startCustomPalettes();
 // Apply any saved per-theme Display / Body fonts
 startCustomFonts();
+void startDesktop();
 
 ReactDOM.createRoot(rootEl).render(
   <React.StrictMode>

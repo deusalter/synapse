@@ -1,5 +1,12 @@
+pub mod commands;
 pub mod decoder;
 pub mod dsp;
+pub mod eq;
+pub mod loudness;
+pub mod output;
+pub mod resampler;
+pub mod settings;
+pub mod gapless;
 pub mod wasapi_loopback;
 
 use std::sync::{Arc, Mutex};
@@ -12,6 +19,14 @@ use crate::models::AudioCaptureMode;
 pub use dsp::{DspEngine, PcmTapHandle};
 use decoder::PlaybackDecoder;
 use wasapi_loopback::{WasapiLoopbackHandle, WasapiMode};
+
+/// Captured when the actual output stream opens, never inferred from system defaults.
+#[derive(Clone, Default)]
+pub struct OutputInfo {
+    pub device: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub source_rate: Option<u32>,
+}
 
 struct CaptureState {
     mode: AudioCaptureMode,
@@ -43,16 +58,29 @@ impl AudioEngine {
         })
     }
 
+    pub fn output_info(&self) -> OutputInfo {
+        self.decoder.output_info()
+    }
+
+    /// Per-track hook for streamed audio: call right before `play_bytes` /
+    /// `play_http_url` so album-mode normalization knows which album the track is on.
+    /// Consumed by the next play call.
+    pub fn set_stream_track_hint(&self, track_key: Option<String>, album_key: Option<String>) {
+        loudness::set_stream_hint(loudness::StreamTrackHint { track_key, album_key });
+    }
+
     pub fn play_local(&self, path: &str, track_seed: f32) -> Result<u64, String> {
+        loudness::take_stream_hint();
+        loudness::prepare_local_file(path);
+        output::release_hold(settings::OutputRole::Local);
         let duration_ms = self.decoder.play_file(path)?;
         self.dsp.update_track_meta(track_seed, duration_ms, 0);
         Ok(duration_ms)
     }
 
     pub fn play_http_url(&self, url: &str, track_seed: f32) -> Result<u64, String> {
-        let duration_ms = self.decoder.play_url(url)?;
-        self.dsp.update_track_meta(track_seed, duration_ms, 0);
-        Ok(duration_ms)
+        let (bytes, content_type) = decoder::download_http_audio(url)?;
+        self.play_bytes(bytes, url, content_type.as_deref(), track_seed)
     }
 
     pub fn play_bytes(
@@ -62,6 +90,14 @@ impl AudioEngine {
         content_type: Option<&str>,
         track_seed: f32,
     ) -> Result<u64, String> {
+        let hint = loudness::take_stream_hint().unwrap_or_default();
+        if settings::live().settings().normalization.mode != settings::NormalizationMode::Off {
+            let shared = Arc::new(decoder::strip_leading_id3v2(bytes.clone()));
+            loudness::prepare_stream(shared, decoder::infer_extension(url_hint, content_type), &hint);
+        } else {
+            loudness::clear();
+        }
+        output::release_hold(settings::OutputRole::Local);
         let duration_ms = self.decoder.play_bytes(bytes, url_hint, content_type)?;
         self.dsp.update_track_meta(track_seed, duration_ms, 0);
         Ok(duration_ms)
@@ -72,6 +108,7 @@ impl AudioEngine {
     }
 
     pub fn resume(&self) {
+        output::release_hold(settings::OutputRole::Local);
         self.decoder.resume();
     }
 
@@ -195,6 +232,40 @@ impl AudioEngine {
 
     pub fn set_track_ended_callback(&self, cb: Arc<dyn Fn() + Send + Sync>) {
         self.decoder.set_track_ended_callback(cb);
+    }
+
+    /// Called with the prime token once the next file's first sample is audible.
+    /// Replaces the track-ended callback for that transition (never both).
+    pub fn set_gapless_handoff_callback(&self, cb: gapless::HandoffCallback) {
+        // Normalization follows the handoff: the primed file's gain applies once it is audible.
+        let wrapped: gapless::HandoffCallback = Arc::new(move |token| {
+            if let Some(path) = loudness::take_primed(token) {
+                loudness::prepare_local_file(&path);
+            }
+            cb(token);
+        });
+        self.decoder.set_gapless_handoff_callback(wrapped);
+    }
+
+    pub fn arm_gapless(&self, token: u64) -> bool {
+        self.decoder.arm_gapless(token)
+    }
+
+    /// Blocking file open; call from a blocking task.
+    pub fn prime_gapless(&self, path: &str, token: u64) -> Result<Option<gapless::PrimedInfo>, String> {
+        let res = self.decoder.prime_gapless(path, token);
+        if matches!(res, Ok(Some(_))) {
+            loudness::note_primed(token, path);
+        }
+        res
+    }
+
+    pub fn clear_gapless(&self) {
+        self.decoder.clear_gapless();
+    }
+
+    pub fn gapless_pending(&self) -> bool {
+        self.decoder.gapless_pending()
     }
 
     pub fn update_dsp_track_meta(&self, track_seed: f32, duration_ms: u64, position_ms: u64) {

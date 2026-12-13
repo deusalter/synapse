@@ -6,8 +6,6 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use rtrb::{Consumer, RingBuffer};
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -17,103 +15,58 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use crate::audio::dsp::{DspEngine, PcmTapHandle};
 
 const PLAYBACK_RING_FLOATS: usize = 16_384; // ~170ms @ 48kHz stereo for snappy start & seek
 
-/// Continuous stateful stereo linear resampler supporting arbitrary up- and down-sampling.
+/// Stereo resampler for the decode loop. Wraps the shared sinc/linear resampler, follows
+/// the live resampler-quality setting, and, when bound to an output host, always targets
+/// the device's current rate (it can change when the output reopens on another device).
 struct StereoResampler {
-    in_sr: u32,
-    out_sr: u32,
-    step: f64,
-    pos: f64,
-    prev_l: f32,
-    prev_r: f32,
-    has_prev: bool,
+    inner: super::resampler::Resampler,
+    live_rate: Option<super::output::RateHandle>,
 }
 
 impl StereoResampler {
     fn new(in_sr: u32, out_sr: u32) -> Self {
-        let in_sr = in_sr.max(8_000);
-        let out_sr = out_sr.max(8_000);
+        let q = super::settings::live().resampler_quality();
         Self {
-            in_sr,
-            out_sr,
-            step: in_sr as f64 / out_sr as f64,
-            pos: 0.0,
-            prev_l: 0.0,
-            prev_r: 0.0,
-            has_prev: false,
+            inner: super::resampler::Resampler::new(in_sr, out_sr, q),
+            live_rate: None,
         }
+    }
+
+    fn with_live_rate(in_sr: u32, rate: super::output::RateHandle) -> Self {
+        let mut r = Self::new(in_sr, rate.get().max(8_000));
+        r.live_rate = Some(rate);
+        r
     }
 
     fn reset(&mut self) {
-        self.pos = 0.0;
-        self.prev_l = 0.0;
-        self.prev_r = 0.0;
-        self.has_prev = false;
+        self.inner.reset();
     }
 
+    /// `out_sr` is ignored when bound to a live output rate.
     fn reconfigure(&mut self, in_sr: u32, out_sr: u32) {
-        let in_sr = in_sr.max(8_000);
-        let out_sr = out_sr.max(8_000);
-        if self.in_sr != in_sr || self.out_sr != out_sr {
-            self.in_sr = in_sr;
-            self.out_sr = out_sr;
-            self.step = in_sr as f64 / out_sr as f64;
-            self.reset();
-        }
+        let out_sr = self
+            .live_rate
+            .as_ref()
+            .map(|h| h.get())
+            .filter(|r| *r > 0)
+            .unwrap_or(out_sr);
+        self.inner
+            .configure(in_sr, out_sr, super::settings::live().resampler_quality());
     }
 
     fn process(&mut self, input_stereo: &[f32], out: &mut Vec<f32>) {
-        out.clear();
-        let n_frames = input_stereo.len() / 2;
-        if n_frames == 0 {
-            return;
-        }
-        if self.in_sr == self.out_sr {
-            out.extend_from_slice(&input_stereo[..n_frames * 2]);
-            return;
-        }
-
-        if !self.has_prev {
-            self.prev_l = input_stereo[0];
-            self.prev_r = input_stereo[1];
-            self.has_prev = true;
-            self.pos = 0.0;
-        }
-
-        let limit = (n_frames as f64) - 1.0;
-        while self.pos < limit {
-            let (l, r) = if self.pos < 0.0 {
-                let frac = (self.pos + 1.0) as f32;
-                let l = self.prev_l + (input_stereo[0] - self.prev_l) * frac;
-                let r = self.prev_r + (input_stereo[1] - self.prev_r) * frac;
-                (l, r)
-            } else {
-                let i0 = self.pos.floor() as usize;
-                let i1 = (i0 + 1).min(n_frames - 1);
-                let frac = (self.pos - i0 as f64) as f32;
-                let l0 = input_stereo[i0 * 2];
-                let r0 = input_stereo[i0 * 2 + 1];
-                let l1 = input_stereo[i1 * 2];
-                let r1 = input_stereo[i1 * 2 + 1];
-                (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
-            };
-            out.push(l);
-            out.push(r);
-            self.pos += self.step;
-        }
-
-        self.prev_l = input_stereo[(n_frames - 1) * 2];
-        self.prev_r = input_stereo[(n_frames - 1) * 2 + 1];
-        self.pos -= n_frames as f64;
+        self.inner.process(input_stereo, out);
     }
 }
 
 struct SessionShared {
+    output: std::sync::OnceLock<super::OutputInfo>,
     cancel_flag: AtomicBool,
     is_playing: AtomicBool,
     is_paused: AtomicBool,
@@ -125,11 +78,13 @@ struct SessionShared {
     played_output_frames: AtomicU64,
     pending_seek_ms: AtomicI64,
     device_sr: AtomicU32,
+    gapless: super::gapless::GaplessSession,
 }
 
 impl SessionShared {
     fn new() -> Self {
         Self {
+            output: std::sync::OnceLock::new(),
             cancel_flag: AtomicBool::new(false),
             is_playing: AtomicBool::new(false),
             is_paused: AtomicBool::new(false),
@@ -141,7 +96,27 @@ impl SessionShared {
             played_output_frames: AtomicU64::new(0),
             pending_seek_ms: AtomicI64::new(-1),
             device_sr: AtomicU32::new(48_000),
+            gapless: Default::default(),
         }
+    }
+
+    /// Output callback: counts played frames and, at the exact gapless boundary,
+    /// switches position and duration to the next track. Atomics only.
+    #[inline]
+    fn account_consumed(&self, frames: u64) {
+        match self.gapless.on_consumed(frames) {
+            Some(c) => self.apply_gapless_commit(c),
+            None => {
+                self.played_output_frames.fetch_add(frames, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn apply_gapless_commit(&self, c: super::gapless::Commit) {
+        self.duration_ms.store(c.duration_ms, Ordering::Relaxed);
+        self.seek_base_ms.store(0, Ordering::Relaxed);
+        self.played_output_frames
+            .store(c.excess_frames, Ordering::Relaxed);
     }
 
     fn current_position_ms(&self) -> u64 {
@@ -187,6 +162,7 @@ pub struct PlaybackDecoder {
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     on_track_ended: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    on_gapless_handoff: Mutex<Option<super::gapless::HandoffCallback>>,
     session: Mutex<Option<ActiveSession>>,
 }
 
@@ -199,6 +175,7 @@ impl PlaybackDecoder {
             volume_bits: Arc::new(AtomicU32::new(0.8_f32.to_bits())),
             muted: Arc::new(AtomicBool::new(false)),
             on_track_ended: Arc::new(Mutex::new(None)),
+            on_gapless_handoff: Mutex::new(None),
             session: Mutex::new(None),
         }
     }
@@ -207,6 +184,19 @@ impl PlaybackDecoder {
         if let Ok(mut guard) = self.on_track_ended.lock() {
             *guard = Some(cb);
         }
+    }
+
+    pub fn output_info(&self) -> super::OutputInfo {
+        self.session.lock().ok()
+            .and_then(|s| {
+                let shared = &s.as_ref()?.shared;
+                let mut info = shared.output.get().cloned()?;
+                if let Some(sr) = shared.gapless.current_source_rate() {
+                    info.source_rate = Some(sr);
+                }
+                Some(info)
+            })
+            .unwrap_or_default()
     }
 
     pub fn play_file(&self, path: &str) -> Result<u64, String> {
@@ -248,6 +238,9 @@ impl PlaybackDecoder {
         self.stop();
 
         let shared = Arc::new(SessionShared::new());
+        if let Some(cb) = self.on_gapless_handoff.lock().ok().and_then(|g| g.clone()) {
+            shared.gapless.set_callback(cb);
+        }
         let worker_shared = Arc::clone(&shared);
         let volume_bits = Arc::clone(&self.volume_bits);
         let muted = Arc::clone(&self.muted);
@@ -319,6 +312,53 @@ impl PlaybackDecoder {
         }
     }
 
+    pub fn set_gapless_handoff_callback(&self, cb: super::gapless::HandoffCallback) {
+        if let Ok(mut guard) = self.on_gapless_handoff.lock() {
+            *guard = Some(cb);
+        }
+    }
+
+    fn with_gapless<R>(&self, f: impl FnOnce(&super::gapless::GaplessSession) -> R) -> Option<R> {
+        let guard = self.session.lock().ok()?;
+        let sess = guard.as_ref()?;
+        if sess.shared.cancel_flag.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(f(&sess.shared.gapless))
+    }
+
+    /// Arms `token` on the live session, dropping anything primed before.
+    pub fn arm_gapless(&self, token: u64) -> bool {
+        self.with_gapless(|g| g.arm(token)).is_some()
+    }
+
+    /// Opens `path` without holding any lock, then hands it to the live session if
+    /// `token` is still armed there. `Ok(None)` means the prime went stale.
+    pub fn prime_gapless(
+        &self,
+        path: &str,
+        token: u64,
+    ) -> Result<Option<super::gapless::PrimedInfo>, String> {
+        let src = super::gapless::open_local(path, token)?;
+        let info = super::gapless::PrimedInfo {
+            duration_ms: src.duration_ms,
+            source_rate: src.source_rate,
+        };
+        Ok(self
+            .with_gapless(|g| g.offer(src))
+            .unwrap_or(false)
+            .then_some(info))
+    }
+
+    pub fn clear_gapless(&self) {
+        let _ = self.with_gapless(|g| g.clear());
+    }
+
+    /// True between the worker switching files and the old file's last sample playing.
+    pub fn gapless_pending(&self) -> bool {
+        self.with_gapless(|g| g.is_pending()).unwrap_or(false)
+    }
+
     pub fn stop(&self) {
         let prev = self.session.lock().ok().and_then(|mut g| g.take());
         if let Some(mut sess) = prev {
@@ -387,7 +427,7 @@ impl PlaybackDecoder {
 
 /// Downloads an HTTP/HTTPS audio stream on a short-lived dedicated thread with its own
 /// current-thread Tokio runtime so it is safe to call synchronously from inside or outside Tokio.
-fn download_http_audio(url: &str) -> Result<(Vec<u8>, Option<String>), String> {
+pub(super) fn download_http_audio(url: &str) -> Result<(Vec<u8>, Option<String>), String> {
     let url_owned = url.to_string();
     let handle = thread::Builder::new()
         .name("synapse-http-fetch".to_string())
@@ -442,7 +482,7 @@ fn download_http_audio(url: &str) -> Result<(Vec<u8>, Option<String>), String> {
         .map_err(|_| "HTTP fetch thread panicked".to_string())?
 }
 
-fn infer_extension(url: &str, content_type: Option<&str>) -> Option<&'static str> {
+pub(super) fn infer_extension(url: &str, content_type: Option<&str>) -> Option<&'static str> {
     let path_part = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
     for (suffix, ext) in [
         (".flac", "flac"),
@@ -541,194 +581,92 @@ fn convert_decoded_to_stereo_f32(
     (sr, frames)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_cpal_stream<T>(
-    device: &cpal::Device,
-    config: &StreamConfig,
+/// Output render callback (runs on the audio thread): drains the ring, applies EQ and
+/// normalization, taps PCM for the visualizer, then applies the master volume.
+fn build_render(
     mut consumer: Consumer<f32>,
     shared: Arc<SessionShared>,
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     pcm_tap: PcmTapHandle,
-) -> Result<cpal::Stream, String>
-where
-    T: SizedSample + FromSample<f32>,
-{
-    let out_channels = (config.channels as usize).max(1);
-    let device_sr = config.sample_rate.0;
+) -> super::output::RenderFn {
     let mut current_gain = if muted.load(Ordering::Relaxed) {
         0.0_f32
     } else {
         f32::from_bits(volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     };
-    let mut tap_buf = [0.0_f32; 2048];
+    let mut chain = super::eq::ProcessingChain::new(true);
 
-    let stream = device
-        .build_output_stream(
-            config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-                // If seek flush was requested, immediately discard stale pre-seek samples
-                if shared.flush_requested.swap(false, Ordering::AcqRel) {
-                    let avail = consumer.slots();
-                    if avail > 0 {
-                        if let Ok(chunk) = consumer.read_chunk(avail) {
-                            chunk.commit_all();
-                        }
+    Box::new(move |data: &mut [f32], device_sr: u32| {
+        // If seek flush was requested, immediately discard stale pre-seek samples
+        if shared.flush_requested.swap(false, Ordering::AcqRel) {
+            let avail = consumer.slots();
+            if avail > 0 {
+                if let Ok(chunk) = consumer.read_chunk(avail) {
+                    chunk.commit_all();
+                    // Keep the gapless frame clock exact; the seek owns position.
+                    if let Some(c) = shared.gapless.on_consumed((avail / 2) as u64) {
+                        shared.duration_ms.store(c.duration_ms, Ordering::Relaxed);
                     }
                 }
-
-                let paused = shared.is_paused.load(Ordering::Acquire);
-                let cancelled = shared.cancel_flag.load(Ordering::Acquire);
-                let target_gain = if muted.load(Ordering::Relaxed) {
-                    0.0
-                } else {
-                    f32::from_bits(volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
-                };
-
-                if paused || cancelled {
-                    for s in data.iter_mut() {
-                        *s = T::from_sample(0.0_f32);
-                    }
-                    return;
-                }
-
-                let out_frames = data.len() / out_channels;
-                let mut frames_consumed: u64 = 0;
-                let mut tap_len: usize = 0;
-                let mut frame_idx = 0;
-
-                while frame_idx < out_frames {
-                    let avail_pairs = consumer.slots() / 2;
-                    if avail_pairs == 0 {
-                        // Fill remaining callback frames with silence
-                        for f in frame_idx..out_frames {
-                            let base = f * out_channels;
-                            for c in 0..out_channels {
-                                data[base + c] = T::from_sample(0.0_f32);
-                            }
-                        }
-                        if shared.eof_reached.load(Ordering::Acquire) {
-                            shared.playback_drained.store(true, Ordering::Release);
-                        }
-                        break;
-                    }
-
-                    let take_frames = avail_pairs.min(out_frames - frame_idx);
-                    let take_floats = take_frames * 2;
-                    if let Ok(chunk) = consumer.read_chunk(take_floats) {
-                        let (s1, s2) = chunk.as_slices();
-                        let mut pending_l: Option<f32> = None;
-
-                        for slice in [s1, s2] {
-                            let mut i = 0;
-                            if let Some(l) = pending_l.take() {
-                                if !slice.is_empty() {
-                                    let r = slice[0];
-                                    // PRE-master-volume PCM tap
-                                    if tap_len + 2 > tap_buf.len() {
-                                        pcm_tap.push_pcm_interleaved(&tap_buf[..tap_len], device_sr);
-                                        tap_len = 0;
-                                    }
-                                    tap_buf[tap_len] = l;
-                                    tap_buf[tap_len + 1] = r;
-                                    tap_len += 2;
-
-                                    current_gain += (target_gain - current_gain) * 0.01;
-                                    write_out_frame(
-                                        data,
-                                        frame_idx,
-                                        out_channels,
-                                        l * current_gain,
-                                        r * current_gain,
-                                    );
-                                    frame_idx += 1;
-                                    frames_consumed += 1;
-                                    i = 1;
-                                }
-                            }
-
-                            while i + 1 < slice.len() {
-                                let l = slice[i];
-                                let r = slice[i + 1];
-
-                                // PRE-master-volume PCM tap
-                                if tap_len + 2 > tap_buf.len() {
-                                    pcm_tap.push_pcm_interleaved(&tap_buf[..tap_len], device_sr);
-                                    tap_len = 0;
-                                }
-                                tap_buf[tap_len] = l;
-                                tap_buf[tap_len + 1] = r;
-                                tap_len += 2;
-
-                                current_gain += (target_gain - current_gain) * 0.01;
-                                write_out_frame(
-                                    data,
-                                    frame_idx,
-                                    out_channels,
-                                    l * current_gain,
-                                    r * current_gain,
-                                );
-                                frame_idx += 1;
-                                frames_consumed += 1;
-                                i += 2;
-                            }
-
-                            if i < slice.len() {
-                                pending_l = Some(slice[i]);
-                            }
-                        }
-
-                        chunk.commit_all();
-                    } else {
-                        break;
-                    }
-                }
-
-                if tap_len > 0 {
-                    pcm_tap.push_pcm_interleaved(&tap_buf[..tap_len], device_sr);
-                }
-
-                if frames_consumed > 0 {
-                    shared
-                        .played_output_frames
-                        .fetch_add(frames_consumed, Ordering::Relaxed);
-                }
-            },
-            |err| {
-                error!("CPAL output stream error: {err}");
-            },
-            None,
-        )
-        .map_err(|e| format!("Failed to build CPAL output stream: {e}"))?;
-
-    Ok(stream)
-}
-
-#[inline]
-fn write_out_frame<T: SizedSample + FromSample<f32>>(
-    data: &mut [T],
-    frame_idx: usize,
-    out_channels: usize,
-    l: f32,
-    r: f32,
-) {
-    let base = frame_idx * out_channels;
-    match out_channels {
-        1 => {
-            data[base] = T::from_sample(0.5 * (l + r));
-        }
-        2 => {
-            data[base] = T::from_sample(l);
-            data[base + 1] = T::from_sample(r);
-        }
-        _ => {
-            data[base] = T::from_sample(l);
-            data[base + 1] = T::from_sample(r);
-            for c in 2..out_channels {
-                data[base + c] = T::from_sample(0.0_f32);
             }
         }
-    }
+
+        let paused = shared.is_paused.load(Ordering::Acquire);
+        let cancelled = shared.cancel_flag.load(Ordering::Acquire);
+        if paused || cancelled {
+            data.fill(0.0);
+            return;
+        }
+        let target_gain = if muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f32::from_bits(volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+        };
+
+        let out_frames = data.len() / 2;
+        let take = (consumer.slots() / 2).min(out_frames);
+        if take > 0 {
+            if let Ok(chunk) = consumer.read_chunk(take * 2) {
+                let (s1, s2) = chunk.as_slices();
+                data[..s1.len()].copy_from_slice(s1);
+                data[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
+                chunk.commit_all();
+            }
+        }
+        if take < out_frames {
+            data[take * 2..].fill(0.0);
+            if shared.eof_reached.load(Ordering::Acquire) {
+                shared.playback_drained.store(true, Ordering::Release);
+            }
+        }
+        if take == 0 {
+            return;
+        }
+
+        let played = &mut data[..take * 2];
+        chain.process(played, device_sr);
+        // PRE-master-volume PCM tap (post EQ/normalization: what the listener hears)
+        for c in played.chunks(2048) {
+            pcm_tap.push_pcm_interleaved(c, device_sr);
+        }
+        for fr in played.chunks_exact_mut(2) {
+            current_gain += (target_gain - current_gain) * 0.01;
+            fr[0] *= current_gain;
+            fr[1] *= current_gain;
+        }
+        shared.account_consumed(take as u64);
+    })
+}
+
+/// After the output reopens at a different rate: keep the position, drop stale samples
+/// rendered for the old rate.
+fn rebase_device_rate(shared: &SessionShared, new_sr: u32) {
+    let pos = shared.current_position_ms();
+    shared.seek_base_ms.store(pos, Ordering::Relaxed);
+    shared.played_output_frames.store(0, Ordering::Relaxed);
+    shared.device_sr.store(new_sr, Ordering::Relaxed);
+    shared.flush_requested.store(true, Ordering::Release);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -777,7 +715,7 @@ fn run_playback_worker(
         }
     };
 
-    let track_id = track.id;
+    let mut track_id = track.id;
     let initial_track_sr = track.codec_params.sample_rate.unwrap_or(44_100);
     let duration_ms = match (
         track.codec_params.n_frames,
@@ -806,103 +744,45 @@ fn run_playback_worker(
             }
         };
 
-    // Open CPAL default output device
-    let host = cpal::default_host();
-    let device = match host.default_output_device() {
-        Some(d) => d,
-        None => {
-            let _ = init_tx.send(Err("No audio output device available".to_string()));
-            return;
-        }
-    };
-
-    let supported_config = match device.default_output_config() {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            let _ = init_tx.send(Err(format!("Failed to query output device config: {e}")));
-            return;
-        }
-    };
-
-    let sample_format = supported_config.sample_format();
-    let stream_config: StreamConfig = supported_config.into();
-    let device_sr = stream_config.sample_rate.0;
-
     shared.duration_ms.store(duration_ms, Ordering::Relaxed);
-    shared.device_sr.store(device_sr, Ordering::Relaxed);
 
     let (mut producer, consumer) = RingBuffer::<f32>::new(PLAYBACK_RING_FLOATS);
-
-    let stream_res = match sample_format {
-        SampleFormat::F32 => build_cpal_stream::<f32>(
-            &device,
-            &stream_config,
-            consumer,
-            Arc::clone(&shared),
-            volume_bits,
-            muted,
-            pcm_tap,
-        ),
-        SampleFormat::I16 => build_cpal_stream::<i16>(
-            &device,
-            &stream_config,
-            consumer,
-            Arc::clone(&shared),
-            volume_bits,
-            muted,
-            pcm_tap,
-        ),
-        SampleFormat::U16 => build_cpal_stream::<u16>(
-            &device,
-            &stream_config,
-            consumer,
-            Arc::clone(&shared),
-            volume_bits,
-            muted,
-            pcm_tap,
-        ),
-        SampleFormat::I32 => build_cpal_stream::<i32>(
-            &device,
-            &stream_config,
-            consumer,
-            Arc::clone(&shared),
-            volume_bits,
-            muted,
-            pcm_tap,
-        ),
-        SampleFormat::F64 => build_cpal_stream::<f64>(
-            &device,
-            &stream_config,
-            consumer,
-            Arc::clone(&shared),
-            volume_bits,
-            muted,
-            pcm_tap,
-        ),
-        other => Err(format!("Unsupported CPAL sample format: {other:?}")),
-    };
-
-    let stream = match stream_res {
-        Ok(s) => s,
+    let render = build_render(consumer, Arc::clone(&shared), volume_bits, muted, pcm_tap);
+    let rate_shared = Arc::clone(&shared);
+    // Opens the chosen device (or default), exclusive mode if enabled, and reopens it on
+    // device loss / default change. Dropped at the end of the worker.
+    let output_host = match super::output::OutputHost::open(
+        super::settings::OutputRole::Local,
+        track.codec_params.sample_rate,
+        render,
+        Some(Box::new(move |sr| rebase_device_rate(&rate_shared, sr))),
+    ) {
+        Ok(h) => h,
         Err(e) => {
             let _ = init_tx.send(Err(e));
             return;
         }
     };
+    let device_sr = output_host.sample_rate();
+    shared.device_sr.store(device_sr, Ordering::Relaxed);
+    let out_status = super::settings::live().output_status(super::settings::OutputRole::Local);
+    let _ = shared.output.set(super::OutputInfo {
+        device: out_status.device.clone(),
+        sample_rate: Some(device_sr),
+        source_rate: track.codec_params.sample_rate,
+    });
 
     shared.is_playing.store(true, Ordering::Release);
-    if let Err(e) = stream.play() {
-        let _ = init_tx.send(Err(format!("Failed to start CPAL audio stream: {e}")));
-        return;
-    }
-
     info!(
-        "Playback started: track {}Hz -> device {}Hz ({} ch, {:?}), duration {}ms",
-        initial_track_sr, device_sr, stream_config.channels, sample_format, duration_ms
+        "Playback started: track {}Hz -> device {}Hz ({}), duration {}ms",
+        initial_track_sr,
+        device_sr,
+        if out_status.exclusive { "exclusive" } else { "shared" },
+        duration_ms
     );
     let _ = init_tx.send(Ok(duration_ms));
 
-    let mut resampler = StereoResampler::new(initial_track_sr, device_sr);
+    let mut resampler = StereoResampler::with_live_rate(initial_track_sr, output_host.rate_handle());
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
     let mut stereo_buf: Vec<f32> = Vec::with_capacity(8192);
     let mut resampled_buf: Vec<f32> = Vec::with_capacity(8192);
@@ -911,7 +791,11 @@ fn run_playback_worker(
 
     'decode: while !shared.cancel_flag.load(Ordering::Acquire) {
         // Keep DSP track_progress updated continuously during playback
-        dsp.update_track_progress(duration_ms, shared.current_position_ms());
+        shared.gapless.announce_committed();
+        dsp.update_track_progress(
+            shared.duration_ms.load(Ordering::Relaxed),
+            shared.current_position_ms(),
+        );
 
         // Handle pending seek
         let seek_req = shared.pending_seek_ms.swap(-1, Ordering::AcqRel);
@@ -962,8 +846,24 @@ fn run_playback_worker(
             Err(SymphoniaError::IoError(ref io_err))
                 if io_err.kind() == std::io::ErrorKind::UnexpectedEof =>
             {
-                finished_naturally = true;
-                break 'decode;
+                match await_stream_end(&shared, &dsp) {
+                    StreamEnd::Next(next) => {
+                        info!(
+                            "Gapless handoff queued: next {:?}Hz, {}ms",
+                            next.source_rate, next.duration_ms
+                        );
+                        format = next.format;
+                        decoder = next.decoder;
+                        track_id = next.track_id;
+                        continue;
+                    }
+                    StreamEnd::Resume => continue,
+                    StreamEnd::Cancelled => break 'decode,
+                    StreamEnd::Drained => {
+                        finished_naturally = true;
+                        break 'decode;
+                    }
+                }
             }
             Err(SymphoniaError::ResetRequired) => {
                 decoder.reset();
@@ -1025,6 +925,7 @@ fn run_playback_worker(
             let n = (resampled_buf.len() - offset).min(avail) & !1;
             if n > 0 {
                 let _ = producer.push_partial_slice(&resampled_buf[offset..offset + n]);
+                shared.gapless.on_pushed((n / 2) as u64);
                 offset += n;
             }
         }
@@ -1036,7 +937,10 @@ fn run_playback_worker(
         while !shared.cancel_flag.load(Ordering::Acquire)
             && !shared.playback_drained.load(Ordering::Acquire)
         {
-            dsp.update_track_progress(duration_ms, shared.current_position_ms());
+            dsp.update_track_progress(
+                shared.duration_ms.load(Ordering::Relaxed),
+                shared.current_position_ms(),
+            );
             thread::sleep(Duration::from_millis(2));
         }
 
@@ -1053,8 +957,58 @@ fn run_playback_worker(
     }
 
     shared.is_playing.store(false, Ordering::Release);
-    let _ = stream.pause();
-    drop(stream);
+    drop(output_host);
+}
+
+enum StreamEnd {
+    /// Switch to this primed file; its first frame follows the last queued one.
+    Next(super::gapless::PrimedSource),
+    /// A seek arrived before the tail finished playing.
+    Resume,
+    Cancelled,
+    Drained,
+}
+
+/// Current file has no more packets: keep the stream open while the tail plays and
+/// take a primed next file the moment one is available (even mid-drain).
+fn await_stream_end(shared: &SessionShared, dsp: &DspEngine) -> StreamEnd {
+    shared.eof_reached.store(true, Ordering::Release);
+    loop {
+        if shared.cancel_flag.load(Ordering::Acquire) {
+            return StreamEnd::Cancelled;
+        }
+        shared.gapless.announce_committed();
+        if shared.pending_seek_ms.load(Ordering::Acquire) >= 0 {
+            shared.eof_reached.store(false, Ordering::Release);
+            shared.playback_drained.store(false, Ordering::Release);
+            return StreamEnd::Resume;
+        }
+        // One handoff at a time: a very short primed file waits for its own boundary.
+        if !shared.gapless.is_pending() {
+            if let Some(next) = shared.gapless.take() {
+                shared.eof_reached.store(false, Ordering::Release);
+                shared.playback_drained.store(false, Ordering::Release);
+                if let Some(c) =
+                    shared
+                        .gapless
+                        .schedule(next.token, next.duration_ms, next.source_rate)
+                {
+                    // The tail had already played out; the new file starts now.
+                    shared.apply_gapless_commit(c);
+                }
+                return StreamEnd::Next(next);
+            }
+            if shared.playback_drained.load(Ordering::Acquire) {
+                shared.gapless.announce_committed();
+                return StreamEnd::Drained;
+            }
+        }
+        dsp.update_track_progress(
+            shared.duration_ms.load(Ordering::Relaxed),
+            shared.current_position_ms(),
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
 }
 
 
@@ -1062,7 +1016,7 @@ fn run_playback_worker(
 /// ship an empty ID3v2.4 header that symphonia's tag reader rejects with
 /// "out of bounds", failing the whole probe. Stream metadata comes from the
 /// provider, so the tag carries nothing we need.
-fn strip_leading_id3v2(mut bytes: Vec<u8>) -> Vec<u8> {
+pub(super) fn strip_leading_id3v2(mut bytes: Vec<u8>) -> Vec<u8> {
     if bytes.len() < 10 || &bytes[..3] != b"ID3" {
         return bytes;
     }

@@ -333,6 +333,10 @@ impl LastfmClient {
         }
     }
 
+    pub(crate) fn reset_playback(&self) {
+        if let Ok(mut tracker) = self.tracker.lock() { tracker.reset(); }
+    }
+
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Relaxed);
     }

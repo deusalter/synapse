@@ -12,11 +12,9 @@ import { buildFragmentShader } from './common';
 
 export const MORPHOGENESIS_INIT_FRAG = buildFragmentShader(`
 void main() {
-    float aspect = u_resolution.x * u_resolution.w;
-    vec2 center = vec2(0.5) + u_safe_zone.xy * 0.45;
     // Full-viewport isotropic coordinates covering the entire 16:9 canvas
-    vec2 p = (v_uv - center) * vec2(aspect, 1.0);
-    vec2 norm = (v_uv - center) * 2.0;
+    vec2 p = focalSpace(v_uv, 0.45);
+    vec2 norm = (v_uv - (vec2(0.5) + u_safe_zone.xy * 0.45)) * 2.0;
 
     float seed = u_time.w * 0.137;
     vec2 seedVec = vec2(seed, -seed * 0.73);
@@ -44,7 +42,7 @@ void main() {
     organicField = mix(organicField, (ridgeWaves - 0.52) * 1.85, 0.34);
 
     // Sculptural macro composition across the full [-1, 1] widescreen canvas
-    float macroNoise = fbm(p * 1.55 + warp1 * 0.45 + seedVec * 0.25);
+    float macroNoise = fbm(p * 1.55 + warp1 * 0.45 + seedVec * 0.25, 0.5, 5);
     float radialBreath = 0.5 + 0.5 * cos(length(norm * vec2(0.82, 0.92)) * 3.1 - seed * 0.6);
     float reefEnvelope = smoothstep(0.18, 0.62, macroNoise * 0.82 + radialBreath * 0.26);
 
@@ -68,7 +66,6 @@ void main() {
 
 export const MORPHOGENESIS_SIM_FRAG = buildFragmentShader(`
 uniform sampler2D u_prevState;
-uniform vec2 u_simTexel;
 uniform float u_substepIdx;
 
 // Curated Pearson (F, k) stability spline inside the interconnected Turing coral / labyrinth regime:
@@ -93,7 +90,7 @@ vec2 samplePearsonSpline(float t) {
 
 void main() {
     vec2 uv = v_uv;
-    vec2 tx = u_simTexel;
+    vec2 tx = u_resolution.zw; // the sim renders into a target the size of its input
 
     vec4 state = texture(u_prevState, uv);
     float u = state.r;
@@ -161,8 +158,7 @@ void main() {
     // First substep only: transient audio seeding & extinction rescue
     if (u_substepIdx < 0.5) {
         float aspect = u_resolution.x * u_resolution.w;
-        vec2 focal = vec2(0.5) + u_safe_zone.xy * 0.45;
-        vec2 rel = (uv - focal) * vec2(aspect, 1.0);
+        vec2 rel = focalSpace(uv, 0.45);
 
         // Kick onset injects localized catalyst droplets across full 16:9 elliptical canvas
         if (u_onsets.y > 0.16) {
@@ -217,11 +213,10 @@ void main() {
 
 export const MORPHOGENESIS_RENDER_FRAG = buildFragmentShader(`
 uniform sampler2D u_simTex;
-uniform vec2 u_simTexel;
 
 void main() {
     vec2 uv = v_uv;
-    vec2 tx = u_simTexel;
+    vec2 tx = 1.0 / vec2(textureSize(u_simTex, 0));
     vec2 tx2 = tx * 2.5;
 
     vec4 c = texture(u_simTex, uv);

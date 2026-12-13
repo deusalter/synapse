@@ -208,6 +208,14 @@ pub enum RepeatMode {
     One,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShuffleMode {
+    #[default]
+    Tracks,
+    Albums,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioCaptureMode {
@@ -221,6 +229,29 @@ impl Default for AudioCaptureMode {
     fn default() -> Self {
         Self::Auto
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaybackSource {
+    Local,
+    Spotify,
+    Netease,
+    Preview,
+}
+
+/// The selected recording and actual audio endpoint are independent of the
+/// catalog entry that owns the artwork, queue position and favorite state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackPath {
+    pub source: PlaybackSource,
+    pub format: Option<String>,
+    pub bitrate_kbps: Option<u32>,
+    pub output_device: Option<String>,
+    pub output_sample_rate: Option<u32>,
+    pub source_sample_rate: Option<u32>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,7 +268,27 @@ pub struct PlaybackSnapshot {
     pub repeat_mode: RepeatMode,
     pub queue: Vec<Track>,
     pub queue_index: usize,
+    /// How shuffle orders the queue: single tracks, or whole albums kept in track order.
+    #[serde(default)]
+    pub shuffle_mode: ShuffleMode,
+    /// While shuffled: each entry's place in the unshuffled order (parallel to `queue`).
+    #[serde(default)]
+    pub queue_origin: Vec<f64>,
+    /// Entries right after the current one that were added with Play Next.
+    #[serde(default)]
+    pub play_next_count: usize,
+    /// Tracks played before the current one, oldest first; Previous walks back through it.
+    #[serde(default)]
+    pub queue_history: Vec<Track>,
+    /// Queue edits `queue_undo` can still revert (the stack itself lives in memory).
+    #[serde(default, skip_deserializing)]
+    pub queue_undo_depth: usize,
     pub audio_capture_active: String,
+    // Never restore a previous process's live device or preview permission.
+    #[serde(skip_deserializing)]
+    pub playback_path: Option<PlaybackPath>,
+    #[serde(skip_deserializing)]
+    pub preview_available: bool,
     pub error: Option<String>,
 }
 
@@ -255,7 +306,14 @@ impl Default for PlaybackSnapshot {
             repeat_mode: RepeatMode::Off,
             queue: Vec::new(),
             queue_index: 0,
+            shuffle_mode: ShuffleMode::Tracks,
+            queue_origin: Vec::new(),
+            play_next_count: 0,
+            queue_history: Vec::new(),
+            queue_undo_depth: 0,
             audio_capture_active: "Idle".to_string(),
+            playback_path: None,
+            preview_available: false,
             error: None,
         }
     }
@@ -286,6 +344,8 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default = "default_playback_preference")]
+    pub playback_preference: String,
     pub theme: String,
     pub sensory_level: String,
     pub artwork_mode: String,
@@ -321,6 +381,10 @@ pub struct AppSettings {
     pub custom_fonts: serde_json::Value,
 }
 
+fn default_playback_preference() -> String {
+    "auto".into()
+}
+
 fn default_album_backdrop() -> String {
     "subtle".to_string()
 }
@@ -340,6 +404,7 @@ fn default_custom_fonts() -> serde_json::Value {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            playback_preference: default_playback_preference(),
             theme: "art_flood".to_string(),
             sensory_level: "standard".to_string(),
             artwork_mode: "raw".to_string(),

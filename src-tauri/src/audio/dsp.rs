@@ -604,6 +604,10 @@ fn sanitize(v: f32) -> f32 {
     }
 }
 
+/// Silence long enough (12 s at 60 Hz) for the slowest envelope to settle.
+const IDLE_AFTER_TICKS: u32 = 720;
+const IDLE_TICK: Duration = Duration::from_millis(100);
+
 fn dsp_thread_main(
     mut consumer: Consumer<f32>,
     sample_rate_atomic: Arc<AtomicU32>,
@@ -703,6 +707,9 @@ fn dsp_thread_main(
     let mut last_tick = start_time;
     let tick_dur = Duration::from_micros(TICK_MICROS);
     let mut next_tick = start_time + tick_dur;
+    // Ticks in a row with no audio. Once every envelope has decayed there is nothing new to
+    // analyse, so the loop drops to IDLE_TICK until samples arrive again.
+    let mut silent_ticks: u32 = 0;
 
     while !stop_flag.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -723,6 +730,7 @@ fn dsp_thread_main(
         let mut tick_sum_sq_m = 0.0_f32;
         let mut tick_peak = 0.0_f32;
 
+        silent_ticks = if avail_floats >= 2 { 0 } else { silent_ticks.saturating_add(1) };
         if avail_floats >= 2 {
             if let Ok(chunk) = consumer.read_chunk(avail_floats) {
                 let (s1, s2) = chunk.as_slices();
@@ -1113,6 +1121,12 @@ fn dsp_thread_main(
             if !subs.is_empty() {
                 subs.retain(|ch| ch.send(Response::new(bytes.to_vec())).is_ok());
             }
+        }
+
+        if silent_ticks > IDLE_AFTER_TICKS {
+            thread::sleep(IDLE_TICK);
+            next_tick = Instant::now() + tick_dur;
+            continue;
         }
 
         // Drift-free 60Hz pacing

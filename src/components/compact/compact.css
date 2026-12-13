@@ -1,0 +1,471 @@
+/* Compact window modes: mini player + windowed lyrics.
+   Colors come from the active theme's tokens, tinted by the playing album when
+   its palette is known (--cmp-art-*), so every theme gets a matching look. */
+
+.cmp-mini,
+.cmp-lyrics {
+  --cmp-bg: var(--bg-elevated, #14131c);
+  --cmp-ink: var(--ink-primary, #f3f1ff);
+  --cmp-ink-2: var(--ink-secondary, #b9b5d4);
+  --cmp-ink-3: var(--ink-muted, #8a85aa);
+  --cmp-accent: var(--cmp-art-a, var(--accent-primary, #9b8cff));
+  --cmp-line: color-mix(in srgb, var(--cmp-ink) 14%, transparent);
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow: hidden;
+  color: var(--cmp-ink);
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--cmp-art-shadow, var(--cmp-bg)) 70%, transparent), transparent 70%),
+    var(--cmp-bg);
+  border: 1px solid color-mix(in srgb, var(--cmp-accent) 38%, var(--cmp-line));
+  user-select: none;
+  font-size: 13px;
+}
+
+.cmp-mini.cmp--borderless {
+  border-color: transparent;
+}
+
+.cmp-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* ----------------------------------------------------------- buttons */
+
+.cmp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--cmp-ink);
+  background: transparent;
+  transition: background 120ms ease, color 120ms ease, transform 120ms ease;
+}
+.cmp-btn:hover {
+  background: color-mix(in srgb, var(--cmp-ink) 12%, transparent);
+}
+.cmp-btn:active {
+  transform: scale(0.94);
+}
+.cmp-btn:focus-visible,
+.cmp-lyrics__seek:focus-visible,
+.cmp-entry__btn:focus-visible {
+  outline: 2px solid var(--cmp-accent, var(--accent-primary));
+  outline-offset: 1px;
+}
+.cmp-btn[aria-pressed='true'] {
+  color: var(--cmp-accent);
+}
+.cmp-btn--main {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--cmp-ink) 92%, transparent);
+  color: var(--cmp-bg);
+}
+.cmp-btn--main:hover {
+  background: var(--cmp-ink);
+}
+
+.cmp-transport {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cmp-tools {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 3;
+  display: inline-flex;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--cmp-bg) 78%, transparent);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.cmp-tools .cmp-btn {
+  width: 24px;
+  height: 24px;
+}
+.cmp-mini:hover .cmp-tools,
+.cmp-mini:focus-within .cmp-tools,
+.cmp-lyrics .cmp-tools {
+  opacity: 1;
+}
+
+/* ---------------------------------------------------------- progress */
+
+.cmp-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  z-index: 4;
+  background: var(--cmp-line);
+}
+.cmp-progress::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  transform: scaleX(var(--cmp-progress, 0));
+  background: var(--cmp-accent);
+}
+
+/* -------------------------------------------------------------- mini */
+
+.cmp-mini {
+  --pulse: 0;
+  display: grid;
+}
+
+.cmp-mini__art {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--cmp-ink) 8%, transparent);
+}
+.cmp-mini__art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+.cmp-mini__art-empty {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(135deg, var(--cmp-accent), var(--cmp-art-b, var(--accent-secondary, #555)));
+  opacity: 0.35;
+}
+
+.cmp-pulse {
+  position: absolute;
+  pointer-events: none;
+  color: var(--cmp-accent);
+  z-index: 1;
+}
+
+.cmp-mini__body {
+  position: relative;
+  z-index: 2;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cmp-mini__meta {
+  min-width: 0;
+}
+.cmp-mini__title {
+  font-weight: 700;
+  font-size: 13.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-mini__artist {
+  font-size: 11.5px;
+  color: var(--cmp-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-mini__lyrics {
+  min-width: 0;
+  line-height: 1.3;
+}
+.cmp-mini__lyric-now {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--cmp-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  animation: cmp-lyric-in 260ms ease both;
+}
+.cmp-mini__lyric-next {
+  font-size: 11.5px;
+  color: var(--cmp-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@keyframes cmp-lyric-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Horizontal strip: art | text + controls, spectrum along the bottom. */
+.cmp-mini--horizontal {
+  grid-template-columns: auto 1fr;
+}
+.cmp-mini--horizontal .cmp-mini__art {
+  height: 100vh;
+  aspect-ratio: 1;
+  max-width: 42vw;
+  box-shadow: 0 0 calc(6px + var(--pulse) * 22px) color-mix(in srgb, var(--cmp-accent) calc(var(--pulse) * 70%), transparent);
+}
+.cmp-mini--horizontal .cmp-pulse {
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 34%;
+  opacity: 0.55;
+}
+.cmp-mini--horizontal .cmp-mini__body {
+  padding: 9px 12px 8px;
+  gap: 4px;
+  justify-content: space-between;
+}
+.cmp-mini--horizontal .cmp-mini__meta {
+  padding-right: 4px;
+}
+.cmp-mini--horizontal:hover .cmp-mini__meta,
+.cmp-mini--horizontal:focus-within .cmp-mini__meta {
+  padding-right: 150px;
+}
+.cmp-mini--horizontal .cmp-mini__controls {
+  display: flex;
+  align-items: center;
+}
+/* Short strips: hide the next line, then the lyric, before the controls. */
+@media (max-height: 118px) {
+  .cmp-mini--horizontal .cmp-mini__lyric-next {
+    display: none;
+  }
+  .cmp-mini--horizontal .cmp-mini__lyric-now {
+    -webkit-line-clamp: 1;
+  }
+}
+@media (max-height: 100px) {
+  .cmp-mini--horizontal .cmp-mini__lyrics {
+    display: none;
+  }
+}
+
+/* Square tile: the art is the window; text and controls sit on a scrim. */
+.cmp-mini--square {
+  grid-template: 1fr / 1fr;
+}
+.cmp-mini--square > * {
+  grid-area: 1 / 1;
+}
+.cmp-mini--square .cmp-mini__art {
+  position: absolute;
+  inset: 0;
+  transform: scale(calc(1 + var(--pulse) * 0.015));
+}
+.cmp-mini--square .cmp-mini__art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    transparent 30%,
+    color-mix(in srgb, var(--cmp-art-shadow, #000) 55%, #000 30%) 100%
+  );
+}
+.cmp-mini--square .cmp-pulse {
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 22%;
+  opacity: 0.4;
+}
+.cmp-mini--square .cmp-mini__body {
+  justify-content: flex-end;
+  padding: 12px 14px 12px;
+  gap: 6px;
+  color: #fff;
+  --cmp-ink: #fff;
+  --cmp-ink-2: rgba(255, 255, 255, 0.78);
+  --cmp-ink-3: rgba(255, 255, 255, 0.6);
+  --cmp-bg: #111;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+}
+.cmp-mini--square .cmp-mini__lyric-now {
+  font-size: 14px;
+}
+.cmp-mini--square .cmp-mini__controls {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 160ms ease;
+  pointer-events: none;
+}
+.cmp-mini--square:hover .cmp-mini__controls,
+.cmp-mini--square:focus-within .cmp-mini__controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cmp-mini--square .cmp-transport {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(10, 10, 14, 0.55);
+  backdrop-filter: blur(10px);
+}
+
+/* ------------------------------------------------------------ lyrics */
+
+.cmp-lyrics {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+.cmp-lyrics__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  padding-right: 150px;
+  border-bottom: 1px solid var(--cmp-line);
+}
+.cmp-lyrics__head .cmp-tools {
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  backdrop-filter: none;
+}
+.cmp-lyrics__art {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.cmp-lyrics__scroll {
+  position: relative;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  mask-image: linear-gradient(180deg, transparent 0, #000 36px, #000 calc(100% - 36px), transparent 100%);
+}
+.cmp-lyrics__list {
+  list-style: none;
+  margin: 0;
+  padding: 40vh 18px;
+}
+.cmp-lyrics__line {
+  margin: 2px 0;
+}
+.cmp-lyrics__seek {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--cmp-ink-3);
+  opacity: 0.75;
+  transition: color 220ms ease, opacity 220ms ease, transform 220ms ease;
+  transform-origin: left center;
+  user-select: text;
+}
+.cmp-lyrics__seek:hover {
+  background: color-mix(in srgb, var(--cmp-ink) 7%, transparent);
+}
+.cmp-lyrics__line.is-past .cmp-lyrics__seek {
+  opacity: 0.5;
+}
+.cmp-lyrics__line.is-active .cmp-lyrics__seek {
+  color: var(--cmp-ink);
+  opacity: 1;
+  transform: scale(1.03);
+}
+.cmp-lyrics__line.is-bg .cmp-lyrics__seek {
+  font-size: 15px;
+  font-style: italic;
+}
+.cmp-lyrics__tr {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--cmp-ink-2);
+  margin-top: 2px;
+}
+.cmp-lyrics__plain {
+  margin: 0;
+  padding: 24px 22px;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--cmp-ink-2);
+  user-select: text;
+}
+.cmp-lyrics__state {
+  padding: 40px 22px;
+  color: var(--cmp-ink-3);
+  text-align: center;
+}
+.cmp-lyrics__foot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--cmp-line);
+}
+.cmp-lyrics__source {
+  position: absolute;
+  right: 12px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cmp-ink-3);
+}
+
+/* ------------------------------------------------- title-bar entry */
+
+.cmp-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+}
+.cmp-entry__btn {
+  width: 28px;
+  height: 100%;
+  max-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  opacity: 0.85;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.cmp-entry__btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cmp-mini__lyric-now {
+    animation: none;
+  }
+  .cmp-lyrics__seek,
+  .cmp-mini--square .cmp-mini__art {
+    transition: none;
+    transform: none !important;
+  }
+}

@@ -15,7 +15,6 @@ import { buildFragmentShader } from './common';
 
 export const TOPOGRAPHY_SIM_FRAG = buildFragmentShader(`
 uniform sampler2D u_prevField;
-uniform float u_firstFrame;
 
 float evalTerrainHeight(vec2 p, float tOdo) {
     float seed = u_time.w * 0.19;
@@ -29,15 +28,15 @@ float evalTerrainHeight(vec2 p, float tOdo) {
     float warpAmt = 0.55 + 0.55 * u_env.z + 0.35 * u_bands1.z;
 
     vec2 w1 = vec2(
-        fbm4(q + curl * 0.35 + vec2(u_macro.x * 1.4, tOdo * 0.07)),
-        fbm4(q + curl * 0.35 + vec2(5.2 - tOdo * 0.06, 1.3 + u_macro.y * 1.4))
+        fbm(q + curl * 0.35 + vec2(u_macro.x * 1.4, tOdo * 0.07), 0.52, 4),
+        fbm(q + curl * 0.35 + vec2(5.2 - tOdo * 0.06, 1.3 + u_macro.y * 1.4), 0.52, 4)
     );
     vec2 w2 = vec2(
-        fbm4(q + warpAmt * w1 + vec2(1.7 + u_macro.z, 9.2)),
-        fbm4(q + warpAmt * w1 + vec2(8.3, 2.8 - u_macro.x))
+        fbm(q + warpAmt * w1 + vec2(1.7 + u_macro.z, 9.2), 0.52, 4),
+        fbm(q + warpAmt * w1 + vec2(8.3, 2.8 - u_macro.x), 0.52, 4)
     );
 
-    float base = fbm(q + warpAmt * (w2 - 0.5));
+    float base = fbm(q + warpAmt * (w2 - 0.5), 0.5, 5);
 
     // Smooth spatial harmonic modulation from 32-band Bark profile (continuous waves, never bars)
     float rNorm = clamp(length(p) * 0.72, 0.0, 1.0);
@@ -57,9 +56,7 @@ float evalTerrainHeight(vec2 p, float tOdo) {
 }
 
 void main() {
-    float aspect = u_resolution.x * u_resolution.w;
-    vec2 focal = vec2(0.5) + u_safe_zone.xy * 0.42;
-    vec2 p = (v_uv - focal) * vec2(aspect, 1.0);
+    vec2 p = focalSpace(v_uv, 0.42);
 
     float motion = clamp(u_morph.z, 0.2, 2.0);
     float tOdo = u_macro.w * 0.32 + u_time.x * 0.18;
@@ -72,7 +69,8 @@ void main() {
     vec4 prev = texture(u_prevField, prevUV);
     float hFresh = evalTerrainHeight(p, tOdo);
 
-    float blend = u_firstFrame > 0.5 ? 1.0 : mix(0.11, 0.24, clamp(u_env.z * 0.6 + motion * 0.25, 0.0, 1.0));
+    // Targets start cleared to 0 and heights never return to 0, so r == 0 marks the first frame
+    float blend = prev.r <= 0.0 ? 1.0 : mix(0.11, 0.24, clamp(u_env.z * 0.6 + motion * 0.25, 0.0, 1.0));
     float hNext = mix(prev.r, hFresh, blend);
 
     float kinetic = clamp(length(flow) * 0.45 * (0.35 + u_env.y), 0.0, 1.0);
@@ -90,9 +88,7 @@ uniform sampler2D u_fieldTex;
 
 void main() {
     vec2 uv = v_uv;
-    float aspect = u_resolution.x * u_resolution.w;
-    vec2 focal = vec2(0.5) + u_safe_zone.xy * 0.42;
-    vec2 p = (uv - focal) * vec2(aspect, 1.0);
+    vec2 p = focalSpace(uv, 0.42);
 
     // Tectonic horizontal pixel-strata shear on snare / kick hits
     float strataBands = mix(16.0, 54.0, clamp(u_timbre.z * 0.7 + u_morph.y * 0.2, 0.0, 1.0));

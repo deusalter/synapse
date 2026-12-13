@@ -31,6 +31,38 @@ const KEYRING_NICK_USER: &str = "nickname";
 const KV_COOKIE_KEY: &str = "netease_music_u";
 const KV_NICK_KEY: &str = "netease_nickname";
 
+pub(crate) struct SongStream {
+    pub url: String,
+    pub format: Option<String>,
+    pub bitrate_kbps: Option<u32>,
+}
+
+fn full_stream(item: &Value) -> Option<SongStream> {
+    // A successful URL response can be a limited trial for non-VIP listeners.
+    if !item["freeTrialInfo"].is_null() {
+        return None;
+    }
+    let url = item["url"].as_str()?.trim();
+    if url.is_empty() {
+        return None;
+    }
+    Some(SongStream {
+        url: url.replacen("http://", "https://", 1),
+        format: item["type"].as_str().map(str::to_ascii_uppercase),
+        bitrate_kbps: item["br"].as_u64()
+            .and_then(|rate| u32::try_from(rate / 1000).ok())
+            .filter(|rate| *rate > 0),
+    })
+}
+
+#[test]
+fn trial_urls_are_never_used_as_full_streams() {
+    let mut item = json!({"url":"https://example.org/song","type":"flac","br":982000});
+    assert_eq!(full_stream(&item).unwrap().bitrate_kbps, Some(982));
+    item["freeTrialInfo"] = json!({"start":0,"end":30});
+    assert!(full_stream(&item).is_none());
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NeteaseLyricsRaw {
@@ -332,7 +364,7 @@ impl NeteaseClient {
         })
     }
 
-    pub async fn get_song_url(&self, song_id: &str) -> Result<Option<String>, String> {
+    pub(crate) async fn get_song_stream(&self, song_id: &str) -> Result<Option<SongStream>, String> {
         let numeric_str = song_id
             .strip_prefix("netease:track:")
             .or_else(|| song_id.strip_prefix("netease:"))
@@ -361,12 +393,8 @@ impl NeteaseClient {
                 )
                 .await?;
 
-            if let Some(url) = resp
-                .pointer("/data/0/url")
-                .and_then(Value::as_str)
-                .filter(|u| !u.is_empty())
-            {
-                return Ok(Some(url.replace("http://", "https://")));
+            if let Some(stream) = resp.pointer("/data/0").and_then(full_stream) {
+                return Ok(Some(stream));
             }
         }
 

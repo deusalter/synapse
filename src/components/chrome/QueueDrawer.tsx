@@ -9,7 +9,9 @@ import {
   ListStart,
   Pause,
   Play,
+  Shuffle,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import type { Track } from '../../types/synapse';
@@ -287,6 +289,16 @@ const QueueDrawerBody: React.FC = () => {
   const durationMs = usePlayerStore((s) => s.durationMs);
   const queueClear = usePlayerStore((s) => s.queueClear);
   const queueClearPriority = usePlayerStore((s) => s.queueClearPriority);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const shuffleMode = usePlayerStore((s) => s.shuffleMode);
+  const queueHistory = usePlayerStore((s) => s.queueHistory);
+  const queueUndoDepth = usePlayerStore((s) => s.queueUndoDepth);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+  const setShuffleMode = usePlayerStore((s) => s.setShuffleMode);
+  const queueReshuffle = usePlayerStore((s) => s.queueReshuffle);
+  const queueUndo = usePlayerStore((s) => s.queueUndo);
+  const queueClearHistory = usePlayerStore((s) => s.queueClearHistory);
+  const playTrack = usePlayerStore((s) => s.playTrack);
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
   const addTrackToPlaylist = usePlayerStore((s) => s.addTrackToPlaylist);
   const pushToast = usePlayerStore((s) => s.pushToast);
@@ -304,20 +316,33 @@ const QueueDrawerBody: React.FC = () => {
     return () => clearTimeout(timer);
   }, [confirmClear]);
 
-  const { priorityEntries, laterEntries, priorEntries } = useMemo(() => {
+  // Ctrl+Z while the drawer is open undoes the last queue edit (not while typing).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      e.preventDefault();
+      void queueUndo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [queueUndo]);
+
+  // The queue order is the play order (shuffle reorders it), so upcoming = after queueIndex.
+  const { priorityEntries, laterEntries } = useMemo(() => {
     const upNext: Entry[] = [];
-    const prior: Entry[] = [];
     queue.forEach((track, index) => {
       if (index > queueIndex) upNext.push({ track, index });
-      else if (index < queueIndex) prior.push({ track, index });
     });
     const clamped = Math.min(priorityCount, upNext.length);
     return {
       priorityEntries: upNext.slice(0, clamped),
       laterEntries: upNext.slice(clamped),
-      priorEntries: prior.reverse(),
     };
   }, [queue, queueIndex, priorityCount]);
+  // What actually played, most recent first (Previous goes back through it in this order).
+  const playedEntries = useMemo(() => [...queueHistory].reverse(), [queueHistory]);
 
   // When each upcoming track starts, counted from now.
   const currentRemainingMs = currentTrack
@@ -397,6 +422,16 @@ const QueueDrawerBody: React.FC = () => {
           </button>
           <button
             type="button"
+            className="qd-icon-btn"
+            onClick={() => void queueUndo()}
+            disabled={queueUndoDepth === 0}
+            title={queueUndoDepth > 0 ? 'Undo last queue change (Ctrl+Z)' : 'Nothing to undo'}
+            aria-label="Undo last queue change"
+          >
+            <Undo2 size={15} />
+          </button>
+          <button
+            type="button"
             className={`qd-icon-btn${confirmClear ? ' qd-clear-confirm' : ''}`}
             onClick={handleClear}
             disabled={queue.length === 0}
@@ -427,6 +462,39 @@ const QueueDrawerBody: React.FC = () => {
               </b>
               {` · ${formatSpan(startOffsets.totalMs)} left · ends ${endsAt}`}
             </>
+          )}
+        </div>
+
+        <div className="qd-shuffle-bar" role="group" aria-label="Shuffle">
+          <button
+            type="button"
+            className={`qd-chip${shuffle ? ' qd-chip--on' : ''}`}
+            onClick={() => void toggleShuffle()}
+            aria-pressed={shuffle}
+            title={shuffle ? 'Shuffle on: the list below is the play order. Click to restore the original order.' : 'Shuffle the queue'}
+          >
+            <Shuffle size={12} />
+            <span>{shuffle ? 'Shuffled' : 'Shuffle'}</span>
+          </button>
+          <span className="qd-seg" role="radiogroup" aria-label="Shuffle by">
+            {(['tracks', 'albums'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={shuffleMode === mode}
+                className={`qd-seg-btn${shuffleMode === mode ? ' qd-seg-btn--on' : ''}`}
+                onClick={() => void setShuffleMode(mode)}
+                title={mode === 'albums' ? 'Shuffle whole albums, each kept in track order' : 'Shuffle single tracks'}
+              >
+                {mode === 'albums' ? 'Albums' : 'Tracks'}
+              </button>
+            ))}
+          </span>
+          {shuffle && upcomingCount > 1 && (
+            <button type="button" className="qd-text-btn" onClick={() => void queueReshuffle()} title="New random order for everything after this track">
+              Reshuffle
+            </button>
           )}
         </div>
 
@@ -529,7 +597,7 @@ const QueueDrawerBody: React.FC = () => {
           </div>
         )}
 
-        {priorEntries.length > 0 && (
+        {playedEntries.length > 0 && (
           <section>
             <button
               type="button"
@@ -537,7 +605,7 @@ const QueueDrawerBody: React.FC = () => {
               onClick={() => setHistoryOpen((v) => !v)}
               aria-expanded={historyOpen}
             >
-              <span className="font-mono qd-eyebrow">Played earlier · {priorEntries.length}</span>
+              <span className="font-mono qd-eyebrow">Played earlier · {playedEntries.length}</span>
               <ChevronDown
                 size={14}
                 style={{
@@ -548,9 +616,15 @@ const QueueDrawerBody: React.FC = () => {
             </button>
             <div className={`qd-collapse${historyOpen ? ' qd-collapse--open' : ''}`}>
               <div>
-                {priorEntries.map(({ track, index }) => (
-                  <HistoryRow key={`${track.id}-prev-${index}`} track={track} index={index} />
+                {playedEntries.map((track, i) => (
+                  <HistoryRow key={`${track.id}-played-${i}`} track={track} onPlay={() => void playTrack(track)} />
                 ))}
+                <div className="qd-history-foot">
+                  <span className="font-mono qd-meta">Previous steps back through this list</span>
+                  <button type="button" className="qd-text-btn" onClick={() => void queueClearHistory()}>
+                    Clear
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -991,10 +1065,9 @@ const QueueRow: React.FC<{
   );
 };
 
-const HistoryRow: React.FC<{ track: Track; index: number }> = ({ track, index }) => {
-  const queueJump = usePlayerStore((s) => s.queueJump);
+const HistoryRow: React.FC<{ track: Track; onPlay: () => void }> = ({ track, onPlay }) => {
   return (
-    <button type="button" className="qd-history-row" onClick={() => void queueJump(index)} title={`Replay ${track.title}`}>
+    <button type="button" className="qd-history-row" onClick={onPlay} title={`Replay ${track.title}`}>
       <Play size={11} className="qd-history-play" />
       <span className="qd-history-title">{track.title}</span>
       <span className="qd-history-artist">{track.artistName}</span>

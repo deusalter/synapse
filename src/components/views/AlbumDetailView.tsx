@@ -15,12 +15,24 @@ import {
   fetchAlbumDetailCached,
   getCachedAlbumDetail,
   getRememberedAlbumSummary,
+  rememberAlbumSummary,
   schedulePrefetchArtist,
 } from '../../services/detailCache';
+import { LinerNotes } from './LinerNotes';
+import { EditionSelector } from './editions/EditionSelector';
+import { groupKeyFor } from './editions/editionModel';
+import { editionPrefs } from './editions/editionPrefs';
+import {
+  consumeEditionPanelRequest,
+  useAlbumEditions,
+  useEditionPrefsState,
+} from './editions/useEditions';
+import './editions/editions.css';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { GlyphDisc, GlyphPlay, GlyphShuffle } from '../visual/SynapseIcons';
+import { rowAudioInfo, usePlaybackPath } from '../chrome/PlaybackPath';
 import {
   AddToPlaylistButton,
   AlbumSleeveCard,
@@ -47,7 +59,86 @@ const ALBUM_PLAYLIST_BTN_STYLE: React.CSSProperties = {
 
 const COMPACT_TRACK_PLACEHOLDERS = [0, 1, 2, 3, 4];
 
+/** Window event the LinerNotes panel listens for. */
+export const LINER_NOTES_EVENT = 'synapse:liner-notes';
+
+function openLinerNotes(albumId: string) {
+  window.dispatchEvent(new CustomEvent(LINER_NOTES_EVENT, { detail: { albumId } }));
+}
+
+/** Strip a split suffix so preferences are stored under the work's base key. */
+function prefKeyOf(key: string): string {
+  return key.split('::split:')[0];
+}
+
+/**
+ * Route-level wrapper: resolves which edition to show. A stored preference for the
+ * work wins (even after reopen/restart) unless the user asked to see the exact edition
+ * they clicked, split it from the group, or the preferred edition fails to load.
+ */
 export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => {
+  const prefs = useEditionPrefsState();
+  const [bypassFor, setBypassFor] = useState<string | null>(null);
+  const [routeSummary, setRouteSummary] = useState<AlbumSummary | null>(null);
+  const [openPanel] = useState(() => consumeEditionPanelRequest(albumId));
+
+  const summary =
+    getRememberedAlbumSummary(albumId) ??
+    getCachedAlbumDetail(albumId) ??
+    editionPrefs.summary(albumId) ??
+    (routeSummary?.id === albumId ? routeSummary : null);
+  const key = summary ? groupKeyFor(summary) : null;
+  const preferredId =
+    key && bypassFor !== albumId && !(prefs.splits[key] ?? []).includes(albumId)
+      ? prefs.preferred[key] ?? null
+      : null;
+  const effectiveId = preferredId ?? albumId;
+
+  const handleSelect = useCallback(
+    (album: AlbumSummary, groupKey: string) => {
+      rememberAlbumSummary(album);
+      editionPrefs.setPreferred(prefKeyOf(groupKey), album);
+      setBypassFor(null);
+    },
+    [albumId]
+  );
+
+  return (
+    <AlbumDetailBody
+      albumId={effectiveId}
+      routeAlbumId={albumId}
+      openEditions={openPanel}
+      onSelectEdition={handleSelect}
+      onShowRouteEdition={() => setBypassFor(albumId)}
+      onRouteResolved={(d) => {
+        if (!summary) setRouteSummary(d);
+      }}
+      onLoadError={() => {
+        if (effectiveId !== albumId) setBypassFor(albumId);
+      }}
+    />
+  );
+};
+
+interface AlbumDetailBodyProps {
+  albumId: string;
+  routeAlbumId: string;
+  openEditions: boolean;
+  onSelectEdition: (album: AlbumSummary, groupKey: string) => void;
+  onShowRouteEdition: () => void;
+  onRouteResolved: (detail: AlbumDetail) => void;
+  onLoadError: () => void;
+}
+
+const AlbumDetailBody: React.FC<AlbumDetailBodyProps> = ({
+  albumId,
+  routeAlbumId,
+  openEditions,
+  onSelectEdition,
+  onShowRouteEdition,
+  onRouteResolved,
+  onLoadError,
+}) => {
   const [album, setAlbum] = useState<AlbumDetail | null>(
     () => getCachedAlbumDetail(albumId) ?? null
   );
@@ -65,6 +156,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
   const favoriteTrackIds = usePlayerStore((s) => s.favoriteTrackIds);
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const activePath = usePlaybackPath();
 
   const goBack = useNavigationStore((s) => s.goBack);
   const hasBackHistory = useNavigationStore((s) => s.backStack.length > 0);
@@ -76,6 +168,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
     () =>
       getRememberedAlbumSummary(albumId) ??
       savedAlbums.find((a) => a.id === albumId) ??
+      editionPrefs.summary(albumId) ??
       null,
     [albumId, savedAlbums]
   );
@@ -128,6 +221,11 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
       })
       .catch((err) => {
         if (!active) return;
+        if (albumId !== routeAlbumId) {
+          // Preferred edition unavailable (e.g. provider disconnected): fall back to the one opened.
+          onLoadError();
+          return;
+        }
         setErrorState({
           albumId,
           message: err instanceof Error ? err.message : String(err),
@@ -139,7 +237,16 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [albumId]);
+
+  useEffect(() => {
+    if (resolvedAlbum && resolvedAlbum.id === routeAlbumId) onRouteResolved(resolvedAlbum);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolvedAlbum?.id, routeAlbumId]);
+
+  const editionSubject: AlbumSummary | null = resolvedAlbum ?? previewSummary;
+  const editions = useAlbumEditions(editionSubject, resolvedAlbum);
 
   // Speculative Track 1 audio preload for Spotify tracks as soon as tracklist arrives
   const firstTrack = resolvedAlbum?.tracks?.[0] ?? null;
@@ -309,7 +416,11 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
           alignItems: 'center',
         }}
       >
-        <div style={{ width: 248, height: 248, flexShrink: 0 }}>
+        <div
+          style={{ width: 248, height: 248, flexShrink: 0, cursor: resolvedAlbum ? 'zoom-in' : 'default' }}
+          title={resolvedAlbum ? 'Open liner notes' : undefined}
+          onClick={() => resolvedAlbum && openLinerNotes(resolvedAlbum.id)}
+        >
           <ArtworkPlate
             url={headerAlbum.artworkUrl}
             alt={headerAlbum.title}
@@ -412,6 +523,24 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
               {headerAlbum.catalogNumber ? ` · ${headerAlbum.catalogNumber}` : ''}
             </div>
 
+            {albumId !== routeAlbumId && (
+              <div className="edition-redirect font-mono">
+                <span>Showing your preferred edition.</span>
+                <button type="button" className="edition-link" onClick={onShowRouteEdition}>
+                  Show the edition you opened
+                </button>
+              </div>
+            )}
+
+            <EditionSelector
+              current={headerAlbum}
+              editions={editions}
+              defaultOpen={openEditions}
+              onSelect={(a) =>
+                onSelectEdition(a, editions.group?.key ?? groupKeyFor(headerAlbum))
+              }
+            />
+
             {resolvedAlbum?.description && (
               <p
                 style={{
@@ -483,9 +612,11 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
               buttonClassName="btn"
               buttonStyle={ALBUM_PLAYLIST_BTN_STYLE}
             />
+            {resolvedAlbum && <LinerNotes album={resolvedAlbum} tracks={resolvedAlbum.tracks} />}
           </div>
         </div>
       </section>
+
 
       {/* FULL TRACKLIST OR COMPACT LOADING BLOCK */}
       {resolvedAlbum ? (
@@ -551,6 +682,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
                     const isCurrent = currentTrackId === track.id;
                     const isFav = favoriteTrackIds.has(track.id) || Boolean(track.isFavorite);
                     const trackNum = track.trackNumber ?? flatIndex + 1;
+                    const audio = rowAudioInfo(track, isCurrent ? activePath : null);
 
                     return (
                       <div
@@ -596,7 +728,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
                                 E
                               </span>
                             )}
-                            {track.isPreviewOnly && (
+                            {audio.showPreviewStamp && (
                               <span className="stamp-tag font-mono" style={{ fontSize: 9.5, padding: '1px 5px' }}>
                                 Preview
                               </span>
@@ -610,13 +742,13 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
                         </div>
 
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                          {track.format && (
+                          {audio.format && (
                             <span
-                              className="stamp-tag font-mono"
-                              style={{ fontFamily: 'var(--font-mono)', fontSize: 10, padding: '2px 6px' }}
+                              className={`${audio.format.className} font-mono`}
+                              title={isCurrent && activePath ? 'Active playback path' : undefined}
+                              style={{ fontFamily: 'var(--font-mono)', fontSize: 10, padding: '2px 6px', whiteSpace: 'nowrap' }}
                             >
-                              {track.format}
-                              {track.bitrateKbps ? ` · ${track.bitrateKbps}k` : ''}
+                              {audio.format.label}
                             </span>
                           )}
                         </div>

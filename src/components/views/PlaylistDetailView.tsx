@@ -35,6 +35,7 @@ import {
   providerTagClass,
   shuffleArray,
 } from './_shared';
+import { PlaylistExportControl } from './PlaylistExportControl';
 
 export interface PlaylistDetailViewProps {
   playlistId: string;
@@ -457,6 +458,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                 <Pencil size={12} /> Rename
               </button>
             )}
+
+            <PlaylistExportControl playlistId={playlistId} disabled={tracks.length === 0} />
 
             {isSpotifyPlaylist && (
               <button

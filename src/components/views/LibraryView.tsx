@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Shuffle,
@@ -31,13 +31,15 @@ import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate, prewarmArtworkUrls } from '../visual/ArtworkPlate';
 import {
   AddToPlaylistButton,
-  AlbumSleeveCard,
   PlayingBars,
   QueueButtons,
   formatDuration,
   formatRelativeTime,
   shuffleArray,
 } from './_shared';
+import { UnifiedAlbumCard } from './editions/UnifiedAlbumCard';
+import { LibraryTools } from './LibraryTools';
+import { useAlbumGroups } from './editions/useEditions';
 
 export type LibraryTab = 'albums' | 'tracks' | 'playlists' | 'local' | 'history';
 
@@ -243,6 +245,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [localAlbums, localFilter]);
 
   const historyTracks = useMemo(() => history.map((h) => h.track), [history]);
+
+  // Unified albums: local copies join saved works as editions (never as extra cards).
+  const localPeekedRef = useRef(false);
+  useEffect(() => {
+    if (!isActive || tab !== 'albums' || localPeekedRef.current || savedAlbums.length === 0) return;
+    localPeekedRef.current = true;
+    void bridge
+      .getLocalAlbums()
+      .then((list) => setLocalAlbums((prev) => (prev.length ? prev : list)))
+      .catch(() => {
+        /* local index unavailable: saved works just show catalog editions */
+      });
+  }, [isActive, tab, savedAlbums.length]);
+  const savedGroups = useAlbumGroups(filteredSavedAlbums, localAlbums);
+  const localGroups = useAlbumGroups(filteredLocalAlbums);
 
   const handleOpenAlbumCard = useCallback(
     (album: AlbumSummary) => openAlbum(album.id, album.title),
@@ -568,17 +585,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 gap: 14,
               }}
             >
-              {filteredSavedAlbums.map((album) => (
-                <AlbumSleeveCard
-                  key={album.id}
-                  album={album}
+              {savedGroups.map((group) => (
+                <UnifiedAlbumCard
+                  key={group.key + group.primary.album.id}
+                  group={group}
                   saved
                   showDualActions
                   showProvider
                   onOpen={handleOpenAlbumCard}
                   onPlay={handlePlayAlbumCard}
                   onArtistClick={handleArtistCardClick}
-                  onRemoveSaved={handleRemoveSavedCard}
+                  onRemoveSaved={() => {
+                    // A grouped card may display a local copy. Only remove a single saved edition.
+                    const saved = group.editions.filter(e => savedAlbums.some(a => a.id === e.album.id));
+                    const selected = saved.find(e => e.album.id === group.primary.album.id);
+                    if (selected) handleRemoveSavedCard(selected.album);
+                    else if (saved.length === 1) handleRemoveSavedCard(saved[0].album);
+                    else handleOpenAlbumCard(group.primary.album);
+                  }}
                 />
               ))}
             </div>
@@ -772,6 +796,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* TAB 3: PLAYLISTS */}
       {tab === 'playlists' && (
         <section className="synapse-view-enter" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <LibraryTools tab="playlists" />
           <form
             onSubmit={handleCreatePlaylist}
             className="print-plate print-plate--offset"
@@ -966,6 +991,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {/* TAB 4: LOCAL FOLDERS & ALBUMS */}
       {tab === 'local' && (
         <section className="synapse-view-enter" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <LibraryTools tab="local" />
           <div className="print-plate print-plate--offset" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1249,10 +1275,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   gap: 14,
                 }}
               >
-                {filteredLocalAlbums.map((alb) => (
-                  <AlbumSleeveCard
-                    key={alb.id}
-                    album={alb}
+                {localGroups.map((group) => (
+                  <UnifiedAlbumCard
+                    key={group.key + group.primary.album.id}
+                    group={group}
                     showProvider
                     onOpen={handleOpenAlbumCard}
                     onPlay={handlePlayAlbumCard}

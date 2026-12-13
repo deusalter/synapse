@@ -33,12 +33,6 @@ export default defineConfig({
               return 'vendor-react';
             }
           }
-          if (normalized.includes('/src/visualizer/')) {
-            return 'visualizer-engine';
-          }
-          if (normalized.includes('/src/components/fullscreen/')) {
-            return 'fullscreen-stage';
-          }
           return undefined;
         },
       },

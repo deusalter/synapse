@@ -3,53 +3,28 @@ import type { VisualizerPalette } from '../types/synapse';
 export type RgbTuple = [number, number, number];
 export type FiveStopPalette = [RgbTuple, RgbTuple, RgbTuple, RgbTuple, RgbTuple];
 
+type FiveHex = [string, string, string, string, string];
+
 export interface PaletteDefinition {
   id: VisualizerPalette;
   name: string;
-  shortCode: string;
   description: string;
-  hexStops: [string, string, string, string, string];
+  hexStops: FiveHex;
   /** 5 stops ordered from C0 (Deep Ground/Ink) to C4 (Paper/Highlight), sRGB [0..1] */
   stops: FiveStopPalette;
 }
 
 function hexToRgb(hex: string): RgbTuple {
-  const clean = hex.replace('#', '').trim();
-  const num = parseInt(clean, 16);
-  const r = ((num >> 16) & 0xff) / 255.0;
-  const g = ((num >> 8) & 0xff) / 255.0;
-  const b = (num & 0xff) / 255.0;
-  return [r, g, b];
+  const num = parseInt(hex.replace('#', ''), 16);
+  return [((num >> 16) & 0xff) / 255.0, ((num >> 8) & 0xff) / 255.0, (num & 0xff) / 255.0];
 }
 
-function makePalette(
-  id: VisualizerPalette,
-  name: string,
-  shortCode: string,
-  description: string,
-  hexStops: [string, string, string, string, string]
-): PaletteDefinition {
-  return {
-    id,
-    name,
-    shortCode,
-    description,
-    hexStops,
-    stops: [
-      hexToRgb(hexStops[0]),
-      hexToRgb(hexStops[1]),
-      hexToRgb(hexStops[2]),
-      hexToRgb(hexStops[3]),
-      hexToRgb(hexStops[4]),
-    ],
-  };
+function makePalette(id: VisualizerPalette, name: string, description: string, hexStops: FiveHex): PaletteDefinition {
+  return { id, name, description, hexStops, stops: hexStops.map(hexToRgb) as FiveStopPalette };
 }
 
-/**
- * Fallback 5-stop palette used by `album_auto` before album cover OKLab
- * spot-ink extraction completes (or on tracks without cover art).
- */
-export const DEFAULT_ALBUM_FALLBACK_HEX: [string, string, string, string, string] = [
+// album_auto shows these until the cover's spot inks are extracted (or for tracks without art)
+const NOUS_PARCHMENT_HEX: FiveHex = [
   '#0B0D0A', // Obsidian Moss
   '#262F21', // Deep Olive
   '#8A9A7B', // Nous Sage
@@ -61,63 +36,48 @@ export const VISUALIZER_PALETTES: Record<VisualizerPalette, PaletteDefinition> =
   album_auto: makePalette(
     'album_auto',
     'Album Spot-Ink',
-    'AUTO',
     'Dynamic 5-stop OKLab spot-ink palette extracted from active album artwork',
-    DEFAULT_ALBUM_FALLBACK_HEX
+    NOUS_PARCHMENT_HEX
   ),
   nous_parchment: makePalette(
     'nous_parchment',
     'Nous Parchment',
-    'NOUS',
     'Obsidian moss, botanical sage, alchemical ochre & archival rag paper',
-    ['#0B0D0A', '#262F21', '#8A9A7B', '#E2A84B', '#F2ECE0']
+    NOUS_PARCHMENT_HEX
   ),
   acid_riso: makePalette(
     'acid_riso',
     'Acid Riso',
-    'RISO',
     'Soy black, federal blue, fluorescent pink & sunflower overprint on rag stock',
     ['#121114', '#243F8C', '#FF48B0', '#FFB511', '#F5EFE4']
   ),
   phosphor_crt: makePalette(
     'phosphor_crt',
     'Phosphor CRT',
-    'P31',
     'Void black, deep oscilloscope phosphor, electric teal & acid lime telemetry',
     ['#050908', '#0E3B2E', '#18A999', '#C8FF00', '#EFFCE8']
   ),
   cobalt_xerox: makePalette(
     'cobalt_xerox',
     'Cobalt Xerox',
-    'CYANO',
     'Blueprint abyss, deep cobalt, Nous electric blue & cyanotype cream stock',
     ['#07143A', '#0E2D82', '#0053FD', '#6BB8FF', '#FFEAD0']
   ),
   infrared_signal: makePalette(
     'infrared_signal',
     'Infrared Signal',
-    'IR-09',
     'Carbon black, crimson shadow, hazard vermilion & amber flare lithograph',
     ['#0A080C', '#4E0E24', '#FF3B1F', '#FFA32A', '#F5EFE6']
   ),
   monochrome_woodcut: makePalette(
     'monochrome_woodcut',
     'Monochrome Woodcut',
-    'MONO',
     'Sumi ink, charcoal, ash, archival newsprint & bleached rag paper',
     ['#0A0A0A', '#353533', '#77756E', '#C9C3B4', '#F6F2E8']
   ),
 };
 
-export const VISUALIZER_PALETTE_LIST: PaletteDefinition[] = [
-  VISUALIZER_PALETTES.album_auto,
-  VISUALIZER_PALETTES.nous_parchment,
-  VISUALIZER_PALETTES.acid_riso,
-  VISUALIZER_PALETTES.phosphor_crt,
-  VISUALIZER_PALETTES.cobalt_xerox,
-  VISUALIZER_PALETTES.infrared_signal,
-  VISUALIZER_PALETTES.monochrome_woodcut,
-];
+export const VISUALIZER_PALETTE_LIST: PaletteDefinition[] = Object.values(VISUALIZER_PALETTES);
 
 // ---------------------------------------------------------------------------
 // Perceptual OKLab Color Conversion & Zero-Allocation Palette Interpolation
@@ -138,7 +98,7 @@ function linearChannelToSrgb(c: number): number {
 }
 
 /** Convert sRGB [0..1] triple to OKLab (L, a, b) into out[offset..offset+2] */
-export function srgbToOklabInto(
+function srgbToOklabInto(
   r: number,
   g: number,
   b: number,
@@ -163,7 +123,7 @@ export function srgbToOklabInto(
 }
 
 /** Convert OKLab (L, a, b) to sRGB [0..1] into out[offset..offset+2] */
-export function oklabToSrgbInto(
+function oklabToSrgbInto(
   L: number,
   a: number,
   b: number,

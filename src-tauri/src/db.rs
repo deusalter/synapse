@@ -10,11 +10,22 @@ use std::sync::Mutex;
 use uuid::Uuid;
 
 const KV_ALBUM_ALIASES: &str = "album_aliases_v1";
+const KV_LOCAL_MATCH_KEYS_VERSION: &str = "local_match_keys_version";
 
 pub struct Database {
     conn: Mutex<Connection>,
     pub data_dir: PathBuf,
     pub art_cache_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listen {
+    pub track: Track,
+    pub started_at: i64,
+    pub played_ms: u64,
+    pub position_ms: u64,
+    pub completed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -174,7 +185,95 @@ impl Database {
             ",
         )
         .map_err(|e| format!("migrate: {e}"))?;
+        Self::migrate_local_match_keys(&conn)?;
+        for (column, kind) in [
+            ("listen_id", "TEXT"), ("started_ms", "INTEGER"), ("played_ms", "INTEGER"),
+            ("position_ms", "INTEGER"), ("completed", "INTEGER")
+        ] {
+            if !conn.column_exists(None, "listening_history", column).map_err(|e| e.to_string())? {
+                conn.execute_batch(&format!("ALTER TABLE listening_history ADD COLUMN {column} {kind}")).map_err(|e|e.to_string())?;
+            }
+        }
+        conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_listen_id ON listening_history(listen_id)")
+            .map_err(|e|e.to_string())?;
         Ok(())
+    }
+
+    /// Adds the indexed `title_key` / `isrc_key` columns used by playback source matching and
+    /// recomputes them whenever the normalization version in `providers::playback` changes.
+    fn migrate_local_match_keys(conn: &Connection) -> Result<(), String> {
+        let err = |e: rusqlite::Error| format!("migrate match keys: {e}");
+        let mut existing = HashSet::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(local_tracks)").map_err(err)?;
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(err)?;
+            existing.extend(names.flatten());
+        }
+        for column in ["title_key", "isrc_key"] {
+            if !existing.contains(column) {
+                conn.execute(&format!("ALTER TABLE local_tracks ADD COLUMN {column} TEXT"), [])
+                    .map_err(err)?;
+            }
+        }
+        conn.execute_batch(
+            "
+            CREATE INDEX IF NOT EXISTS idx_local_tracks_title_key ON local_tracks(title_key);
+            CREATE INDEX IF NOT EXISTS idx_local_tracks_isrc_key ON local_tracks(isrc_key);
+            ",
+        )
+        .map_err(err)?;
+
+        let wanted = crate::providers::playback::LOCAL_MATCH_KEY_VERSION.to_string();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM kv_store WHERE key = ?1",
+                [KV_LOCAL_MATCH_KEYS_VERSION],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let filter = if stored.as_deref() == Some(wanted.as_str()) {
+            "WHERE title_key IS NULL"
+        } else {
+            ""
+        };
+        let rows: Vec<(String, String, Option<String>)> = {
+            let mut stmt = conn
+                .prepare(&format!("SELECT id, title, isrc FROM local_tracks {filter}"))
+                .map_err(err)?;
+            let mapped = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .map_err(err)?;
+            mapped.flatten().collect()
+        };
+
+        conn.execute_batch("BEGIN").map_err(err)?;
+        let result = (|| -> rusqlite::Result<()> {
+            let mut update = conn
+                .prepare("UPDATE local_tracks SET title_key = ?2, isrc_key = ?3 WHERE id = ?1")?;
+            for (id, title, isrc) in &rows {
+                update.execute(params![
+                    id,
+                    crate::providers::playback::title_key(title),
+                    isrc.as_deref().and_then(crate::providers::playback::isrc_key),
+                ])?;
+            }
+            conn.execute(
+                "INSERT INTO kv_store (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                params![KV_LOCAL_MATCH_KEYS_VERSION, wanted, Utc::now().timestamp()],
+            )?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => conn.execute_batch("COMMIT").map_err(err),
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(err(e))
+            }
+        }
     }
 
     // ---- KV / Settings / Session ----
@@ -211,7 +310,8 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare_cached(
-                "INSERT INTO kv_store (key, value, updated_at) VALUES ('playback_session', ?1, ?2)
+                "INSERT INTO kv_store (key, value, updated_at) SELECT 'playback_session', ?1, ?2
+                   WHERE NOT EXISTS (SELECT 1 FROM kv_store WHERE key='private_listening' AND value='1')
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             )
             .map_err(|e| e.to_string())?;
@@ -323,8 +423,8 @@ impl Database {
                     "INSERT INTO local_tracks (
                         id, file_path, title, artist_name, album_title, album_id, album_artist,
                         track_number, disc_number, duration_ms, artwork_url, release_year,
-                        bitrate_kbps, format, isrc, mtime, track_json
-                     ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                        bitrate_kbps, format, isrc, mtime, track_json, title_key, isrc_key
+                     ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
                      ON CONFLICT(id) DO UPDATE SET
                         file_path=excluded.file_path, title=excluded.title, artist_name=excluded.artist_name,
                         album_title=excluded.album_title, album_id=excluded.album_id, album_artist=excluded.album_artist,
@@ -332,7 +432,8 @@ impl Database {
                         duration_ms=excluded.duration_ms, artwork_url=excluded.artwork_url,
                         release_year=excluded.release_year, bitrate_kbps=excluded.bitrate_kbps,
                         format=excluded.format, isrc=excluded.isrc, mtime=excluded.mtime,
-                        track_json=excluded.track_json",
+                        track_json=excluded.track_json, title_key=excluded.title_key,
+                        isrc_key=excluded.isrc_key",
                 )
                 .map_err(|e| e.to_string())?;
             for (t, path, mtime) in tracks {
@@ -356,6 +457,8 @@ impl Database {
                     t.isrc,
                     mtime,
                     raw,
+                    crate::providers::playback::title_key(&t.title),
+                    t.isrc.as_deref().and_then(crate::providers::playback::isrc_key),
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -383,6 +486,46 @@ impl Database {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Local tracks that could be the same recording as a catalog track: rows whose normalized
+    /// base title equals `title_key`, or whose normalized ISRC equals `isrc_key`. Both columns
+    /// are indexed, so this never scans the library. Keys come from `providers::playback`.
+    pub fn find_local_match_candidates(
+        &self,
+        title_key: &str,
+        isrc_key: Option<&str>,
+        limit: usize,
+    ) -> Vec<Track> {
+        let title_key = title_key.trim();
+        let isrc_key = isrc_key.map(str::trim).filter(|k| !k.is_empty());
+        if title_key.is_empty() && isrc_key.is_none() {
+            return Vec::new();
+        }
+        let conn = match self.conn.lock() {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        };
+        let mut stmt = match conn.prepare_cached(
+            "SELECT track_json FROM local_tracks WHERE title_key = ?1 AND ?1 <> ''
+             UNION
+             SELECT track_json FROM local_tracks WHERE isrc_key = ?2
+             LIMIT ?3",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let limit = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
+        stmt.query_map(params![title_key, isrc_key, limit], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()
+        .map(|rows| {
+            rows.filter_map(Result::ok)
+                .filter_map(|s| serde_json::from_str::<Track>(&s).ok())
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     pub fn get_local_album_tracks(&self, album_id: &str) -> Vec<Track> {
@@ -1022,18 +1165,127 @@ impl Database {
         self.get_playlist_detail(playlist_id)
     }
 
+    // ---- Library tools (playlist import/export, folder monitor) ----
+
+    /// `(file_path, mtime)` for every indexed local track: the folder monitor's change baseline.
+    pub fn local_track_file_mtimes(&self) -> Vec<(String, i64)> {
+        let conn = match self.conn.lock() {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        };
+        let mut stmt = match conn.prepare("SELECT file_path, mtime FROM local_tracks") {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .ok()
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    /// Deletes local tracks whose exact `file_path` is listed. Returns how many rows went.
+    pub fn delete_local_tracks_by_paths(&self, paths: &[String]) -> Result<usize, String> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut removed = 0usize;
+        {
+            let mut stmt = tx
+                .prepare("DELETE FROM local_tracks WHERE file_path = ?1")
+                .map_err(|e| e.to_string())?;
+            for p in paths {
+                removed += stmt.execute([p]).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(removed)
+    }
+
+    /// Appends tracks to a playlist in one transaction, in order. A track already in the
+    /// playlist keeps its first position. Returns how many tracks were added.
+    pub fn append_tracks_to_playlist(
+        &self,
+        playlist_id: &str,
+        tracks: &[Track],
+    ) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let exists: i64 = tx
+            .query_row("SELECT COUNT(*) FROM playlists WHERE id = ?1", [playlist_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if exists == 0 {
+            return Err(format!("playlist not found: {playlist_id}"));
+        }
+        let mut next_pos: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
+                [playlist_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp();
+        let mut added = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at, track_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .map_err(|e| e.to_string())?;
+            for track in tracks {
+                let raw = serde_json::to_string(track).map_err(|e| e.to_string())?;
+                let n = stmt
+                    .execute(params![playlist_id, track.id, next_pos, now, raw])
+                    .map_err(|e| e.to_string())?;
+                if n > 0 {
+                    next_pos += 1;
+                    added += 1;
+                }
+            }
+        }
+        let artwork = tracks.iter().find_map(|t| t.artwork_url.clone());
+        tx.execute(
+            "UPDATE playlists SET updated_at = ?1, artwork_url = COALESCE(artwork_url, ?2) WHERE id = ?3",
+            params![now, artwork, playlist_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(added)
+    }
+
     // ---- Listening History ----
-    pub fn record_history(&self, track: &Track) -> Result<(), String> {
-        let raw = serde_json::to_string(track).map_err(|e| e.to_string())?;
+    pub fn checkpoint_listen(&self, id: &str, listen: &Listen) -> Result<(), String> {
+        let raw = serde_json::to_string(&listen.track).map_err(|e| e.to_string())?;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare_cached(
-                "INSERT INTO listening_history (played_at, track_id, track_json) VALUES (?1, ?2, ?3)",
+                "INSERT INTO listening_history (played_at, track_id, track_json, listen_id, started_ms, played_ms, position_ms, completed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(listen_id) DO UPDATE SET played_ms=excluded.played_ms,
+                    position_ms=excluded.position_ms, completed=excluded.completed
+                 WHERE excluded.played_ms >= played_ms AND completed=0",
             )
             .map_err(|e| e.to_string())?;
-        stmt.execute(params![Utc::now().timestamp(), track.id, raw])
+        stmt.execute(params![listen.started_at / 1000, listen.track.id, raw, id, listen.started_at, listen.played_ms, listen.position_ms, listen.completed])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn measured_history(&self) -> Result<Vec<Listen>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT track_json, started_ms, played_ms, position_ms, completed
+             FROM listening_history WHERE listen_id IS NOT NULL ORDER BY played_at DESC, id DESC LIMIT 10000"
+        ).map_err(|e|e.to_string())?;
+        let rows = stmt.query_map([], |r| {
+            let raw: String = r.get(0)?;
+            Ok((raw,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
+        }).map_err(|e|e.to_string())?;
+        Ok(rows.filter_map(Result::ok).filter_map(|(raw,started_at,played_ms,position_ms,completed)| {
+            Some(Listen { track: serde_json::from_str(&raw).ok()?, started_at, played_ms, position_ms, completed })
+        }).collect())
     }
 
     pub fn get_history(&self, limit: usize) -> Vec<HistoryEntry> {
@@ -1042,7 +1294,8 @@ impl Database {
             Err(_) => return Vec::new(),
         };
         let mut stmt = match conn.prepare(
-            "SELECT id, played_at, track_json FROM listening_history ORDER BY played_at DESC LIMIT ?1",
+            "SELECT id, played_at, track_json FROM listening_history
+             WHERE played_ms IS NULL OR played_ms >= 10000 OR completed=1 ORDER BY played_at DESC, id DESC LIMIT ?1",
         ) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
@@ -1081,6 +1334,12 @@ impl Database {
         stmt.query_row(params![key, now], |r| r.get(0))
             .optional()
             .ok()?
+    }
+
+    pub fn remove_cached_json(&self, key: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute("DELETE FROM metadata_cache WHERE cache_key = ?1", [key]);
+        }
     }
 
     pub fn set_cached_json(&self, key: &str, payload: &str, ttl_secs: i64) {
@@ -1262,6 +1521,35 @@ mod tests {
             is_preview_only: false,
         };
         (track, file_path.to_string(), 100)
+    }
+
+    #[test]
+    fn listening_checkpoints_are_idempotent_and_private_sessions_stay_off_disk() {
+        let tmp = std::env::temp_dir().join(format!("synapse_activity_{}", Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        let mut event = Listen { track: make_local_track("t1", "01.flac").0, started_at: 12000,
+            played_ms: 200, position_ms: 100000, completed: false };
+        db.checkpoint_listen("a", &event).unwrap();
+        assert!(db.get_history(10).is_empty());
+        assert_eq!(db.measured_history().unwrap()[0].played_ms, 200);
+        event.played_ms = 170000;
+        event.completed = true;
+        db.checkpoint_listen("a", &event).unwrap();
+        assert_eq!(db.get_history(10).len(), 1);
+        let mut snap = PlaybackSnapshot::default();
+        snap.position_ms = 250;
+        db.save_session(&snap).unwrap();
+        db.set_kv("private_listening", "1").unwrap();
+        snap.position_ms = 900;
+        db.save_session(&snap).unwrap();
+        drop(db);
+        let db = Database::open(&tmp).unwrap();
+        assert_eq!(db.load_session().unwrap().position_ms, 250);
+        let rows = db.measured_history().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].completed);
+        drop(db);
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]

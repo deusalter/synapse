@@ -19,7 +19,7 @@ uniform sampler2D u_prevTex;
 uniform sampler2D u_blueNoiseTex;
 uniform sampler2D u_artTex;
 uniform sampler2D u_artPrevTex;
-uniform vec4 u_art; // x: album backdrop amount, y: prev->current cover crossfade
+uniform vec2 u_art; // x: album backdrop strength (0 when no cover is set), y: previous->current cover crossfade
 
 uniform vec3 u_palette[5];
 uniform vec3 u_paletteLab[5];
@@ -57,10 +57,13 @@ vec3 evalPalette5(float t, bool smoothRamp) {
 
 // Sample dissolved scene (smoothly handles active Bayer dither-dissolve between families)
 vec4 sampleDissolved(vec2 uv, bool useCurrent) {
-    if (useCurrent) {
-        return texture(u_sceneTex, uv);
-    }
-    return texture(u_prevTex, uv);
+    uv = clamp(uv, vec2(0.001), vec2(0.999));
+    return useCurrent ? texture(u_sceneTex, uv) : texture(u_prevTex, uv);
+}
+
+// One print plate: OKLab lightness blended with that plate's own channel, plus edge and frontier lift
+float plateLum(float oklabL, float channel, float edge, float frontierBoost) {
+    return clamp(oklabL + clamp(channel, 0.0, 1.0) * 0.22 + edge * 0.20 + frontierBoost, 0.0, 1.0);
 }
 
 void main() {
@@ -68,7 +71,8 @@ void main() {
     // 1. Variable Coarse Pixelation Grid
     // -----------------------------------------------------------------------
     float pixelScale = clamp(u_params.x, 1.0, 6.0);
-    float dpr = max(u_params.w, 1.0);
+    // Backing px per CSS px: 1..2 normally, below 1 when low-power mode renders at reduced scale
+    float dpr = max(u_params.w, 0.25);
     float cellPx = max(1.0, floor(pixelScale * dpr + 0.5));
 
     vec2 gridCoord = floor(gl_FragCoord.xy / cellPx);
@@ -92,7 +96,8 @@ void main() {
     // 3. Transient-Driven Chromatic Plate Misregistration (Grid-Quantized!)
     // -----------------------------------------------------------------------
     float chromaSetting = clamp(u_params.y, 0.0, 2.0);
-    bool useChroma = chromaSetting > 0.005;
+    bool lowPower = u_quality.x > 0.5;
+    bool useChroma = chromaSetting > 0.005 && !lowPower;
     float transientKick = 0.0;
     vec2 plateDeltaCells = vec2(0.0);
 
@@ -115,30 +120,23 @@ void main() {
 
     vec4 sG = sampleDissolved(sampleUV, useCurrent);
     float oklabLG = srgbToOklabL(clamp(sG.rgb, 0.0, 1.0)) * 0.78;
-    float lumG = oklabLG + clamp(sG.g, 0.0, 1.0) * 0.22;
 
     // Edge contour boost from family alpha mask (highlights ridges, membranes, wireframes)
     float frontierBoost = frontier * 0.26;
-    float baseLumG = clamp(lumG + sG.a * 0.20 + frontierBoost, 0.0, 1.0);
+    float baseLumG = plateLum(oklabLG, sG.g, sG.a, frontierBoost);
     float baseLumR = baseLumG;
     float baseLumB = baseLumG;
 
     if (useChroma) {
         if (dot(plateDeltaCells, plateDeltaCells) > 0.0) {
-            vec2 uvR = clamp(sampleUV + plateDeltaCells, vec2(0.001), vec2(0.999));
-            vec2 uvB = clamp(sampleUV - plateDeltaCells, vec2(0.001), vec2(0.999));
-            vec4 sR = sampleDissolved(uvR, useCurrent);
-            vec4 sB = sampleDissolved(uvB, useCurrent);
-            float lumR = srgbToOklabL(clamp(sR.rgb, 0.0, 1.0)) * 0.78 + clamp(sR.r, 0.0, 1.0) * 0.22;
-            float lumB = srgbToOklabL(clamp(sB.rgb, 0.0, 1.0)) * 0.78 + clamp(sB.b, 0.0, 1.0) * 0.22;
-            baseLumR = clamp(lumR + sR.a * 0.20 + frontierBoost, 0.0, 1.0);
-            baseLumB = clamp(lumB + sB.a * 0.20 + frontierBoost, 0.0, 1.0);
+            vec4 sR = sampleDissolved(sampleUV + plateDeltaCells, useCurrent);
+            vec4 sB = sampleDissolved(sampleUV - plateDeltaCells, useCurrent);
+            baseLumR = plateLum(srgbToOklabL(clamp(sR.rgb, 0.0, 1.0)) * 0.78, sR.r, sR.a, frontierBoost);
+            baseLumB = plateLum(srgbToOklabL(clamp(sB.rgb, 0.0, 1.0)) * 0.78, sB.b, sB.a, frontierBoost);
         } else {
             // Zero cell shift: reuse sG and oklabLG (saves 2 texture fetches + 12 pow calls)
-            float lumR = oklabLG + clamp(sG.r, 0.0, 1.0) * 0.22;
-            float lumB = oklabLG + clamp(sG.b, 0.0, 1.0) * 0.22;
-            baseLumR = clamp(lumR + sG.a * 0.20 + frontierBoost, 0.0, 1.0);
-            baseLumB = clamp(lumB + sG.a * 0.20 + frontierBoost, 0.0, 1.0);
+            baseLumR = plateLum(oklabLG, sG.r, sG.a, frontierBoost);
+            baseLumB = plateLum(oklabLG, sG.b, sG.a, frontierBoost);
         }
     }
 
@@ -158,9 +156,8 @@ void main() {
         c += vec2(sin(u_time.x * 0.07), cos(u_time.x * 0.05)) * 0.02;
         vec2 auv = vec2(c.x + 0.5, 0.5 - c.y);
         // textureLod: explicit LOD keeps ANGLE/D3D11 happy sampling inside a branch
-        vec3 artCur = textureLod(u_artTex, auv, 0.0).rgb;
-        vec3 artPrev = textureLod(u_artPrevTex, auv, 0.0).rgb;
-        artRgb = mix(artPrev, artCur, clamp(u_art.y, 0.0, 1.0));
+        artRgb = textureLod(u_artTex, auv, 0.0).rgb;
+        if (u_art.y < 0.999) artRgb = mix(textureLod(u_artPrevTex, auv, 0.0).rgb, artRgb, u_art.y);
         float artL = srgbToOklabL(clamp(artRgb, 0.0, 1.0));
         // The visualizer rides on top: its bright features stay bright over the cover
         baseLumG = mix(baseLumG, clamp(artL * 0.95 + baseLumG * 0.55 - 0.12, 0.0, 1.0), artAmt);
@@ -187,10 +184,10 @@ void main() {
     } else if (ditherMode == 2) {
         // Atkinson-style crisp print threshold: blue-noise + local Laplacian contrast sharpening
         vec2 stepUV = cellPx * u_resolution.zw;
-        float nL = sampleDissolved(clamp(sampleUV - vec2(stepUV.x, 0.0), vec2(0.001), vec2(0.999)), useCurrent).g;
-        float nR = sampleDissolved(clamp(sampleUV + vec2(stepUV.x, 0.0), vec2(0.001), vec2(0.999)), useCurrent).g;
-        float nU = sampleDissolved(clamp(sampleUV + vec2(0.0, stepUV.y), vec2(0.001), vec2(0.999)), useCurrent).g;
-        float nD = sampleDissolved(clamp(sampleUV - vec2(0.0, stepUV.y), vec2(0.001), vec2(0.999)), useCurrent).g;
+        float nL = sampleDissolved(sampleUV - vec2(stepUV.x, 0.0), useCurrent).g;
+        float nR = sampleDissolved(sampleUV + vec2(stepUV.x, 0.0), useCurrent).g;
+        float nU = sampleDissolved(sampleUV + vec2(0.0, stepUV.y), useCurrent).g;
+        float nD = sampleDissolved(sampleUV - vec2(0.0, stepUV.y), useCurrent).g;
         float highPass = (sG.g - 0.25 * (nL + nR + nU + nD)) * 0.65;
 
         vec2 bnUV = fract((gridCoord + 0.5) / 64.0);
@@ -237,7 +234,8 @@ void main() {
     // -----------------------------------------------------------------------
     vec2 grainCoord = floor(gl_FragCoord.xy);
     float fiberA = hash12(grainCoord * 0.73 + vec2(17.3, 41.9));
-    float fiberB = vnoise(gl_FragCoord.xy * vec2(0.06, 0.34));
+    // Low-power mode keeps the hash grain and drops the value-noise fiber streaks
+    float fiberB = lowPower ? 0.5 : vnoise(gl_FragCoord.xy * vec2(0.06, 0.34));
     float paperGrain = ((fiberA - 0.5) * 0.65 + (fiberB - 0.5) * 0.35);
     float grainStrength = 0.032 + 0.024 * clamp(u_timbre.z, 0.0, 1.0);
     color += paperGrain * grainStrength;

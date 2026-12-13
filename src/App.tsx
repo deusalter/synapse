@@ -1,5 +1,5 @@
 import { usePresence } from './hooks/usePresence';
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, FileAudio, X } from 'lucide-react';
 import type { NavRoute } from './types/synapse';
 import { bridge } from './services/bridge';
@@ -12,17 +12,30 @@ import { TitleBar } from './components/chrome/TitleBar';
 import { SpatialSidebar } from './components/chrome/SpatialSidebar';
 import { NavRail } from './components/chrome/NavRail';
 import { TransportChassis } from './components/chrome/TransportChassis';
-import { QueueDrawer } from './components/chrome/QueueDrawer';
-import { CommandPalette } from './components/chrome/CommandPalette';
 import { DiscoverView } from './components/views/DiscoverView';
-import { SearchView } from './components/views/SearchView';
-import { AlbumDetailView } from './components/views/AlbumDetailView';
-import { ArtistView } from './components/views/ArtistView';
-import { LibraryView, type LibraryTab } from './components/views/LibraryView';
-import { PlaylistDetailView } from './components/views/PlaylistDetailView';
-import { SettingsView } from './components/views/SettingsView';
-import { FullscreenStage } from './components/fullscreen/FullscreenStage';
+import type { LibraryTab } from './components/views/LibraryView';
 import { SeekHoverBubble } from './components/chrome/SeekAssist';
+import { useCompactMode } from './components/compact/compactMode';
+import { isLowPerf } from './services/perfTier';
+
+// Only the shell and Discover are needed for first paint; everything else loads on first use.
+const loadStage = () => import('./components/fullscreen/FullscreenStage');
+const FullscreenStage = lazy(() => loadStage().then((m) => ({ default: m.FullscreenStage })));
+const QueueDrawer = lazy(() => import('./components/chrome/QueueDrawer').then((m) => ({ default: m.QueueDrawer })));
+const CommandPalette = lazy(() =>
+  import('./components/chrome/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const SearchView = lazy(() => import('./components/views/SearchView').then((m) => ({ default: m.SearchView })));
+const AlbumDetailView = lazy(() =>
+  import('./components/views/AlbumDetailView').then((m) => ({ default: m.AlbumDetailView })),
+);
+const ArtistView = lazy(() => import('./components/views/ArtistView').then((m) => ({ default: m.ArtistView })));
+const LibraryView = lazy(() => import('./components/views/LibraryView').then((m) => ({ default: m.LibraryView })));
+const PlaylistDetailView = lazy(() =>
+  import('./components/views/PlaylistDetailView').then((m) => ({ default: m.PlaylistDetailView })),
+);
+const SettingsView = lazy(() => import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const CompactHost = lazy(() => import('./components/compact/CompactPlayer').then((m) => ({ default: m.CompactHost })));
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -163,6 +176,8 @@ export default function App() {
   const goBack = useNavigationStore((s) => s.goBack);
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
   const toasts = usePlayerStore((s) => s.toasts);
+  const compactMode = useCompactMode((s) => s.mode);
+  const isCompact = compactMode !== 'normal';
   const dismissToast = usePlayerStore((s) => s.dismissToast);
   const mainRef = useRef<HTMLElement | null>(null);
   const didMountRouteRef = useRef(false);
@@ -176,11 +191,23 @@ export default function App() {
   const prevRouteViewRef = useRef<NavRoute['view']>(currentRoute.view);
 
   const isLibrary = currentRoute.view === 'library';
+  const libraryVisited = useRef(false);
+  if (isLibrary) libraryVisited.current = true;
+  const stageOpen = useNavigationStore((s) => s.fullscreenOpen);
+  const stageWanted = useRef(false);
+  if (stageOpen) stageWanted.current = true;
   if (!isLibrary) {
     isLibraryActiveRef.current = false;
   }
 
   const routeKey = getRouteKey(currentRoute);
+
+  // Warm the stage chunk once the app is idle so the first F press is instant (skipped on weak machines)
+  useEffect(() => {
+    if (isLowPerf()) return;
+    const timer = window.setTimeout(() => void loadStage(), 4000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     if (currentRoute.view === 'library' && currentRoute.tab) {
@@ -214,7 +241,23 @@ export default function App() {
   // Hydrate settings, audio stream, library, and backend event subscriptions
   useEffect(() => {
     void usePlayerStore.getState().init();
+    // A reload while the mini player / lyrics window was open would leave the
+    // window small; put the normal bounds back.
+    void useCompactMode.getState().recoverAfterReload();
   }, []);
+
+  // The full shell stays mounted (hidden) during compact modes; keep its scroll spot.
+  const compactScrollRef = useRef(0);
+  useLayoutEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    if (isCompact) {
+      compactScrollRef.current = el.scrollTop;
+    } else if (compactScrollRef.current > 0) {
+      el.scrollTop = compactScrollRef.current;
+      compactScrollRef.current = 0;
+    }
+  }, [isCompact]);
 
   // Global OS drag-and-drop import for local audio files & music folders
   useEffect(() => {
@@ -323,6 +366,25 @@ export default function App() {
       const player = usePlayerStore.getState();
       const currentTheme = useThemeStore.getState().theme;
       const editable = isEditableElement(e.target);
+      const compact = useCompactMode.getState().mode !== 'normal';
+
+      // Compact modes (mini player / lyrics window): Escape returns to the full
+      // window; the full-shell overlays and navigation keys stay off.
+      if (compact) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          void useCompactMode.getState().exit();
+          return;
+        }
+        if (
+          e.key === 'F11' ||
+          e.altKey ||
+          ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') ||
+          (!editable && ['/', 'f', 'q'].includes(e.key.toLowerCase()))
+        ) {
+          return;
+        }
+      }
 
       // F11 always toggles true OS borderless fullscreen
       if (e.key === 'F11') {
@@ -509,16 +571,20 @@ export default function App() {
         style={{ display: isLibrary ? 'block' : 'none', minHeight: '100%' }}
       >
         <ViewErrorBoundary resetKey="library-persistent">
-          <LibraryView
-            initialTab={lastLibraryTab}
-            isActive={isLibrary}
-            onTabChange={setLastLibraryTab}
-          />
+          <Suspense fallback={null}>
+            {libraryVisited.current && (
+              <LibraryView
+                initialTab={lastLibraryTab}
+                isActive={isLibrary}
+                onTabChange={setLastLibraryTab}
+              />
+            )}
+          </Suspense>
         </ViewErrorBoundary>
       </div>
       {!isLibrary && (
         <ViewErrorBoundary resetKey={routeResetKey}>
-          {renderNonLibraryView()}
+          <Suspense fallback={null}>{renderNonLibraryView()}</Suspense>
         </ViewErrorBoundary>
       )}
     </>
@@ -531,6 +597,15 @@ export default function App() {
       {/* Live WebGL2 Pixelated Polychrome Bayer Backdrop */}
       <AmbientCanvas />
 
+      {/* Mini player / windowed lyrics: the same window, resized */}
+      {isCompact && (
+        <Suspense fallback={null}>
+          <CompactHost />
+        </Suspense>
+      )}
+
+      {/* Full shell stays mounted while compact so views keep their state */}
+      <div style={{ display: isCompact ? 'none' : 'contents' }} inert={isCompact || undefined}>
       {/* Adaptive Desktop Shell */}
       {theme === 'nous_os' ? (
         /* DIRECTION E (DEFAULT): Nous Pixel OS Spatial Multi-Window Desktop */
@@ -638,12 +713,15 @@ export default function App() {
       )}
 
       {/* Overlays */}
-      <QueueDrawer />
-      <CommandPalette />
+      <Suspense fallback={null}>
+        <QueueDrawer />
+        <CommandPalette />
+      </Suspense>
       <ViewErrorBoundary resetKey="fullscreen-stage">
-        <FullscreenStage />
+        <Suspense fallback={null}>{stageWanted.current && <FullscreenStage />}</Suspense>
       </ViewErrorBoundary>
       <SeekHoverBubble />
+      </div>
 
       {/* Global Drag-and-Drop Overlay */}
       {dragPresence.mounted && (
@@ -718,7 +796,7 @@ export default function App() {
       )}
 
       {/* Toast Notifications */}
-      {toasts.length > 0 && (
+      {toasts.length > 0 && !isCompact && (
         <div
           aria-live="polite"
           style={{
@@ -795,8 +873,8 @@ export default function App() {
       )}
 
       {/* Tactile Paper Grain & Vivid Print Weave Overlays */}
-      <div className="synapse-grain-overlay" aria-hidden="true" />
-      <div className="synapse-scanlines" aria-hidden="true" />
+      {!isCompact && <div className="synapse-grain-overlay" aria-hidden="true" />}
+      {!isCompact && <div className="synapse-scanlines" aria-hidden="true" />}
     </>
   );
 }

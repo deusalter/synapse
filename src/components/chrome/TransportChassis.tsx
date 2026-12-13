@@ -1,4 +1,5 @@
 import { hideSeekHover, showSeekHover, wheelSeek } from './SeekAssist';
+import { volumeWheelStep } from '../../services/wheelSteps';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
@@ -330,7 +331,9 @@ const TeRotaryKnob: React.FC<{
   return (
     <div
       onWheel={(e) => {
-        const delta = e.deltaY < 0 ? 0.05 : -0.05;
+        const step = volumeWheelStep(e);
+        if (step === 0) return;
+        const delta = step * 0.05;
         onChange(Math.max(0, Math.min(1, Math.round((effVol + delta) * 100) / 100)));
       }}
       style={{
@@ -1874,6 +1877,7 @@ export const TransportChassis: React.FC = React.memo(() => {
         style={{
           background: 'rgba(11, 8, 22, 0.90)',
           backdropFilter: 'blur(14px)',
+          WebkitBackdropFilter: 'blur(14px)',
           borderLeft: '2px solid var(--accent-primary)',
           borderRight: '2px solid var(--accent-secondary)',
           borderBottom: '2px solid var(--accent-quaternary)',
@@ -2548,6 +2552,7 @@ export const TransportChassis: React.FC = React.memo(() => {
       style={{
         background: 'rgba(10, 9, 20, 0.80)',
         backdropFilter: 'blur(20px)',
+        WebkitBackdropFilter: 'blur(20px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',

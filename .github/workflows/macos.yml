@@ -1,0 +1,323 @@
+# Builds, smoke-tests and packages the macOS app on a GitHub-hosted Mac.
+#
+# - Push to the `macos` branch: compile check, tests, universal build and smoke test.
+# - Run manually (Actions tab or `gh workflow run macos.yml`): same, and with
+#   `publish: true` + `release_tag` it uploads the DMG and app zip to an EXISTING release.
+#
+# The app is ad-hoc signed (no Apple Developer ID) and not notarized. No secrets are used;
+# the updater signing key never leaves the owner's Windows machine, so no updater
+# artifacts are produced here. See docs/MACOS_RELEASES.md.
+name: macOS
+
+on:
+  push:
+    branches: [macos]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to upload to (for example v0.1.0). Leave empty to only build.
+        type: string
+        required: false
+        default: ''
+      publish:
+        description: Upload the DMG and app zip to that release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A new push cancels the run still going for the same branch or tag.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: true
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Fast feedback: does the Rust code compile for Apple Silicon at all?
+  check:
+    name: cargo check (aarch64-apple-darwin)
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: check-aarch64
+          cache-on-failure: true
+
+      # tauri::generate_context! only needs the frontendDist folder (../dist) to exist.
+      # A one-line placeholder is enough to type-check the Rust side, and saves the
+      # npm install + Vite build here; the build job compiles the real frontend.
+      - name: Placeholder frontend for the compile check
+        run: |
+          mkdir -p dist
+          printf '<!doctype html><title>SYNAPSE</title>\n' > dist/index.html
+
+      - name: cargo check
+        working-directory: src-tauri
+        run: cargo check --locked --target aarch64-apple-darwin --all-targets
+
+  build:
+    name: Universal build + smoke test
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      # Separate key from the check job: this one holds the debug test build plus the
+      # release builds for both architectures, and is reused by later runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: universal-release
+          cache-on-failure: true
+
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Frontend unit tests
+        run: npm run test:unit
+
+      - name: Native tests (host arch)
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Read version
+        id: version
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building SYNAPSE $VERSION"
+
+      # Runs `npm run build` first (beforeBuildCommand), then builds both architectures,
+      # merges them with lipo, ad-hoc signs the .app and makes the DMG.
+      - name: Build universal app and DMG
+        run: npx tauri build --target universal-apple-darwin
+
+      - name: Locate bundle
+        id: bundle
+        run: |
+          BUNDLE_DIR=src-tauri/target/universal-apple-darwin/release/bundle
+          APP=$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app' -print -quit)
+          DMG=$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' -print -quit)
+          if [ -z "$APP" ] || [ -z "$DMG" ]; then
+            echo "::error::Bundle output missing (app='$APP' dmg='$DMG')"
+            ls -R "$BUNDLE_DIR" || true
+            exit 1
+          fi
+          EXE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
+          {
+            echo "app=$APP"
+            echo "dmg=$DMG"
+            echo "exe=$APP/Contents/MacOS/$EXE_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Inspect binary and signature
+        env:
+          APP: ${{ steps.bundle.outputs.app }}
+          EXE: ${{ steps.bundle.outputs.exe }}
+          DMG: ${{ steps.bundle.outputs.dmg }}
+        run: |
+          echo "== architectures"
+          lipo -archs "$EXE"
+          echo "== sizes"
+          ls -lh "$EXE" "$DMG"
+          du -sh "$APP"
+          echo "== minimum macOS per slice"
+          vtool -show-build "$EXE" || true
+          echo "== Info.plist"
+          plutil -p "$APP/Contents/Info.plist"
+          echo "== codesign -dv"
+          codesign -dv --verbose=4 "$APP" 2>&1
+          echo "== codesign --verify"
+          codesign --verify --deep --strict --verbose=2 "$APP" 2>&1
+
+      # Launch the real bundled executable, give it 20 s, and check it is still running.
+      - name: Smoke test (native arm64)
+        env:
+          EXE: ${{ steps.bundle.outputs.exe }}
+          RUST_LOG: info,synapse_lib=debug,synapse=debug,librespot=warn
+          RUST_BACKTRACE: '1'
+        run: |
+          mkdir -p smoke
+          "$EXE" > smoke/arm64.log 2>&1 &
+          PID=$!
+          echo "Started PID $PID"
+          sleep 20
+
+          ALIVE=1
+          kill -0 "$PID" 2>/dev/null || ALIVE=0
+
+          # Whole screen (the runner has a logged-in GUI session).
+          screencapture -x smoke/screen.png || echo "::warning::screencapture of the full screen failed"
+
+          # Just the app window: ask the window server for windows owned by our PID.
+          WID=$(osascript -l JavaScript -e "
+            ObjC.import('CoreGraphics');
+            const info = ObjC.deepUnwrap(ObjC.castRefToObject(
+              \$.CGWindowListCopyWindowInfo(\$.kCGWindowListOptionOnScreenOnly, \$.kCGNullWindowID)));
+            const mine = (info || []).filter(w => w.kCGWindowOwnerPID === $PID && w.kCGWindowLayer === 0);
+            mine.length ? String(mine[0].kCGWindowNumber) : '';
+          " 2>/dev/null || true)
+          if [ -n "$WID" ]; then
+            echo "App window id: $WID"
+            screencapture -x -o -l "$WID" smoke/window.png || echo "::warning::window capture failed"
+          else
+            echo "::warning::No on-screen window found for PID $PID (window capture skipped)"
+          fi
+
+          echo "== app log"
+          cat smoke/arm64.log
+
+          # Quit: SIGTERM, then SIGKILL if it hangs.
+          if [ "$ALIVE" = 1 ]; then
+            kill -TERM "$PID" 2>/dev/null || true
+            for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+            kill -KILL "$PID" 2>/dev/null || true
+          fi
+
+          FAIL=0
+          if [ "$ALIVE" != 1 ]; then
+            STATUS=0
+            wait "$PID" || STATUS=$?
+            echo "::error::The app exited within 20 seconds (exit status $STATUS)"
+            FAIL=1
+          fi
+          if grep -qE 'panicked at|thread .* panicked' smoke/arm64.log; then
+            echo "::error::The app log contains a panic"
+            FAIL=1
+          fi
+          exit "$FAIL"
+
+      # Intel slice under Rosetta. Informational only: a failure here does not fail the run.
+      - name: Smoke test (x86_64 under Rosetta, non-blocking)
+        continue-on-error: true
+        env:
+          EXE: ${{ steps.bundle.outputs.exe }}
+          RUST_LOG: info,synapse_lib=debug,synapse=debug,librespot=warn
+          RUST_BACKTRACE: '1'
+        run: |
+          mkdir -p smoke
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 "$EXE" > smoke/x86_64.log 2>&1 &
+          PID=$!
+          sleep 20
+          ALIVE=1
+          kill -0 "$PID" 2>/dev/null || ALIVE=0
+          screencapture -x smoke/screen-x86_64.png || true
+          echo "== process"
+          ps -o pid,etime,command -p "$PID" || true
+          echo "== app log"
+          cat smoke/x86_64.log
+          kill -TERM "$PID" 2>/dev/null || true
+          sleep 3
+          kill -KILL "$PID" 2>/dev/null || true
+          if [ "$ALIVE" != 1 ]; then echo "::error::x86_64 slice exited within 20 seconds"; exit 1; fi
+          if grep -qE 'panicked at|thread .* panicked' smoke/x86_64.log; then echo "::error::x86_64 log contains a panic"; exit 1; fi
+
+      - name: Upload smoke test output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-test
+          path: smoke/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Friendly, stable file names. ditto keeps the code signature intact (zip does not).
+      - name: Package release files
+        env:
+          APP: ${{ steps.bundle.outputs.app }}
+          DMG: ${{ steps.bundle.outputs.dmg }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p out
+          cp "$DMG" "out/SYNAPSE_${VERSION}_universal.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "out/SYNAPSE_${VERSION}_macos_universal.app.zip"
+
+          echo "== DMG check"
+          hdiutil verify "out/SYNAPSE_${VERSION}_universal.dmg"
+          MNT=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "out/SYNAPSE_${VERSION}_universal.dmg" > /dev/null
+          ls -la "$MNT"
+          DMG_SIG_OK=1
+          codesign --verify --deep --strict "$MNT"/*.app || DMG_SIG_OK=0
+          hdiutil detach "$MNT" > /dev/null
+          if [ "$DMG_SIG_OK" != 1 ]; then echo "::error::The app inside the DMG fails codesign --verify"; exit 1; fi
+          echo "App inside the DMG verifies"
+
+          cd out
+          shasum -a 256 SYNAPSE_* > "SYNAPSE_${VERSION}_macos_SHA256SUMS.txt"
+          cat "SYNAPSE_${VERSION}_macos_SHA256SUMS.txt"
+          ls -lh
+
+      - name: Upload release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synapse-macos-${{ steps.version.outputs.version }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+  # Only on a manual run with publish ticked and a tag given. Uploads to a release that
+  # must already exist; never creates a release or changes which one is latest.
+  publish:
+    name: Upload to existing release
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: synapse-macos-*
+          path: out
+          merge-multiple: true
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          ls -lh out
+          if ! compgen -G "out/*_${TAG#v}_*" > /dev/null; then
+            echo "::warning::Tag '$TAG' does not match the version in the file names"
+          fi
+          if ! gh release view "$TAG" > /dev/null; then
+            echo "::error::Release '$TAG' does not exist. Create it first; this workflow only uploads."
+            exit 1
+          fi
+          gh release upload "$TAG" out/* --clobber
+          echo "Uploaded to $TAG:"
+          gh release view "$TAG" --json assets --jq '.assets[].name'

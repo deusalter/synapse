@@ -3,6 +3,7 @@ import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { create } from 'zustand';
 import { usePlayerStore } from '../stores/playerStore';
 import { isTauriRuntime } from './bridge';
+import { isMac } from './platform';
 
 export const actions = {
   togglePlayPause: 'Play or pause', prev: 'Previous track', next: 'Next track',
@@ -54,7 +55,7 @@ export async function bind(action: Action, key: string) {
   if (key && Object.values(bindings).includes(key)) throw Error('Already assigned in Synapse.');
   if (key) {
     try { await addBinding(action, key); }
-    catch { throw Error('Windows could not reserve this shortcut. Try a different combination.'); }
+    catch { throw Error(`${isMac ? 'macOS' : 'Windows'} could not reserve this shortcut. Try a different combination.`); }
   }
   try {
     if (native && old) await unregister(old);
@@ -124,7 +125,7 @@ export async function startDesktop() {
   const bindings: Bindings = {};
   for (const action of Object.keys(actions) as Action[]) {
     const key = saved[action];
-    if (!key || !/^(Ctrl|Alt)\+/.test(key)) continue;
+    if (!key || !(isMac ? /^(CmdOrCtrl|Ctrl|Alt)\+/ : /^(Ctrl|Alt)\+/).test(key)) continue;
     try { await addBinding(action, key); bindings[action] = key; }
     catch { usePlayerStore.getState().pushToast('warn', 'Shortcut unavailable · ' + key); }
   }

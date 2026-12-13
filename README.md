@@ -7,10 +7,11 @@
 
 **A music player that treats every album like a gallery piece.**
 
-Spotify, NetEase and your local FLAC library in one native Windows app, with a live generative visualizer, word-synced lyrics, and six complete visual worlds.
+Spotify, NetEase and your local FLAC library in one native app for Windows and macOS, with a live generative visualizer, word-synced lyrics, and six complete visual worlds.
 
 <p>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0C0B16?style=flat-square&logo=windows11&logoColor=E8A23C" alt="Windows 10 | 11" />
+  <img src="https://img.shields.io/badge/macOS-13%2B-0C0B16?style=flat-square&logo=apple&logoColor=E8A23C" alt="macOS 13+" />
   <img src="https://img.shields.io/badge/Tauri-2-0C0B16?style=flat-square&logo=tauri&logoColor=E8A23C" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-audio%20core-0C0B16?style=flat-square&logo=rust&logoColor=E8A23C" alt="Rust" />
   <img src="https://img.shields.io/badge/React-19-0C0B16?style=flat-square&logo=react&logoColor=E8A23C" alt="React 19" />
@@ -118,11 +119,20 @@ Most players are a list of files with a play button, or a web app locked to one 
 
 ### Download
 
-Grab the latest installer from **[Releases](https://github.com/deusalter/synapse/releases/latest)** and run `SYNAPSE_<version>_x64-setup.exe`. No admin rights needed. The app isn't code-signed yet, so Windows SmartScreen will warn you: choose **More info → Run anyway**.
+**Windows:** grab the latest installer from **[Releases](https://github.com/deusalter/synapse/releases/latest)** and run `SYNAPSE_<version>_x64-setup.exe`. No admin rights needed. The app isn't code-signed yet, so Windows SmartScreen will warn you: choose **More info → Run anyway**.
+
+**macOS:** download `SYNAPSE_<version>_universal.dmg` from the same page, open it and drag SYNAPSE into Applications. The app isn't notarized, so macOS blocks the first launch. Open **System Settings → Privacy & Security** and choose **Open Anyway** (on macOS 15 and later, right-click → Open no longer gets around it), or run this in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/SYNAPSE.app
+```
+
+WASAPI exclusive mode and system-audio loopback capture are Windows-only.
 
 ### Requirements
 - Windows 10 (2004 or later) or Windows 11, with the WebView2 runtime (preinstalled on Windows 11)
-- For building: Rust stable (MSVC) with the Visual Studio 2022 C++ build tools, and Node.js 22+
+- macOS 13 Ventura or later, on Apple Silicon or Intel
+- For building: Rust stable and Node.js 22+, plus the Visual Studio 2022 C++ build tools (MSVC) on Windows or the Xcode Command Line Tools on macOS
 
 ### Build from source
 
@@ -139,11 +149,11 @@ To produce a standalone build and an installer:
 npm run tauri build
 ```
 
-The app lands in `src-tauri/target/release/synapse.exe` and the installer in `src-tauri/target/release/bundle/nsis/`.
+The app lands in `src-tauri/target/release/synapse.exe` and the installer in `src-tauri/target/release/bundle/nsis/`. On a Mac, the same command builds `SYNAPSE.app` and a `.dmg` under `src-tauri/target/release/bundle/`.
 
 Run `npm run test:unit` for frontend unit tests and `cargo test --locked --manifest-path src-tauri/Cargo.toml` for the native suite. After `npm run build`, the offline UI tests are `node tests/visual/collection.mjs`, `node tests/visual/compact-modes.mjs` and `node tests/visual/playback-reliability.mjs`.
 
-For maintainers, [signed Windows releases](docs/WINDOWS_RELEASES.md) covers update signing and publication.
+For maintainers, [signed Windows releases](docs/WINDOWS_RELEASES.md) covers update signing and publication, and [macOS builds](docs/MACOS_RELEASES.md) covers the CI-built Mac app.
 
 ### Connect your services
 Open **Settings → Connections** to link Spotify Premium, NetEase, Last.fm and Discord, and **Settings → Playback** to add local folders. Spotify and NetEase log in through your browser or a QR code; nothing else needs an API key. Last.fm needs an API key, either baked in at build time or pasted in Settings; see [docs/SETUP_AND_CREDENTIALS.md](docs/SETUP_AND_CREDENTIALS.md).
@@ -167,10 +177,10 @@ Open **Settings → Connections** to link Spotify Premium, NetEase, Last.fm and 
 
 Synapse is a Tauri 2 app: a Rust core does the audio, and a React 19 front end draws everything else.
 
-- **Audio:** `symphonia` decodes local and HTTP streams, `librespot` handles Spotify, and `cpal` plays it all through WASAPI. Raw PCM is tapped before the volume stage into a lock-free ring buffer.
+- **Audio:** `symphonia` decodes local and HTTP streams, `librespot` handles Spotify, and `cpal` plays it all through WASAPI on Windows and Core Audio on macOS. Raw PCM is tapped before the volume stage into a lock-free ring buffer.
 - **Analysis:** a 60 Hz DSP thread runs dual-resolution FFTs, onset detection and harmonic/percussive separation, and ships a compact uniform block to the GPU every frame.
 - **Visuals:** a WebGL2 engine renders the shader families and a shared print post-pass (pixelation, Bayer, blue-noise and Atkinson dithering, OKLab palette quantization).
-- **Data:** SQLite in WAL mode caches metadata, art and lyrics in `%LOCALAPPDATA%\SYNAPSE`; nothing leaves your machine except calls to the services you connect.
+- **Data:** SQLite in WAL mode caches metadata, art and lyrics in `%LOCALAPPDATA%\SYNAPSE` (`~/Library/Application Support/SYNAPSE` on macOS); nothing leaves your machine except calls to the services you connect.
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CONTRACTS.md](docs/CONTRACTS.md).
 
@@ -204,7 +214,7 @@ No. You can play local files, use NetEase and browse Discover without Spotify Pr
 Yes, for tracks streamed through Spotify, once you've listened for 30 seconds. Synapse reports them the way Spotify's own desktop app does. It's unofficial, so you can switch it off in **Settings → Connections**.
 
 **Is it Windows only?**
-For now. The media overlay, loopback capture and credential storage are Windows APIs; the rest is cross-platform.
+No. There are builds for Windows 10 and 11 and for macOS 13 or later (Apple Silicon and Intel). WASAPI exclusive mode, system-audio loopback capture and the Windows media overlay are Windows-only.
 
 **Why not Electron?**
 Tauri uses the system WebView and a Rust core, so the app is a fraction of the size and memory, and audio never leaves native code.

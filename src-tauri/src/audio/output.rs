@@ -319,6 +319,16 @@ fn open_best(host: &cpal::Host, shared: &Arc<HostShared>) -> Result<Opened, Stri
             }
         }
     }
+    // Exclusive mode is a WASAPI feature: elsewhere the setting is ignored and the status
+    // note says so, instead of failing the open.
+    #[cfg(not(target_os = "windows"))]
+    if settings.exclusive_mode {
+        let msg = "Exclusive mode is only available on Windows; using shared mode";
+        note = Some(match note {
+            Some(n) => format!("{n}. {msg}"),
+            None => msg.to_string(),
+        });
+    }
     shared.exclusive.store(false, Ordering::Release);
 
     let device = find_device(host, &name)

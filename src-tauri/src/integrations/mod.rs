@@ -2,14 +2,24 @@ pub mod discord_rpc;
 pub mod lastfm;
 pub mod lyric_translate;
 pub mod lyrics;
+#[cfg(target_os = "macos")]
+pub mod now_playing_macos;
 pub mod smtc;
 
 use crate::db::Database;
 use crate::models::{AppSettings, LyricsDocument, PlaybackSnapshot, Track};
 use discord_rpc::DiscordRpcClient;
 use lastfm::LastfmClient;
-use smtc::{SmtcCommand, WindowsSmtc};
+use smtc::SmtcCommand;
 use std::sync::{Arc, RwLock};
+
+/// The OS media session: WinRT SMTC on Windows (a no-op stub on other non-macOS targets),
+/// MPNowPlayingInfoCenter / MPRemoteCommandCenter on macOS. Both expose `is_active`,
+/// `update_playback`, `clear` and `shutdown`, and report commands as [`SmtcCommand`].
+#[cfg(not(target_os = "macos"))]
+pub type MediaSession = smtc::WindowsSmtc;
+#[cfg(target_os = "macos")]
+pub type MediaSession = now_playing_macos::MacNowPlaying;
 
 /// Unified coordinator for all SYNAPSE desktop & online integrations:
 /// - Multi-source synchronized lyrics (local, NetEase YRC, LRCLIB, CJK romanization)
@@ -21,7 +31,7 @@ pub struct IntegrationsHub {
     pub http: reqwest::Client,
     pub discord: Arc<DiscordRpcClient>,
     pub lastfm: Arc<LastfmClient>,
-    pub smtc: Arc<RwLock<Option<WindowsSmtc>>>,
+    pub smtc: Arc<RwLock<Option<MediaSession>>>,
 }
 
 impl IntegrationsHub {
@@ -51,11 +61,33 @@ impl IntegrationsHub {
 
     /// Attaches native Windows SMTC to the main application HWND during Tauri setup.
     /// Returns `true` if WinRT SMTC initialized successfully, or `false` on graceful degradation.
+    #[cfg(not(target_os = "macos"))]
     pub fn attach_smtc<F>(&self, hwnd: isize, on_command: F) -> bool
     where
         F: Fn(SmtcCommand) + Send + Sync + 'static,
     {
-        let instance = WindowsSmtc::new(hwnd, Some(self.db.art_cache_dir.clone()), on_command);
+        let instance =
+            smtc::WindowsSmtc::new(hwnd, Some(self.db.art_cache_dir.clone()), on_command);
+        let active = instance.is_active();
+        if let Ok(mut guard) = self.smtc.write() {
+            *guard = Some(instance);
+        }
+        active
+    }
+
+    /// Attaches macOS Now Playing + remote commands (media keys, Control Center, AirPods).
+    /// Call from Tauri `setup` (main thread). Commands arrive through `on_command`, exactly
+    /// like the Windows SMTC buttons.
+    #[cfg(target_os = "macos")]
+    pub fn attach_now_playing<F>(&self, app: tauri::AppHandle, on_command: F) -> bool
+    where
+        F: Fn(SmtcCommand) + Send + Sync + 'static,
+    {
+        let instance = now_playing_macos::MacNowPlaying::new(
+            app,
+            Some(self.db.art_cache_dir.clone()),
+            on_command,
+        );
         let active = instance.is_active();
         if let Ok(mut guard) = self.smtc.write() {
             *guard = Some(instance);

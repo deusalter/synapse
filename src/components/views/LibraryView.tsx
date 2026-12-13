@@ -26,6 +26,7 @@ import type {
   Track,
 } from '../../types/synapse';
 import { bridge } from '../../services/bridge';
+import { isMac } from '../../services/platform';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate, prewarmArtworkUrls } from '../visual/ArtworkPlate';
@@ -1168,7 +1169,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         <button
                           type="button"
                           className="btn btn--ghost"
-                          title="Open in Explorer"
+                          title={isMac ? 'Show in Finder' : 'Open in Explorer'}
                           onClick={() => void handleRevealFolder(folder)}
                           style={{
                             padding: '4px 10px',

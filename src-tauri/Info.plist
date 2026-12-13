@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Tauri merges this file over the Info.plist it generates for the macOS bundle. -->
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.music</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <!-- Let dual-GPU Intel MacBooks stay on the integrated GPU unless the app asks for more. -->
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+
+  <!-- Shown when you add a music folder in one of these locations. -->
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>SYNAPSE reads music files from folders you add to your library.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>SYNAPSE reads music files from folders you add to your library.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>SYNAPSE reads music files from folders you add to your library.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>SYNAPSE reads music files from external drives you add to your library.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>SYNAPSE reads music files from network drives you add to your library.</string>
+</dict>
+</plist>

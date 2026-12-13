@@ -22,6 +22,7 @@ import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { GlyphStage, GlyphSynapseMark } from '../visual/SynapseIcons';
 import { QualityBadge } from './PlaybackPath';
 import { CompactModeButtons } from '../compact/CompactPlayer';
+import { isMac, shortcutLabel } from '../../services/platform';
 
 type SearchProviderTab = 'all' | 'spotify' | 'local' | 'deezer' | 'netease';
 
@@ -551,7 +552,7 @@ export const TitleBar: React.FC = () => {
               type="button"
               onClick={goBack}
               disabled={backCount === 0}
-              title="Back (Alt+Left)"
+              title={`Back (${shortcutLabel('Alt+Left', 'Mod+[')})`}
               aria-label="Navigate Back"
               style={{
                 width: 24,
@@ -597,7 +598,7 @@ export const TitleBar: React.FC = () => {
               type="button"
               onClick={goForward}
               disabled={forwardCount === 0}
-              title="Forward (Alt+Right)"
+              title={`Forward (${shortcutLabel('Alt+Right', 'Mod+]')})`}
               aria-label="Navigate Forward"
               style={{
                 width: 24,
@@ -1055,6 +1056,8 @@ export const TitleBar: React.FC = () => {
           {/* Mini player + windowed lyrics (every theme) */}
           <CompactModeButtons height={winCtrlHeight} ink={winCtrlInk} />
 
+          {/* macOS draws its own traffic lights (overlay title bar); no custom buttons there */}
+          {!isMac && (
           <div
             data-no-drag="true"
             style={{
@@ -1184,6 +1187,7 @@ export const TitleBar: React.FC = () => {
               <X size={13} strokeWidth={2} />
             </button>
           </div>
+          )}
         </div>
       </header>
 
@@ -1207,6 +1211,7 @@ export const TitleBar: React.FC = () => {
             border: '1px solid var(--border-strong)',
             background: 'var(--bg-surface)',
             backdropFilter: 'blur(18px)',
+            WebkitBackdropFilter: 'blur(18px)',
             boxShadow: '0 22px 56px rgba(0, 0, 0, 0.84)',
           }}
         >

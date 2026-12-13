@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { AudioCaptureMode, NeteaseQrInit } from '../../types/synapse';
 import { bridge, isTauriRuntime } from '../../services/bridge';
+import { isMac, shortcutLabel } from '../../services/platform';
 import { LastfmConnect } from './LastfmConnect';
 import { PlaybackSourceSettings } from './PlaybackSourceSettings';
 import { ListeningSettings, GlobalKeys, SystemSettings } from './DesktopSettings';
@@ -102,26 +103,39 @@ function readStoredSegment(): SettingsSegment {
   return 'connections';
 }
 
-const CAPTURE_MODES: Array<{ id: AudioCaptureMode; title: string; spec: string }> = [
+const ALL_CAPTURE_MODES: Array<{ id: AudioCaptureMode; title: string; spec: string }> = [
   { id: 'auto', title: 'Auto', spec: 'Direct PCM → WASAPI fallback' },
   { id: 'direct_pcm', title: 'Direct PCM', spec: 'Decode ring buffer · 2048-pt FFT' },
   { id: 'wasapi_process', title: 'WASAPI App Loopback', spec: 'Process-isolated audio capture' },
   { id: 'wasapi_system', title: 'WASAPI System Loopback', spec: 'Desktop master output capture' },
 ];
 
+// WASAPI loopback capture exists only on Windows; on macOS the engine always reads its own PCM tap.
+const CAPTURE_MODES = isMac
+  ? ALL_CAPTURE_MODES.filter((m) => !m.id.startsWith('wasapi_')).map((m) =>
+      m.id === 'auto' ? { ...m, spec: 'Direct PCM tap of the playing audio' } : m
+    )
+  : ALL_CAPTURE_MODES;
+
 const KEYBOARD_SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: 'Space', action: 'Play / Pause' },
-  { keys: 'Ctrl + K', action: 'Quick Search' },
+  { keys: shortcutLabel('Ctrl + K', 'Mod+K'), action: 'Quick Search' },
   { keys: 'F', action: 'Fullscreen Stage' },
   { keys: 'Q', action: 'Toggle Queue' },
-  { keys: 'Alt + ← / →', action: 'Back / Forward' },
+  { keys: isMac ? '⌘[ / ⌘]' : 'Alt + ← / →', action: 'Back / Forward' },
   { keys: '↑ / ↓', action: 'Volume ±5%' },
-  { keys: 'Shift + ← / →', action: 'Prev / Next Track' },
+  { keys: isMac ? '⇧← / ⇧→' : 'Shift + ← / →', action: 'Prev / Next Track' },
   { keys: '← / →', action: 'Seek ±5s' },
   { keys: 'M', action: 'Mute / Unmute' },
   { keys: '1 – 5', action: 'Visualizer Mode (Fullscreen)' },
   { keys: 'P', action: 'Cycle Palette (Fullscreen)' },
   { keys: 'C / L / H', action: 'Visualizer settings / Lyrics / HUD' },
+  ...(isMac
+    ? [
+        { keys: '⌘,', action: 'Settings' },
+        { keys: '⌃⌘F', action: 'Full Screen Window' },
+      ]
+    : []),
   { keys: 'Esc', action: 'Close Overlay' },
 ];
 
@@ -540,7 +554,10 @@ export const SettingsView: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <StatusPill active={Boolean(providerStatus?.smtcActive)} label="Windows Media Controls" />
+          <StatusPill
+            active={Boolean(providerStatus?.smtcActive)}
+            label={isMac ? 'Now Playing (Control Center)' : 'Windows Media Controls'}
+          />
           <StatusPill
             active={audioCaptureActive !== 'Idle'}
             tone="warm"
@@ -922,7 +939,8 @@ export const SettingsView: React.FC = () => {
                       color: providerStatus?.smtcActive ? 'var(--accent-primary)' : 'var(--ink-muted)',
                     }}
                   />
-                  Windows Media Controls: {providerStatus?.smtcActive ? 'Active' : 'Offline'}
+                  {isMac ? 'Now Playing (Control Center)' : 'Windows Media Controls'}:{' '}
+                  {providerStatus?.smtcActive ? 'Active' : 'Offline'}
                 </span>
               </div>
             )}

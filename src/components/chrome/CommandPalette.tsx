@@ -447,6 +447,7 @@ export const CommandPalette: React.FC = () => {
         zIndex: 200,
         background: 'rgba(12, 10, 20, 0.56)',
         backdropFilter: 'blur(5px)',
+        WebkitBackdropFilter: 'blur(5px)',
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'center',
@@ -497,6 +498,7 @@ export const CommandPalette: React.FC = () => {
               fontSize: 15.5,
               fontWeight: 500,
               userSelect: 'text',
+              WebkitUserSelect: 'text',
             }}
           />
           {loading && (

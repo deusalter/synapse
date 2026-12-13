@@ -1,6 +1,7 @@
 import { cursorPosition, getCurrentWindow, PhysicalPosition } from '@tauri-apps/api/window';
 import { isTauriRuntime } from './bridge';
 import { withWindowVeil } from './windowVeil';
+import { isMac } from './platform';
 
 // Window dragging for the frameless window.
 //
@@ -64,6 +65,17 @@ function nextFrame(): Promise<void> {
 
 async function startDrag(ratioX: number, grabY: number): Promise<void> {
   const win = getCurrentWindow();
+  if (isMac) {
+    // A Mac window in native fullscreen lives in its own Space and cannot be
+    // dragged out; a zoomed window just moves. Hand the move straight to AppKit.
+    try {
+      if (await win.isFullscreen().catch(() => false)) return;
+      await win.startDragging();
+    } catch (err) {
+      console.warn('[windowDrag] drag failed', err);
+    }
+    return;
+  }
   try {
     const [fullscreen, maximized] = await Promise.all([
       win.isFullscreen().catch(() => false),
@@ -97,9 +109,16 @@ async function startDrag(ratioX: number, grabY: number): Promise<void> {
 }
 
 // Double-click on a drag surface: leave OS fullscreen if in it, else toggle maximize.
+// macOS: the title bar double-click zooms (the system default action); in native
+// fullscreen it does nothing, as on any Mac title bar.
 export async function toggleWindowZoom(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   const win = getCurrentWindow();
+  if (isMac) {
+    if (await win.isFullscreen().catch(() => false)) return false;
+    await win.toggleMaximize();
+    return win.isMaximized();
+  }
   if (await win.isFullscreen().catch(() => false)) {
     await withWindowVeil(() => win.setFullscreen(false));
     return false;

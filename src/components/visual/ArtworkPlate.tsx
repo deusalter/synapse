@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { Disc3, Play } from 'lucide-react';
 import type { ArtworkMode } from '../../types/synapse';
 import { renderDitheredArtwork } from '../../services/artPipeline';
+import { isSynapseProtocolUrl, synapseUrl } from '../../services/platform';
 import { useThemeStore } from '../../stores/themeStore';
 
 export interface ArtworkPlateProps {
@@ -26,7 +27,6 @@ const FILTER_LABELS: Record<Exclude<ArtworkMode, 'raw'>, string> = {
 
 const SPOTIFY_640_PREFIX = 'https://i.scdn.co/image/ab67616d0000b273';
 const SPOTIFY_300_PREFIX = 'https://i.scdn.co/image/ab67616d00001e02';
-const LOCAL_ART_PROXY_BASE = 'http://synapse.localhost/art/proxy';
 
 const MAX_LOADED_ART_URLS = 600;
 const PREWARM_CONCURRENCY = 6;
@@ -122,7 +122,8 @@ export function resolveOptimizedArtUrl(
     '__TAURI_INTERNALS__' in window &&
     optimizedUrl.startsWith('https://')
   ) {
-    return `${LOCAL_ART_PROXY_BASE}?url=${encodeURIComponent(optimizedUrl)}`;
+    // http://synapse.localhost/art/proxy on Windows, synapse://localhost/art/proxy on macOS
+    return `${synapseUrl('art/proxy')}?url=${encodeURIComponent(optimizedUrl)}`;
   }
   return optimizedUrl;
 }
@@ -283,7 +284,7 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
   }, [displaySrc]);
 
   const isLocalProxied = Boolean(
-    displaySrc && displaySrc.startsWith('http://synapse.localhost/')
+    displaySrc && isSynapseProtocolUrl(displaySrc)
   );
 
   const containerStyle: React.CSSProperties = isNumericSize
@@ -422,6 +423,7 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
             fontWeight: 600,
             background: 'var(--bg-paper-plate)',
             backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
             border: '1px solid var(--border-strong)',
             color: 'var(--ink-primary)',
             pointerEvents: 'none',

@@ -1,0 +1,46 @@
+/* ============================================================================
+   macOS (WKWebView) chrome and behaviour.
+   Every rule is scoped to html[data-platform='macos'] (set by services/platform.ts
+   before first paint), so the Windows build renders exactly as before.
+   ============================================================================ */
+
+html[data-platform='macos'] {
+  /* Room kept clear for the native traffic lights floating over the overlay
+     title bar (three 12 px buttons from x = 14 px, plus a gap). */
+  --mac-traffic-inset: 78px;
+}
+
+/* The traffic lights hide in native fullscreen; compact modes drop the frame. */
+html[data-platform='macos'][data-window-fullscreen='true'],
+html[data-platform='macos'][data-compact] {
+  --mac-traffic-inset: 0px;
+}
+
+/* No rubber-band bounce of the whole window (inner lists keep their native feel). */
+html[data-platform='macos'],
+html[data-platform='macos'] body {
+  overscroll-behavior: none;
+}
+
+/* App title bar: the web content runs under the transparent native title bar. */
+html[data-platform='macos'] .synapse-titlebar {
+  padding-left: max(10px, var(--mac-traffic-inset));
+  padding-right: 10px;
+}
+
+/* Plaque-world telemetry pill sits in the stage's top-left corner. */
+html[data-platform='macos'] .fs-pill {
+  left: max(20px, calc(var(--mac-traffic-inset) + 8px));
+}
+
+/* WebKit lets images and links be dragged out by default; nothing in the app is a drag source. */
+html[data-platform='macos'] img,
+html[data-platform='macos'] a {
+  -webkit-user-drag: none;
+}
+
+/* The app shell is user-select: none; text fields must stay editable and selectable in WebKit. */
+html[data-platform='macos'] :is(input, textarea, [contenteditable='true'], [contenteditable='']) {
+  -webkit-user-select: text;
+  user-select: text;
+}

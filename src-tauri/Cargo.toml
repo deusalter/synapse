@@ -1,7 +1,7 @@
 [package]
 name = "synapse"
 version = "0.1.0"
-description = "Synapse: a Windows music player for Spotify, NetEase and local files, with a live visualizer and synced lyrics"
+description = "Synapse: a desktop music player for Spotify, NetEase and local files, with a live visualizer and synced lyrics"
 authors = ["deusalter"]
 license = "MIT"
 edition = "2021"
@@ -40,19 +40,19 @@ num-bigint = "0.4"
 urlencoding = "2"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
-keyring = { version = "3", features = ["windows-native"] }
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
 rand = "0.8"
 dirs = "5"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-wasapi = "0.16"
 pinyin = "0.10"
 wana_kana = "4"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+wasapi = "0.16"
 windows = { version = "0.62", features = [
     "Foundation",
     "Media",
@@ -63,6 +63,10 @@ windows = { version = "0.62", features = [
     "Win32_System_WinRT",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Now Playing (MPNowPlayingInfoCenter) + media keys / Control Center (MPRemoteCommandCenter).
+souvlaki = { version = "0.9", default-features = false }
 
 # Optional native librespot integration (enabled by default; cleanly isolated behind feature flag for fast iteration)
 [features]

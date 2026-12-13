@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "license": "MIT",
-  "description": "SYNAPSE — Cognitive Maximalism Windows Desktop Music Player",
+  "description": "SYNAPSE — Cognitive Maximalism Desktop Music Player for Windows and macOS",
   "type": "module",
   "scripts": {
     "dev": "vite",

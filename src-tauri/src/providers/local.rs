@@ -473,6 +473,12 @@ fn dir_has_audio_within_depth_2(dir: &Path) -> bool {
         })
 }
 
+/// Label for `<home>/Music` in the folder picker.
+#[cfg(target_os = "windows")]
+const HOME_MUSIC_LABEL: &str = "Windows Music";
+#[cfg(not(target_os = "windows"))]
+const HOME_MUSIC_LABEL: &str = "Music";
+
 fn detect_music_folders_from_root(
     user_root: &Path,
     existing_folders: &[String],
@@ -484,7 +490,7 @@ fn detect_music_folders_from_root(
         .collect();
 
     let candidates: Vec<(PathBuf, &str, bool)> = vec![
-        (user_root.join("Music"), "Windows Music", false),
+        (user_root.join("Music"), HOME_MUSIC_LABEL, false),
         (
             user_root.join("OneDrive").join("Music"),
             "OneDrive Music",
@@ -502,6 +508,17 @@ fn detect_music_folders_from_root(
         ),
         (user_root.join("Downloads"), "Downloads", true),
     ];
+    // macOS privacy (TCC) guards ~/Downloads and ~/Desktop: even probing inside them pops a
+    // "would like to access files in your Downloads folder" prompt. Detection only offers
+    // ~/Music there; other folders are added through the folder picker, which grants access.
+    #[cfg(target_os = "macos")]
+    let candidates: Vec<(PathBuf, &str, bool)> = candidates
+        .into_iter()
+        .filter(|(path, _, _)| {
+            !path.starts_with(user_root.join("Downloads"))
+                && !path.starts_with(user_root.join("Desktop"))
+        })
+        .collect();
 
     let mut seen_keys: HashSet<String> = HashSet::new();
     let mut detected = Vec::new();
@@ -531,11 +548,15 @@ fn detect_music_folders_from_root(
 
 /// Detects standard user music folders on disk and marks which ones are already indexed in SYNAPSE.
 pub fn detect_default_music_folders(existing_folders: &[String]) -> Vec<DetectedMusicFolder> {
+    #[cfg(target_os = "windows")]
     let root = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
+    // macOS / Linux: the home directory (`~/Music` is the standard music folder).
+    #[cfg(not(target_os = "windows"))]
+    let root = dirs::home_dir().filter(|p| !p.as_os_str().is_empty());
 
     let Some(user_root) = root else {
         return Vec::new();
@@ -689,8 +710,8 @@ mod tests {
 
         let win_music = detected
             .iter()
-            .find(|d| d.label == "Windows Music")
-            .expect("Windows Music detected");
+            .find(|d| d.label == HOME_MUSIC_LABEL)
+            .expect("home Music folder detected");
         assert!(
             win_music.already_added,
             "Normalized case + slash mismatch should mark already_added=true"
@@ -710,11 +731,17 @@ mod tests {
             format!("{}\\", downloads_dir.to_string_lossy().to_lowercase()),
         ];
         let detected_after = detect_music_folders_from_root(&root, &existing_with_dl);
-        let dl_entry = detected_after
-            .iter()
-            .find(|d| d.label == "Downloads")
-            .expect("Downloads detected once audio file exists at depth 2");
-        assert!(dl_entry.already_added);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let dl_entry = detected_after
+                .iter()
+                .find(|d| d.label == "Downloads")
+                .expect("Downloads detected once audio file exists at depth 2");
+            assert!(dl_entry.already_added);
+        }
+        // macOS never probes TCC-protected ~/Downloads during detection.
+        #[cfg(target_os = "macos")]
+        assert!(detected_after.iter().all(|d| d.label != "Downloads"));
 
         // Also smoke-test the public detect_default_music_folders normalization against USERPROFILE/HOME
         if let Ok(profile) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
@@ -730,8 +757,8 @@ mod tests {
                 let live = detect_default_music_folders(&normalized_existing);
                 let live_music = live
                     .iter()
-                    .find(|d| d.label == "Windows Music")
-                    .expect("Live Windows Music folder detected");
+                    .find(|d| d.label == HOME_MUSIC_LABEL)
+                    .expect("Live home Music folder detected");
                 assert!(live_music.already_added);
             }
         }

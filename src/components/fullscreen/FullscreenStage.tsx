@@ -8,6 +8,7 @@ import { bridge } from '../../services/bridge';
 import { audioStreamBridge } from '../../services/audioStream';
 import { ditherField } from '../../services/ditherField';
 import { isLowPerf } from '../../services/perfTier';
+import { isMac, onWindowFullscreenChange } from '../../services/platform';
 import { useVisualizerStore, VISUALIZER_FAMILIES } from '../../stores/visualizerStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useThemeStore } from '../../stores/themeStore';
@@ -175,9 +176,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     };
     syncFs();
     window.addEventListener('resize', syncFs);
+    // macOS reports leaving fullscreen (green button, Ctrl+Cmd+F) only after its animation.
+    const offMacFs = isMac ? onWindowFullscreenChange((fs) => mounted && setIsOsFullscreen(fs)) : undefined;
     return () => {
       mounted = false;
       window.removeEventListener('resize', syncFs);
+      offMacFs?.();
     };
   }, []);
 
@@ -731,7 +735,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           visible={showChrome}
           reduceMotion={reduceMotion}
           controlsOpen={controlsOpen}
-          reserveRight={CAPTION_BTN_W * 3}
+          reserveRight={isMac ? 0 : CAPTION_BTN_W * 3}
           onExit={handleExit}
           onToggleControls={toggleControls}
           onToggleHud={() => setHudVisible(false)}

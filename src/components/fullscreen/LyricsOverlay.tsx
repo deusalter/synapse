@@ -488,6 +488,7 @@ const LyricRow = React.memo(function LyricRow({
               lineHeight: 1.38,
               textShadow: '0 1px 12px rgba(0, 0, 0, 0.6)',
               userSelect: 'text',
+              WebkitUserSelect: 'text',
               transition: 'color 420ms ease',
             }}
           >
@@ -513,6 +514,7 @@ const LyricRow = React.memo(function LyricRow({
               '--lyr-base': baseColor,
               wordBreak: 'break-word',
               userSelect: 'text',
+              WebkitUserSelect: 'text',
             } as React.CSSProperties
           }
         >
@@ -547,6 +549,7 @@ const LyricRow = React.memo(function LyricRow({
               marginTop: 2,
               textShadow: '0 2px 16px rgba(6, 5, 14, 0.6)',
               userSelect: 'text',
+              WebkitUserSelect: 'text',
               transition: 'color 420ms ease',
             }}
           >
@@ -1180,6 +1183,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                       marginTop: 14,
                       textShadow: '0 2px 16px rgba(6, 5, 14, 0.6)',
                       userSelect: 'text',
+                      WebkitUserSelect: 'text',
                     }}
                   >
                     {trimmed}
@@ -1198,6 +1202,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                     lineHeight: textStyle === 'plate' ? 1.62 : 1.42,
                     color: style.activeText,
                     userSelect: 'text',
+                    WebkitUserSelect: 'text',
                   }}
                 >
                   <span>{trimmed}</span>

@@ -1,4 +1,5 @@
 import type { ArtworkMode, ThemeId } from '../types/synapse';
+import { isMac, synapseUrl } from './platform';
 
 export type Rgb01 = [number, number, number];
 
@@ -317,19 +318,22 @@ function isTauriWebView(): boolean {
 
 /**
  * Resolves an artwork URL for safe Canvas2D pixel readback (dithering / OKLab extraction).
- * Inside Tauri on Windows WebView2:
- *  - Rewrites canonical `synapse://art/...` to `http://synapse.localhost/art/...`
- *  - Routes remote `https://` artwork URLs through `http://synapse.localhost/art/proxy?url=...`
+ * Inside Tauri:
+ *  - Windows (WebView2): rewrites canonical `synapse://art/...` to `http://synapse.localhost/art/...`;
+ *    macOS (WKWebView) loads the canonical custom-scheme URL as is.
+ *  - Routes remote `https://` artwork URLs through the `synapse` protocol's `art/proxy?url=...`
+ *    (`http://synapse.localhost/…` on Windows, `synapse://localhost/…` on macOS)
  *    so CDNs lacking CORS headers never taint the 2D canvas.
  */
 export function resolveCanvasArtworkUrl(url: string): string {
   if (!url || !isTauriWebView()) return url;
   if (url.startsWith('synapse://art/')) {
+    if (isMac) return url;
     return `http://synapse.localhost/art/${url.slice('synapse://art/'.length)}`;
   }
   if (url.startsWith('https://')) {
     if (url.startsWith('https://synapse.localhost/')) return url;
-    return `http://synapse.localhost/art/proxy?url=${encodeURIComponent(url)}`;
+    return `${synapseUrl('art/proxy')}?url=${encodeURIComponent(url)}`;
   }
   return url;
 }

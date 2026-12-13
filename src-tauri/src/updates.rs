@@ -22,6 +22,8 @@ pub async fn install_release(
     state: State<'_, Arc<AppState>>,
     version: String,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let restart_handle = app.clone();
     let update = latest(app)
         .await?
         .filter(|u| u.version == version)
@@ -37,5 +39,10 @@ pub async fn install_release(
     state.flush_session();
     update
         .install(bytes)
-        .map_err(|_| "The signed update could not be installed.".into())
+        .map_err(|_| "The signed update could not be installed.")?;
+    // Windows hands off to the NSIS installer, which closes the app. On macOS the new bundle
+    // replaces the old one in place and the running process must relaunch to use it.
+    #[cfg(target_os = "macos")]
+    restart_handle.request_restart();
+    Ok(())
 }

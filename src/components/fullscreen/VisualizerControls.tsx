@@ -7,6 +7,7 @@ import { useVisualizerStore } from '../../stores/visualizerStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { ditherField } from '../../services/ditherField';
+import { isMac } from '../../services/platform';
 import { LyricsStudioSection } from './lyrics/LyricsStudioSection';
 import { LyricSyncRow } from './lyrics/LyricSyncRow';
 
@@ -87,8 +88,13 @@ const DITHER_OPTIONS: Array<{ id: DitherMode; label: string }> = [
 const AUDIO_SOURCE_OPTIONS: Array<{ id: AudioCaptureMode; label: string }> = [
   { id: 'auto', label: 'Auto' },
   { id: 'direct_pcm', label: 'Direct PCM' },
-  { id: 'wasapi_process', label: 'App Audio' },
-  { id: 'wasapi_system', label: 'System' },
+  // WASAPI loopback (app / system capture) exists only on Windows
+  ...(isMac
+    ? []
+    : ([
+        { id: 'wasapi_process', label: 'App Audio' },
+        { id: 'wasapi_system', label: 'System' },
+      ] as Array<{ id: AudioCaptureMode; label: string }>)),
 ];
 
 function rgb01ToHex(rgb: [number, number, number]): string {

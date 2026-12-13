@@ -11,15 +11,15 @@ use uuid::Uuid;
 /// Default verified public Discord Music Application Client ID (overridable via `discord_client_id` in Settings).
 pub const DEFAULT_DISCORD_CLIENT_ID: &str = "1121632048155742288";
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", unix))]
 const OP_HANDSHAKE: u32 = 0;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", unix))]
 const OP_FRAME: u32 = 1;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", unix))]
 const OP_CLOSE: u32 = 2;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", unix))]
 const OP_PING: u32 = 3;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", unix))]
 const OP_PONG: u32 = 4;
 
 enum RpcCommand {
@@ -115,22 +115,74 @@ struct PresenceSignature {
     start_bucket: i64,
 }
 
-#[cfg(target_os = "windows")]
+/// Discord IPC transport: the `\\.\pipe\discord-ipc-N` named pipe on Windows, the
+/// `discord-ipc-N` Unix domain socket in the user's runtime/temp directory on macOS/Linux.
+/// Framing, handshake and activity logic are shared.
+#[cfg(any(target_os = "windows", unix))]
 mod ipc {
     use super::*;
-    use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
 
+    #[cfg(target_os = "windows")]
+    type Conn = std::fs::File;
+    #[cfg(unix)]
+    type Conn = std::os::unix::net::UnixStream;
+
+    /// Candidate endpoints in the order Discord clients probe them.
+    #[cfg(target_os = "windows")]
+    fn candidate_paths() -> Vec<String> {
+        (0..=9).map(|idx| format!(r"\\.\pipe\discord-ipc-{}", idx)).collect()
+    }
+
+    /// macOS puts the socket in `$TMPDIR` (a per-user `/var/folders/...` dir); Linux uses
+    /// `$XDG_RUNTIME_DIR`. Fall back through the usual temp variables, then `/tmp`.
+    #[cfg(unix)]
+    fn candidate_paths() -> Vec<String> {
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        for var in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
+            if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+                let dir = std::path::PathBuf::from(v);
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        let tmp = std::path::PathBuf::from("/tmp");
+        if !dirs.contains(&tmp) {
+            dirs.push(tmp);
+        }
+        let mut out = Vec::with_capacity(dirs.len() * 10);
+        for dir in &dirs {
+            for idx in 0..=9 {
+                out.push(dir.join(format!("discord-ipc-{}", idx)).to_string_lossy().into_owned());
+            }
+        }
+        out
+    }
+
+    #[cfg(target_os = "windows")]
+    fn open_conn(path: &str) -> std::io::Result<Conn> {
+        std::fs::OpenOptions::new().read(true).write(true).open(path)
+    }
+
+    #[cfg(unix)]
+    fn open_conn(path: &str) -> std::io::Result<Conn> {
+        let stream = std::os::unix::net::UnixStream::connect(path)?;
+        // A wedged Discord must not hang the RPC worker forever on a reply read.
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        Ok(stream)
+    }
+
     pub struct DiscordPipe {
-        file: File,
+        file: Conn,
     }
 
     impl DiscordPipe {
         pub fn connect(client_id: &str) -> Result<Self, String> {
             let mut last_err = String::from("no discord-ipc pipe found");
-            for idx in 0..=9 {
-                let pipe_path = format!(r"\\.\pipe\discord-ipc-{}", idx);
-                match OpenOptions::new().read(true).write(true).open(&pipe_path) {
+            for pipe_path in candidate_paths() {
+                match open_conn(&pipe_path) {
                     Ok(file) => {
                         let mut pipe = Self { file };
                         let handshake = json!({
@@ -232,7 +284,7 @@ mod ipc {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", unix))]
 fn worker_loop(
     rx: mpsc::Receiver<RpcCommand>,
     enabled: Arc<AtomicBool>,
@@ -367,7 +419,7 @@ fn worker_loop(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", unix))]
 fn apply_update(
     snapshot: &PlaybackSnapshot,
     client_id: &str,
@@ -444,7 +496,7 @@ fn apply_update(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", unix)))]
 fn worker_loop(
     rx: mpsc::Receiver<RpcCommand>,
     _enabled: Arc<AtomicBool>,

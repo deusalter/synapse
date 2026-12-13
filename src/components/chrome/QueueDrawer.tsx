@@ -28,6 +28,7 @@ import {
   type SurfaceTone,
 } from '../../hooks/useArtworkPalette';
 import { ArtworkPlate, resolveOptimizedArtUrl } from '../visual/ArtworkPlate';
+import { hasPrimaryModifier, shortcutLabel } from '../../services/platform';
 import './QueueDrawer.css';
 
 function formatDuration(ms: number): string {
@@ -250,6 +251,7 @@ const QueueDrawerPanel: React.FC<{ closing: boolean; overStage: boolean; onClose
           right: 0,
           background: overStage ? 'rgba(10, 9, 18, 0.28)' : 'rgba(10, 9, 18, 0.45)',
           backdropFilter: overStage ? undefined : 'blur(3px)',
+          WebkitBackdropFilter: overStage ? undefined : 'blur(3px)',
           zIndex: overStage ? 300 : 79,
         }}
       />
@@ -316,10 +318,10 @@ const QueueDrawerBody: React.FC = () => {
     return () => clearTimeout(timer);
   }, [confirmClear]);
 
-  // Ctrl+Z while the drawer is open undoes the last queue edit (not while typing).
+  // Ctrl+Z (Cmd+Z on macOS) while the drawer is open undoes the last queue edit (not while typing).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
+      if (!hasPrimaryModifier(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
       e.preventDefault();
@@ -425,7 +427,7 @@ const QueueDrawerBody: React.FC = () => {
             className="qd-icon-btn"
             onClick={() => void queueUndo()}
             disabled={queueUndoDepth === 0}
-            title={queueUndoDepth > 0 ? 'Undo last queue change (Ctrl+Z)' : 'Nothing to undo'}
+            title={queueUndoDepth > 0 ? `Undo last queue change (${shortcutLabel('Ctrl+Z', 'Mod+Z')})` : 'Nothing to undo'}
             aria-label="Undo last queue change"
           >
             <Undo2 size={15} />

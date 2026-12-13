@@ -14,6 +14,12 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    // CSS is lowered/prefixed by esbuild for both webviews: WebView2 (Chromium) on Windows and
+    // WKWebView on macOS 13+ (Safari 16.4 baseline). This adds -webkit-backdrop-filter,
+    // -webkit-user-select, -webkit-mask-*, -webkit-background-clip etc. next to the standard
+    // properties (identical in Chromium) and would lower CSS nesting. Inline React styles are
+    // not covered: those carry their -webkit- twins by hand.
+    cssTarget: ['chrome111', 'safari16.4'],
     sourcemap: false,
     rollupOptions: {
       output: {

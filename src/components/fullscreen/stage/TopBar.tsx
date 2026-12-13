@@ -5,6 +5,7 @@ import { bridge } from '../../../services/bridge';
 import { usePlayerStore } from '../../../stores/playerStore';
 import { useNavigationStore } from '../../../stores/navigationStore';
 import { blurThen, chromeStyle } from './stageShared';
+import { isMac } from '../../../services/platform';
 
 export const CAPTION_BTN_W = 44;
 /** Floating window buttons sit this far in from the top-right corner. */
@@ -26,6 +27,8 @@ export const StageWindowControls: React.FC<{
   onToggleFullscreen: () => void;
   onFocusChange: (focused: boolean) => void;
 }> = ({ shown, inBar, height, isOsFullscreen, reduceMotion, onToggleFullscreen, onFocusChange }) => {
+  // macOS keeps its native traffic lights over the stage (they also handle fullscreen).
+  if (isMac) return null;
   const buttons = [
     {
       label: 'Minimize',
@@ -126,7 +129,13 @@ export const StageTopBar: React.FC<{
     onMouseEnter={() => onHoverChange(true)}
     onMouseLeave={() => onHoverChange(false)}
     className={`fs-bar fs-bar--${theme}`}
-    style={{ padding: `0 ${10 + reserveRight}px 0 10px`, ...chromeStyle(visible, reduceMotion, -6) }}
+    style={{
+      // macOS: keep the back button clear of the traffic lights (the inset collapses in fullscreen).
+      padding: isMac
+        ? `0 ${10 + reserveRight}px 0 max(10px, var(--mac-traffic-inset, 0px))`
+        : `0 ${10 + reserveRight}px 0 10px`,
+      ...chromeStyle(visible, reduceMotion, -6),
+    }}
   >
     <button
       type="button"

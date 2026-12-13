@@ -1,6 +1,8 @@
 import React, { useLayoutEffect, useRef } from 'react';
 import { create } from 'zustand';
 import { usePlayerStore } from '../../stores/playerStore';
+import { isMac } from '../../services/platform';
+import { createWheelStepper } from '../../services/wheelSteps';
 
 /* ============================================================================
    SEEK ASSIST
@@ -50,6 +52,7 @@ const WHEEL_STEP_PX = 100;
 const WHEEL_SEEK_MS = 5000;
 let wheelAccum = 0;
 let wheelResetTimer: ReturnType<typeof setTimeout> | null = null;
+const macSeekWheel = createWheelStepper(80, 160);
 
 /** Wheel over any scrubber: up / right = forward 5s per notch, down / left = back. */
 export function wheelSeek(e: React.WheelEvent<HTMLElement>): void {
@@ -60,6 +63,15 @@ export function wheelSeek(e: React.WheelEvent<HTMLElement>): void {
   const horizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
   const raw = horizontal ? e.deltaX : -e.deltaY;
   const px = e.deltaMode === 1 ? raw * 40 : e.deltaMode === 2 ? raw * 400 : raw;
+  if (isMac) {
+    // Trackpad swipes + momentum: a few 5 s steps per flick, never a full-track scrub.
+    const step = macSeekWheel(px, e.ctrlKey);
+    if (step === 0) return;
+    const target = Math.max(0, Math.min(durationMs - 250, player.positionMs + step * WHEEL_SEEK_MS));
+    void player.seek(target);
+    useSeekHoverStore.setState((s) => (s.visible ? { ms: target } : s));
+    return;
+  }
   wheelAccum += px;
   if (wheelResetTimer) clearTimeout(wheelResetTimer);
   wheelResetTimer = setTimeout(() => {

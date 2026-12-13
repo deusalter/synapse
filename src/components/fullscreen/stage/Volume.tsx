@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { usePlayerStore } from '../../../stores/playerStore';
 import { player, speakerIcon, useEffectivelyMuted, type StageWorld } from './stageShared';
+import { volumeWheelStep } from '../../../services/wheelSteps';
 
 interface VolumeSkin {
   /** line: continuous track · segments: LED blocks · fader: recessed groove with a cap */
@@ -200,7 +201,8 @@ export const SteppedVolumeControl: React.FC<{
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      player.setVolume(roundLevel(levelRef.current + (e.deltaY < 0 ? 1 : -1) * VOLUME_KEY_STEP));
+      const step = volumeWheelStep(e);
+      if (step !== 0) player.setVolume(roundLevel(levelRef.current + step * VOLUME_KEY_STEP));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -432,7 +434,10 @@ export const PopoverVolumeButton: React.FC<{ buttonStyle: React.CSSProperties }>
         }}
         aria-label={muted ? 'Unmute' : 'Mute'}
         title={muted ? 'Unmute (M)' : 'Mute (M)'}
-        onWheel={(e) => player.setVolume(roundLevel(level + (e.deltaY < 0 ? 0.05 : -0.05)))}
+        onWheel={(e) => {
+          const step = volumeWheelStep(e);
+          if (step !== 0) player.setVolume(roundLevel(level + step * 0.05));
+        }}
         style={buttonStyle}
       >
         <SpeakerIcon size={12} />

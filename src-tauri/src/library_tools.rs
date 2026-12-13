@@ -256,6 +256,12 @@ fn normalize_lexically(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// `C:\...`, `C:/...` or `C:...`: a Windows drive path.
+fn has_drive_letter(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
 fn looks_like_network_path(s: &str) -> bool {
     s.starts_with("\\\\") || s.starts_with("//") || s.starts_with("\\/") || s.starts_with("/\\")
 }
@@ -532,8 +538,10 @@ fn parse_json_playlist(text: &str, base_dir: Option<&Path>) -> Result<ParsedPlay
             "local" => {
                 if let Some(rel) = t.relative_path.as_deref() {
                     // A relative entry must stay relative: never let it carry an absolute path.
+                    // `C:\...` is not absolute to a macOS/Linux `Path`, so check its shape there.
                     let p = Path::new(rel);
-                    if !p.is_absolute() && !p.has_root() && uri_scheme(rel).is_none() {
+                    let foreign_drive = cfg!(not(windows)) && has_drive_letter(rel);
+                    if !p.is_absolute() && !p.has_root() && uri_scheme(rel).is_none() && !foreign_drive {
                         locations.push(classify_location(rel, base_dir));
                     }
                 }

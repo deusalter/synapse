@@ -5,6 +5,7 @@ import { isTauriRuntime } from '../../services/bridge';
 import { actions, autoCheck, bind, checkUpdate, installUpdate, refreshDesktop, setPrivate, setTimer, useDesktop, type Action } from '../../services/desktop';
 import { usePlayerStore } from '../../stores/playerStore';
 import { getPerfPref, setPerfPref, type PerfPref } from '../../services/perfTier';
+import { formatMacShortcut, isMac } from '../../services/platform';
 import './DesktopSettings.css';
 
 const native = isTauriRuntime();
@@ -32,7 +33,9 @@ export function ListeningSettings() {
   return <div className="desktop-options">
     <div className="desktop-row">
       <div><strong><EyeOff/>Private listening</strong>
-        <p>Pause history, queue restoration updates, social sharing and Windows media details. Streaming services still receive playback requests.</p></div>
+        <p>{isMac
+          ? 'Pause history, queue restoration updates, social sharing and Now Playing details in Control Center. Streaming services still receive playback requests.'
+          : 'Pause history, queue restoration updates, social sharing and Windows media details. Streaming services still receive playback requests.'}</p></div>
       <button type="button" role="switch" aria-label="Private listening" aria-checked={!!status?.private} className={'btn ' + (status?.private ? 'btn--active' : '')}
         disabled={!status || busy} onClick={() => void save(setPrivate(!status?.private))}>{status?.private ? 'On' : 'Off'}</button>
     </div>
@@ -62,10 +65,16 @@ export function GlobalKeys() {
       e.stopImmediatePropagation();
       if (e.key === 'Escape') { setCapture(null); return; }
       if (['Control','Alt','Shift','Meta'].includes(e.key) || e.repeat) return;
+      if (isMac) {
+        // macOS: Cmd is stored as CmdOrCtrl (global-hotkey maps it to Super on macOS), Option as Alt.
+        if (!(e.metaKey || e.ctrlKey || e.altKey) || !/^(Key[A-Z]|Digit[0-9]|Arrow(Left|Right|Up|Down)|Space|F([1-9]|1[0-2]))$/.test(e.code)) {
+          setMessage('Hold ⌘, ⌃ or ⌥ and press a letter, number, arrow, Space or function key.'); return;
+        }
+      } else
       if (!(e.ctrlKey || e.altKey) || e.metaKey || !/^(Key[A-Z]|Digit[0-9]|Arrow(Left|Right|Up|Down)|Space|F([1-9]|1[0-2]))$/.test(e.code)) {
         setMessage('Hold Ctrl or Alt and press a letter, number, arrow, Space or function key.'); return;
       }
-      const key = [e.ctrlKey && 'Ctrl',e.altKey && 'Alt',e.shiftKey && 'Shift',e.code.replace(/^(Key|Digit)/,'')].filter(Boolean).join('+');
+      const key = [isMac && e.metaKey && 'CmdOrCtrl',e.ctrlKey && 'Ctrl',e.altKey && 'Alt',e.shiftKey && 'Shift',e.code.replace(/^(Key|Digit)/,'')].filter(Boolean).join('+');
       setCapture(null);
       setMessage('');
       void bind(capture,key).catch(e => setMessage(String(e)));
@@ -75,12 +84,16 @@ export function GlobalKeys() {
   },[capture]);
   return <div className="desktop-options">
     <strong><Keyboard/>Global shortcuts</strong>
-    <p>{native ? 'Control Synapse while working in another app. Hold Ctrl or Alt and press a key. Escape cancels.' : 'Shortcuts are previewed here. Windows registration requires the desktop app.'}</p>
+    <p>{native
+      ? isMac
+        ? 'Control Synapse while working in another app. Hold ⌘, ⌃ or ⌥ and press a key. Escape cancels.'
+        : 'Control Synapse while working in another app. Hold Ctrl or Alt and press a key. Escape cancels.'
+      : 'Shortcuts are previewed here. Windows registration requires the desktop app.'}</p>
     <div className="desktop-keys">
       {(Object.keys(actions) as Action[]).map(a => <div className="desktop-row" key={a}><span>{actions[a]}</span>
         <div className="desktop-controls">
           <button className="btn" aria-label={'Set shortcut for ' + actions[a]} onBlur={() => setCapture(null)} onClick={() => {setCapture(a);setMessage('');}}>
-            {capture === a ? 'Press keys…' : bindings[a] || 'Assign'}</button>
+            {capture === a ? 'Press keys…' : (bindings[a] && isMac ? formatMacShortcut(bindings[a]) : bindings[a]) || 'Assign'}</button>
           {bindings[a] && <button className="btn" aria-label={'Clear ' + actions[a]} onClick={() => void bind(a,'').catch(error)}>Clear</button>}
         </div>
       </div>)}
@@ -108,7 +121,7 @@ export function SystemSettings() {
     </div>
     <div className="desktop-options">
       <div className="desktop-row"><div><strong><Download/>Signed updates</strong>
-        <p>{native ? 'Check daily for a new Windows release. You choose when to install and restart.' : 'Available in the Windows app.'}</p></div>
+        <p>{native ? `Check daily for a new ${isMac ? 'Mac' : 'Windows'} release. You choose when to install and restart.` : 'Available in the Windows app.'}</p></div>
         <div className="desktop-controls"><button className={'btn ' + (checkAuto ? 'btn--active' : '')} role="switch" aria-checked={checkAuto} disabled={!native} onClick={() => autoCheck(!checkAuto)}>Daily checks {checkAuto ? 'on' : 'off'}</button>
         <button className="btn" disabled={!native || checking} onClick={() => void checkUpdate()}>Check now</button></div>
       </div>

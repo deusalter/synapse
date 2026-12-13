@@ -1,4 +1,6 @@
 import { hideSeekHover, showSeekHover, wheelSeek } from './SeekAssist';
+import { volumeWheelStep } from '../../services/wheelSteps';
+import { shortcutLabel } from '../../services/platform';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -435,7 +437,9 @@ const SidebarVolumeBar: React.FC = React.memo(() => {
       <div
         title={`Volume ${Math.round(effectiveVolume * 100)}%`}
         onWheel={(e) => {
-          const delta = e.deltaY < 0 ? 0.05 : -0.05;
+          const step = volumeWheelStep(e);
+          if (step === 0) return;
+          const delta = step * 0.05;
           const baseVol = muted ? 0 : volume;
           void setVolume(Math.max(0, Math.min(1, Math.round((baseVol + delta) * 100) / 100)));
         }}
@@ -1282,7 +1286,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
               type="button"
               onClick={() => void prev()}
               aria-label="Previous Track"
-              title="Previous (Shift+Left)"
+              title={`Previous (${shortcutLabel('Shift+Left', 'Shift+Left')})`}
               className="btn"
               style={{ height: 34, padding: 0 }}
             >
@@ -1312,7 +1316,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
               type="button"
               onClick={() => void next()}
               aria-label="Next Track"
-              title="Next (Shift+Right)"
+              title={`Next (${shortcutLabel('Shift+Right', 'Shift+Right')})`}
               className="btn"
               style={{ height: 34, padding: 0 }}
             >

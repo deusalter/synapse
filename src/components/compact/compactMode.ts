@@ -8,6 +8,7 @@ import {
   PhysicalSize,
 } from '@tauri-apps/api/window';
 import { isTauriRuntime } from '../../services/bridge';
+import { isMac } from '../../services/platform';
 import {
   layoutForSize,
   MIN_SIZE,
@@ -142,8 +143,47 @@ async function currentLogicalRect(): Promise<Rect | null> {
   }
 }
 
+/**
+ * macOS: the main window has native decorations with an overlay title bar, so the
+ * traffic lights would float over the mini player. Compact modes drop the frame
+ * (borderless, still resizable and shadowed) and leaving them puts the overlay
+ * title bar back: re-enabling decorations restores a plain titled window, and the
+ * overlay style re-adds the transparent bar and full-size content view.
+ * Needs core:window:allow-set-decorations (+ allow-set-title-bar-style); without
+ * them the calls fail quietly and the traffic lights simply stay visible.
+ */
+async function setMacFrame(framed: boolean): Promise<void> {
+  if (!isMac) return;
+  const win = getCurrentWindow();
+  await win.setDecorations(framed).catch(() => {});
+  if (framed) await win.setTitleBarStyle('overlay').catch(() => {});
+}
+
+/**
+ * macOS animates leaving fullscreen (and un-zooming) for up to about a second and
+ * reports the old size meanwhile; wait for the new size to land before reading it.
+ */
+async function settleMacWindow(before: { width: number; height: number }): Promise<void> {
+  if (!isMac) return;
+  const win = getCurrentWindow();
+  let last = before;
+  let stable = 0;
+  for (let i = 0; i < 30; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const size = await win.innerSize().catch(() => last);
+    const changed = size.width !== before.width || size.height !== before.height;
+    if (size.width === last.width && size.height === last.height) {
+      if (changed && ++stable >= 2) return;
+    } else {
+      stable = 0;
+    }
+    last = size;
+  }
+}
+
 async function applyCompactGeometry(mode: CompactMode, layout: MiniLayout, prefs: Prefs, useRemembered: boolean) {
   const win = getCurrentWindow();
+  await setMacFrame(false);
   const screen = await workArea();
   const rect = resolveCompactRect(mode, layout, useRemembered ? readRect(mode) : null, screen?.area ?? null);
   const min = MIN_SIZE[mode];
@@ -213,6 +253,7 @@ export const useCompactMode = create<CompactState>((set, get) => {
               ]);
               if (fullscreen) await win.setFullscreen(false);
               if (maximized) await win.unmaximize();
+              if (fullscreen || maximized) await settleMacWindow(size);
               // Fullscreen/maximized report the screen-filling size; the restore
               // bounds are re-read once the window has dropped back to normal.
               const [pos2, size2] =
@@ -324,6 +365,7 @@ async function restoreNormalWindow(s: NormalSnapshot | null): Promise<void> {
   const win = getCurrentWindow();
   await win.setAlwaysOnTop(false).catch(() => {});
   await win.setShadow(true).catch(() => {});
+  await setMacFrame(true);
   await win.setMinSize(new LogicalSize(NORMAL_MIN_SIZE.w, NORMAL_MIN_SIZE.h));
   if (s) {
     await win.setSize(new PhysicalSize(s.w, s.h));

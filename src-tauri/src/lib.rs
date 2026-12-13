@@ -235,10 +235,12 @@ pub fn run() {
                 };
 
                 // Handle synapse://art/local/<filename> or http(s)://synapse.localhost/art/local/<filename>
+                // (Windows/WebView2), and synapse://localhost/art/local/<filename> (macOS/WKWebView).
                 if let Some(rest) = uri
                     .strip_prefix("http://synapse.localhost/art/local/")
                     .or_else(|| uri.strip_prefix("https://synapse.localhost/art/local/"))
                     .or_else(|| uri.strip_prefix("synapse://art/local/"))
+                    .or_else(|| uri.strip_prefix("synapse://localhost/art/local/"))
                 {
                     let clean = rest
                         .split('?')
@@ -426,6 +428,20 @@ pub fn run() {
                     } else {
                         warn!("Windows WinRT SMTC unavailable; continuing without OS overlay");
                     }
+                }
+            }
+
+            // macOS: Now Playing + MPRemoteCommandCenter (media keys, Control Center, AirPods)
+            #[cfg(target_os = "macos")]
+            {
+                let st_np = Arc::clone(&app_state_setup);
+                let active = app_state_setup
+                    .integrations
+                    .attach_now_playing(app.handle().clone(), move |cmd| {
+                        st_np.handle_smtc_command(cmd);
+                    });
+                if !active {
+                    warn!("macOS Now Playing unavailable; continuing without media keys");
                 }
             }
 

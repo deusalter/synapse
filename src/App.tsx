@@ -17,6 +17,7 @@ import type { LibraryTab } from './components/views/LibraryView';
 import { SeekHoverBubble } from './components/chrome/SeekAssist';
 import { useCompactMode } from './components/compact/compactMode';
 import { isLowPerf } from './services/perfTier';
+import { hasPrimaryModifier, isMac, shortcutLabel } from './services/platform';
 
 // Only the shell and Discover are needed for first paint; everything else loads on first use.
 const loadStage = () => import('./components/fullscreen/FullscreenStage');
@@ -379,7 +380,7 @@ export default function App() {
         if (
           e.key === 'F11' ||
           e.altKey ||
-          ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') ||
+          (hasPrimaryModifier(e) && e.key.toLowerCase() === 'k') ||
           (!editable && ['/', 'f', 'q'].includes(e.key.toLowerCase()))
         ) {
           return;
@@ -394,10 +395,28 @@ export default function App() {
       }
 
       // Ctrl+K / Cmd+K always toggles Command Palette
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (hasPrimaryModifier(e) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         nav.toggleCommandPalette();
         return;
+      }
+
+      // macOS: Cmd+, opens Settings; Cmd+[ / Cmd+] go back / forward (Finder, Safari, Music).
+      // Every other Cmd shortcut (Q, W, H, M, C, V, X, A, Z, Ctrl+Cmd+F) is left to the system menu.
+      if (isMac && !compact && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (e.key === ',') {
+          e.preventDefault();
+          if (nav.commandPaletteOpen) nav.setCommandPalette(false);
+          if (nav.fullscreenOpen) nav.setFullscreen(false);
+          nav.openSettings();
+          return;
+        }
+        if (!editable && (e.key === '[' || e.key === ']')) {
+          e.preventDefault();
+          if (e.key === '[') nav.goBack();
+          else nav.goForward();
+          return;
+        }
       }
 
       // Escape dismisses topmost overlay (CommandPalette -> QueueDrawer -> Fullscreen)
@@ -622,7 +641,7 @@ export default function App() {
                       type="button"
                       onClick={goBack}
                       className="os-gadget-btn"
-                      title="Back (Alt+Left)"
+                      title={`Back (${shortcutLabel('Alt+Left', 'Mod+[')})`}
                       aria-label="Back"
                     >
                       <ArrowLeft size={10} />
@@ -739,6 +758,7 @@ export default function App() {
             padding: 28,
             background: 'color-mix(in srgb, var(--bg-void) 76%, transparent)',
             backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
           }}
         >
           <div

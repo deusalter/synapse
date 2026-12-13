@@ -18,6 +18,17 @@ use crate::models::{
 use crate::providers::spotify::{SessionHealth, KV_SPOTIFY_LAST_SYNC_KEY};
 
 const SPOTIFY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How far the audio you hear trails librespot's reported position: the Spotify sink keeps
+/// ~150 ms queued in its ring (platform-independent, see `SynapseTapSink::write`) plus the
+/// OS output buffer. WASAPI shared mode buffers ~20-30 ms; CoreAudio's default IO buffer
+/// (512 frames) is ~10 ms, so macOS trails slightly less. Lyrics sync subtracts this.
+#[cfg(target_os = "windows")]
+const SPOTIFY_HEARD_LATENCY_MS: u64 = 150;
+#[cfg(target_os = "macos")]
+const SPOTIFY_HEARD_LATENCY_MS: u64 = 140;
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const SPOTIFY_HEARD_LATENCY_MS: u64 = 150;
 use crate::providers::{local, ProviderHub};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -253,8 +264,8 @@ impl AppState {
                             }
                         }
                         PlayerEvent::Playing { position_ms, .. } => {
-                            // Compensate ~150ms Windows CPAL/WASAPI output sink latency so lyrics match heard audio
-                            let heard_ms = (position_ms as u64).saturating_sub(150);
+                            // Compensate sink ring + OS output latency so lyrics match heard audio
+                            let heard_ms = (position_ms as u64).saturating_sub(SPOTIFY_HEARD_LATENCY_MS);
                             let mut broadcast_snap = None;
                             if let Ok(mut rt) = st.runtime.lock() {
                                 if rt.backend == ActiveBackend::Spotify {
@@ -290,7 +301,7 @@ impl AppState {
                         PlayerEvent::PositionCorrection { position_ms, .. }
                         | PlayerEvent::PositionChanged { position_ms, .. }
                         | PlayerEvent::Seeked { position_ms, .. } => {
-                            let heard_ms = (position_ms as u64).saturating_sub(150);
+                            let heard_ms = (position_ms as u64).saturating_sub(SPOTIFY_HEARD_LATENCY_MS);
                             let mut broadcast_snap = None;
                             if let Ok(mut rt) = st.runtime.lock() {
                                 if rt.backend == ActiveBackend::Spotify {
@@ -1896,7 +1907,8 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        let mut cmd = std::process::Command::new("open");
+        // Absolute path: a Finder/Dock-launched app gets a minimal PATH.
+        let mut cmd = std::process::Command::new("/usr/bin/open");
         if target.is_file() {
             cmd.arg("-R");
         }

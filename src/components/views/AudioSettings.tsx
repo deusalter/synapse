@@ -25,6 +25,7 @@ import {
   peakBoostDb,
 } from './audioSettingsModel';
 import './AudioSettings.css';
+import { isMac } from '../../services/platform';
 
 const RESAMPLER_OPTIONS: Array<{ id: ResamplerQuality; title: string; spec: string }> = [
   { id: 'high', title: 'High', spec: '64-tap sinc · cleanest' },
@@ -298,7 +299,7 @@ export const AudioSettings: React.FC = () => {
             onChange={(e) => update((s) => ({ ...s, outputDevice: e.target.value || null }))}
             data-audio-device
           >
-            <option value="">System default (follows Windows)</option>
+            <option value="">{isMac ? 'System default output' : 'System default (follows Windows)'}</option>
             {devices.map((d) => (
               <option key={d.name} value={d.name}>
                 {d.name}
@@ -329,12 +330,15 @@ export const AudioSettings: React.FC = () => {
           label="Pause when headphones disconnect"
           hint="Off: playback moves to the next available device. Either way it switches back when a chosen device reconnects."
         />
+        {/* WASAPI exclusive mode is Windows-only; Core Audio output on macOS is always shared. */}
+        {!isMac && (
         <Toggle
           checked={settings.exclusiveMode}
           onChange={(v) => update((s) => ({ ...s, exclusiveMode: v }))}
           label="Exclusive mode (WASAPI)"
           hint="Takes over the device and plays at the file's own sample rate when the hardware supports it. Other apps go silent while Synapse plays. Falls back to shared mode if the device refuses."
         />
+        )}
       </section>
 
       <section className="aus-card" aria-labelledby="aus-quality">

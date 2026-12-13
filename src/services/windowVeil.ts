@@ -1,3 +1,5 @@
+import { isMac } from './platform';
+
 // Masks OS window state changes (fullscreen on/off, maximize/restore).
 //
 // Those changes resize the window in one jump and the page reflows mid-frame,
@@ -75,7 +77,9 @@ function waitForResize(timeoutMs: number): Promise<void> {
 }
 
 export function withWindowVeil<T>(change: () => Promise<T>): Promise<T> {
-  if (typeof document === 'undefined' || prefersReducedMotion()) return change();
+  // macOS animates zoom and fullscreen itself (fullscreen snapshots the window
+  // into its own Space), so an opaque veil would only show up in that animation.
+  if (typeof document === 'undefined' || prefersReducedMotion() || isMac) return change();
 
   const run = async (): Promise<T> => {
     const el = ensureVeil();

@@ -470,7 +470,7 @@ mod win_impl {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn effective_timeline_duration_ms(snapshot_duration_ms: u64, track_duration_ms: u64) -> u64 {
+pub(super) fn effective_timeline_duration_ms(snapshot_duration_ms: u64, track_duration_ms: u64) -> u64 {
     if snapshot_duration_ms > 0 {
         snapshot_duration_ms
     } else {
@@ -479,7 +479,7 @@ fn effective_timeline_duration_ms(snapshot_duration_ms: u64, track_duration_ms: 
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn is_remote_http_art_url(url_str: &str) -> bool {
+pub(super) fn is_remote_http_art_url(url_str: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url_str) else {
         return false;
     };
@@ -517,7 +517,7 @@ fn is_remote_http_art_url(url_str: &str) -> bool {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn resolve_local_art_path(
+pub(super) fn resolve_local_art_path(
     artwork_ref: &str,
     art_cache_dir: Option<&std::path::Path>,
 ) -> Option<PathBuf> {
@@ -525,9 +525,11 @@ fn resolve_local_art_path(
         .strip_prefix("http://synapse.localhost/art/local/")
         .or_else(|| artwork_ref.strip_prefix("https://synapse.localhost/art/local/"))
         .or_else(|| artwork_ref.strip_prefix("synapse://art/local/"))
+        .or_else(|| artwork_ref.strip_prefix("synapse://localhost/art/local/"))
         .or_else(|| artwork_ref.strip_prefix("http://synapse.localhost/art/"))
         .or_else(|| artwork_ref.strip_prefix("https://synapse.localhost/art/"))
         .or_else(|| artwork_ref.strip_prefix("synapse://art/"))
+        .or_else(|| artwork_ref.strip_prefix("synapse://localhost/art/"))
     {
         let without_query = rel.split('?').next().unwrap_or(rel);
         let clean = without_query.trim_start_matches('/');
@@ -585,6 +587,7 @@ mod tests {
             "https://synapse.localhost/art/local/cover123.jpg",
             "synapse://art/local/cover123.jpg",
             "synapse://art/cover123.jpg",
+            "synapse://localhost/art/local/cover123.jpg",
             "http://synapse.localhost/art/local/cover123.jpg?v=1",
         ] {
             assert_eq!(

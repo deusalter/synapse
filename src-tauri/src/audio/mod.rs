@@ -147,6 +147,15 @@ impl AudioEngine {
     }
 
     pub fn set_capture_mode(&self, mode: AudioCaptureMode) -> String {
+        // WASAPI loopback only exists on Windows: elsewhere the direct PCM tap is the only
+        // source, so don't attempt (and warn about) a capture that cannot start.
+        #[cfg(not(target_os = "windows"))]
+        let mode = match mode {
+            AudioCaptureMode::WasapiProcess | AudioCaptureMode::WasapiSystem => {
+                AudioCaptureMode::DirectPcm
+            }
+            other => other,
+        };
         // Stop any currently running WASAPI loopback thread cleanly before switching
         let old_wasapi = {
             if let Ok(mut st) = self.capture.lock() {

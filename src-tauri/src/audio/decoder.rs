@@ -21,6 +21,26 @@ use crate::audio::dsp::{DspEngine, PcmTapHandle};
 
 const PLAYBACK_RING_FLOATS: usize = 16_384; // ~170ms @ 48kHz stereo for snappy start & seek
 
+#[cfg(target_os = "windows")]
+const HTTP_USER_AGENT: &str = "SYNAPSE/0.1 (Windows; AudioEngine)";
+#[cfg(target_os = "macos")]
+const HTTP_USER_AGENT: &str = "SYNAPSE/0.1 (macOS; AudioEngine)";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const HTTP_USER_AGENT: &str = "SYNAPSE/0.1 (Linux; AudioEngine)";
+
+// Decode-thread back-off while the playback ring is full / while paused. Every timer wake-up
+// costs battery on a MacBook; the ring holds >= 40 ms even at 192 kHz, so a 6 ms back-off when
+// full cannot underrun, and 15 ms while paused only delays resume by a frame. Windows keeps
+// its original timings.
+#[cfg(target_os = "macos")]
+const RING_FULL_BACKOFF: Duration = Duration::from_millis(6);
+#[cfg(not(target_os = "macos"))]
+const RING_FULL_BACKOFF: Duration = Duration::from_millis(2);
+#[cfg(target_os = "macos")]
+const PAUSED_BACKOFF: Duration = Duration::from_millis(15);
+#[cfg(not(target_os = "macos"))]
+const PAUSED_BACKOFF: Duration = Duration::from_millis(3);
+
 /// Stereo resampler for the decode loop. Wraps the shared sinc/linear resampler, follows
 /// the live resampler-quality setting, and, when bound to an output host, always targets
 /// the device's current rate (it can change when the output reopens on another device).
@@ -439,7 +459,7 @@ pub(super) fn download_http_audio(url: &str) -> Result<(Vec<u8>, Option<String>)
 
             rt.block_on(async move {
                 let client = reqwest::Client::builder()
-                    .user_agent("SYNAPSE/0.1 (Windows; AudioEngine)")
+                    .user_agent(HTTP_USER_AGENT)
                     .timeout(Duration::from_secs(30))
                     .build()
                     .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
@@ -836,7 +856,7 @@ fn run_playback_worker(
 
         // Wait briefly while paused so we don't spin CPU or overflow buffer
         if shared.is_paused.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(3));
+            thread::sleep(PAUSED_BACKOFF);
             continue;
         }
 
@@ -919,7 +939,7 @@ fn run_playback_worker(
             }
             let avail = producer.slots() & !1;
             if avail == 0 {
-                thread::sleep(Duration::from_millis(2));
+                thread::sleep(RING_FULL_BACKOFF);
                 continue;
             }
             let n = (resampled_buf.len() - offset).min(avail) & !1;

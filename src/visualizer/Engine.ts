@@ -1,5 +1,6 @@
 import type { DitherMode, VisualizerFamily, VisualizerPalette } from '../types/synapse';
 import { isLowPerf, onPerfChange } from '../services/perfTier';
+import { isMac } from '../services/platform';
 import {
   type FiveStopPalette,
   VISUALIZER_PALETTES,
@@ -72,6 +73,11 @@ const DITHER_MODE_INDEX: Record<DitherMode, number> = { bayer8: 0, bluenoise: 1,
  * its 2-CSS-px cells stay the same size), cap at ~30 fps, and run fewer simulation / raymarch steps.
  */
 const LOW_RENDER_SCALE = 0.5;
+/**
+ * Retina Macs report DPR 2, i.e. 4x the pixels of a 1x Windows panel for the same window; the
+ * full-screen shaders don't need that, so macOS renders at most 1.25 device px per CSS px.
+ */
+const MAX_RENDER_DPR = isMac ? 1.25 : 2;
 const LOW_MIN_FRAME_MS = 1000 / 30 - 4; // a little slack so a 60 Hz display renders every other vsync
 const QUALITY = {
   full: { morphWarmup: 144, morphSubsteps: 4, jacobiSteps: 6, raySteps: 48 },
@@ -546,7 +552,7 @@ export class SynapseVisualizerEngine {
     if (!gl || this.contextLost || this.isDisposed) return;
 
     // Low-power mode skips device-pixel-ratio supersampling and renders below CSS resolution
-    const scale = this.lowPower ? LOW_RENDER_SCALE : clamp(window.devicePixelRatio || 1, 1, 2);
+    const scale = this.lowPower ? LOW_RENDER_SCALE : clamp(window.devicePixelRatio || 1, 1, MAX_RENDER_DPR);
     // Layout size (clientWidth) ignores CSS transforms, so the stage's scale-in/out
     // animations never resize the backing store mid-transition.
     const cssW = Math.max(1, Math.floor(this.canvas.clientWidth || 1280));

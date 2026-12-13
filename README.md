@@ -121,7 +121,7 @@ Most players are a list of files with a play button, or a web app locked to one 
 
 **Windows:** grab the latest installer from **[Releases](https://github.com/deusalter/synapse/releases/latest)** and run `SYNAPSE_<version>_x64-setup.exe`. No admin rights needed. The app isn't code-signed yet, so Windows SmartScreen will warn you: choose **More info → Run anyway**.
 
-**macOS:** download `SYNAPSE_<version>_universal.dmg` from the same page, open it and drag SYNAPSE into Applications. The app isn't notarized, so macOS blocks the first launch. Open **System Settings → Privacy & Security** and choose **Open Anyway** (on macOS 15 and later, right-click → Open no longer gets around it), or run this in Terminal:
+**macOS:** download `SYNAPSE_<version>_universal.dmg` from the **[Mac release](https://github.com/deusalter/synapse/releases/tag/v0.1.0-beta-mac)**, open it and drag SYNAPSE into Applications. The app isn't notarized, so macOS blocks the first launch. Open **System Settings → Privacy & Security** and choose **Open Anyway** (on macOS 15 and later, right-click → Open no longer gets around it), or run this in Terminal:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SYNAPSE.app

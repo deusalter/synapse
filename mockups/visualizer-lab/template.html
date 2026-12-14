@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Synapse visualizer lab</title>
+<style>
+  :root {
+    --ink: #f2ece0;
+    --dim: rgba(242, 236, 224, 0.56);
+    --faint: rgba(242, 236, 224, 0.16);
+    --panel: rgba(9, 8, 11, 0.72);
+    --accent: #ffa32a;
+    --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+    --serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: #060507; color: var(--ink); font: 11px/1.45 var(--mono); overflow: hidden; }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+  .hud { position: fixed; z-index: 2; transition: opacity 0.25s; }
+  body.clean .hud { opacity: 0; pointer-events: none; }
+
+  #title { left: 28px; top: 24px; max-width: 420px; text-shadow: 0 1px 14px rgba(0, 0, 0, 0.9); }
+  #title .eyebrow { letter-spacing: 0.22em; text-transform: uppercase; color: var(--dim); font-size: 10px; }
+  #name { font: italic 400 54px/1 var(--serif); margin: 10px 0 10px; letter-spacing: -0.01em; }
+  #pitch { color: var(--ink); font-size: 12px; max-width: 360px; margin: 0 0 12px; }
+  #slot { display: inline-block; border: 1px solid var(--faint); padding: 2px 8px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.14em; font-size: 9px; }
+  #reacts { list-style: none; padding: 0; margin: 14px 0 0; }
+  #reacts li { display: grid; grid-template-columns: 76px 1fr; gap: 10px; padding: 3px 0; border-top: 1px solid var(--faint); }
+  #reacts b { font-weight: 400; color: var(--accent); text-transform: uppercase; letter-spacing: 0.12em; font-size: 9px; padding-top: 1px; }
+  #reacts span { color: var(--dim); }
+
+  #panel { right: 20px; top: 20px; width: 268px; background: var(--panel); border: 1px solid var(--faint); padding: 14px 14px 10px; backdrop-filter: blur(14px); }
+  #panel h2 { font: inherit; text-transform: uppercase; letter-spacing: 0.2em; font-size: 9px; color: var(--dim); margin: 12px 0 6px; }
+  #panel h2:first-child { margin-top: 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { border: 1px solid var(--faint); padding: 3px 7px; color: var(--dim); font-size: 10px; }
+  .chip:hover { color: var(--ink); border-color: var(--dim); }
+  .chip.on { color: #0a080c; background: var(--ink); border-color: var(--ink); }
+  .chip--swatch { display: flex; padding: 0; height: 20px; width: 44px; }
+  .chip--swatch i { flex: 1; }
+  .chip--swatch.on { outline: 1px solid var(--ink); outline-offset: 2px; }
+  .slider { display: grid; grid-template-columns: 70px 1fr 34px; align-items: center; gap: 8px; color: var(--dim); height: 20px; }
+  .slider em { font-style: normal; text-align: right; color: var(--ink); }
+  input[type="range"] { appearance: none; height: 1px; background: var(--dim); width: 100%; margin: 0; }
+  input[type="range"]::-webkit-slider-thumb { appearance: none; width: 7px; height: 13px; background: var(--ink); border: 0; }
+  #covers { display: flex; gap: 5px; flex-wrap: wrap; }
+  .cover { width: 38px; height: 38px; border: 1px solid var(--faint); opacity: 0.6; }
+  .cover canvas { width: 100%; height: 100%; display: block; }
+  .cover.on { opacity: 1; border-color: var(--ink); }
+  #readout { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--faint); color: var(--dim); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hint { color: var(--dim); font-size: 9.5px; margin-top: 6px; }
+  kbd { font: inherit; border: 1px solid var(--faint); padding: 0 4px; color: var(--ink); }
+
+  #cards { left: 20px; right: 20px; bottom: 18px; display: flex; gap: 6px; }
+  .card { flex: 1; min-width: 0; text-align: left; background: var(--panel); border: 1px solid var(--faint); padding: 9px 11px 10px; display: grid; grid-template-columns: auto 1fr; column-gap: 9px; backdrop-filter: blur(14px); }
+  .card:hover { border-color: var(--dim); }
+  .card.on { background: var(--ink); color: #0a080c; border-color: var(--ink); }
+  .card__key { grid-row: span 2; font-size: 9px; border: 1px solid currentColor; opacity: 0.6; width: 15px; height: 15px; display: grid; place-items: center; margin-top: 2px; }
+  .card__name { font: italic 400 19px/1.1 var(--serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card__kicker { font-size: 9px; text-transform: uppercase; letter-spacing: 0.12em; opacity: 0.62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  #errors { left: 28px; bottom: 96px; max-width: 60vw; background: #4e0e24; border: 1px solid #ff3b1f; padding: 8px 10px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<header id="title" class="hud">
+  <div class="eyebrow">Synapse · visualizer lab</div>
+  <h1 id="name"></h1>
+  <p id="pitch"></p>
+  <span id="slot"></span>
+  <ul id="reacts"></ul>
+</header>
+
+<aside id="panel" class="hud">
+  <h2>Audio</h2>
+  <div id="simrow"><div id="sections" class="chips"></div></div>
+  <div class="chips" style="margin-top: 5px">
+    <button id="pick" class="chip">play a file…</button>
+    <button id="usesim" class="chip" hidden>back to sim</button>
+  </div>
+  <input id="file" type="file" accept="audio/*,image/*" hidden />
+  <div class="hint">Or drop a track (or a cover image) anywhere.</div>
+
+  <h2>Palette</h2>
+  <div id="palettes" class="chips"></div>
+  <h2>Cover</h2>
+  <div id="covers"></div>
+  <h2>Print</h2>
+  <div id="dithers" class="chips"></div>
+  <div id="sliders" style="margin-top: 6px"></div>
+  <div class="chips" style="margin-top: 6px">
+    <button id="lyrics" class="chip">lyrics rail</button>
+    <button id="lowpower" class="chip">low power</button>
+  </div>
+  <div id="readout"></div>
+  <div class="hint"><kbd>0</kbd>–<kbd>9</kbd> family · <kbd>P</kbd> palette · <kbd>L</kbd> lyrics · <kbd>H</kbd> hide</div>
+</aside>
+
+<nav id="cards" class="hud"></nav>
+<div id="errors" class="hud" hidden></div>
+
+<script>
+/*__LAB_JS__*/
+</script>
+</body>
+</html>

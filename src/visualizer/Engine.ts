@@ -8,12 +8,10 @@ import {
   stepPaletteOklab,
 } from './palettes';
 import { FULLSCREEN_VERT } from './shaders/common';
-import {
-  MORPHOGENESIS_INIT_FRAG,
-  MORPHOGENESIS_RENDER_FRAG,
-  MORPHOGENESIS_SIM_FRAG,
-} from './shaders/morphogenesis';
-import { TOPOGRAPHY_RENDER_FRAG, TOPOGRAPHY_SIM_FRAG } from './shaders/topography';
+import { RELIEF_FRAG } from './shaders/coverRelief';
+import { HORIZON_FRAG } from './shaders/eventHorizon';
+import { GATE_FRAG } from './shaders/gateRun';
+import { RIDGE_HISTORY_FRAG, RIDGE_RENDER_FRAG } from './shaders/pulsarRidge';
 import {
   FLUID_DIV_FRAG,
   FLUID_DYE_FRAG,
@@ -23,8 +21,6 @@ import {
   FLUID_RENDER_FRAG,
   FLUID_VEL_FRAG,
 } from './shaders/synapticFluid';
-import { LATTICE_COMPOSITE_FRAG, LATTICE_RAYMARCH_FRAG } from './shaders/hyperbolicLattice';
-import { CELLULAR_FEEDBACK_FRAG, CELLULAR_RENDER_FRAG } from './shaders/cellularStrata';
 import { OPTICAL_PRINT_FRAG } from './shaders/opticalPrint';
 
 export interface VisualizerConfig {
@@ -54,7 +50,7 @@ export interface VisualizerStats {
 }
 
 const DEFAULT_CONFIG: VisualizerConfig = {
-  family: 'morphogenesis',
+  family: 'synaptic_fluid',
   palette: 'nous_parchment',
   pixelScale: 2,
   ditherMode: 'bayer8',
@@ -70,7 +66,7 @@ const DITHER_MODE_INDEX: Record<DitherMode, number> = { bayer8: 0, bluenoise: 1,
 
 /**
  * Low-power mode: render at half the CSS resolution (the optical print pass is pixelated anyway, so
- * its 2-CSS-px cells stay the same size), cap at ~30 fps, and run fewer simulation / raymarch steps.
+ * its 2-CSS-px cells stay the same size), cap at ~30 fps, and run fewer simulation / ray steps.
  */
 const LOW_RENDER_SCALE = 0.5;
 /**
@@ -80,17 +76,14 @@ const LOW_RENDER_SCALE = 0.5;
 const MAX_RENDER_DPR = isMac ? 1.25 : 2;
 const LOW_MIN_FRAME_MS = 1000 / 30 - 4; // a little slack so a 60 Hz display renders every other vsync
 const QUALITY = {
-  full: { morphWarmup: 144, morphSubsteps: 4, jacobiSteps: 6, raySteps: 48 },
-  low: { morphWarmup: 96, morphSubsteps: 3, jacobiSteps: 3, raySteps: 28 },
+  full: { jacobiSteps: 6, raySteps: 48 },
+  low: { jacobiSteps: 3, raySteps: 28 },
 };
+/** The ridge history: one captured spectrum per row, so its size is fixed whatever the canvas is. */
+const RIDGE_HISTORY_SIZE: [number, number] = [64, 128];
 
 /** Fragment source and its samplers; a sampler's texture unit is its index in the list. */
 const PROGRAMS = {
-  morphInit: [MORPHOGENESIS_INIT_FRAG, []],
-  morphSim: [MORPHOGENESIS_SIM_FRAG, ['u_prevState']],
-  morphRender: [MORPHOGENESIS_RENDER_FRAG, ['u_simTex']],
-  topoSim: [TOPOGRAPHY_SIM_FRAG, ['u_prevField']],
-  topoRender: [TOPOGRAPHY_RENDER_FRAG, ['u_fieldTex']],
   fluidInit: [FLUID_INIT_FRAG, []],
   fluidVel: [FLUID_VEL_FRAG, ['u_velTex']],
   fluidDiv: [FLUID_DIV_FRAG, ['u_velTex']],
@@ -98,10 +91,11 @@ const PROGRAMS = {
   fluidGradSub: [FLUID_GRADSUB_FRAG, ['u_velTex', 'u_pressureTex']],
   fluidDye: [FLUID_DYE_FRAG, ['u_dyeTex', 'u_velTex']],
   fluidRender: [FLUID_RENDER_FRAG, ['u_dyeTex', 'u_velTex']],
-  latticeRay: [LATTICE_RAYMARCH_FRAG, []],
-  latticeComp: [LATTICE_COMPOSITE_FRAG, ['u_raymarchTex']],
-  cellFeedback: [CELLULAR_FEEDBACK_FRAG, ['u_prevFeedback']],
-  cellRender: [CELLULAR_RENDER_FRAG, ['u_feedbackTex']],
+  eventHorizon: [HORIZON_FRAG, []],
+  ridgeHistory: [RIDGE_HISTORY_FRAG, ['u_prevHist']],
+  ridgeRender: [RIDGE_RENDER_FRAG, ['u_hist']],
+  gateRun: [GATE_FRAG, []],
+  coverRelief: [RELIEF_FRAG, ['u_artTex', 'u_artPrevTex']],
   opticalPrint: [
     OPTICAL_PRINT_FRAG,
     ['u_sceneTex', 'u_prevTex', 'u_blueNoiseTex', 'u_artTex', 'u_artPrevTex'],
@@ -111,8 +105,6 @@ const PROGRAMS = {
 type ProgramId = keyof typeof PROGRAMS;
 
 const FAMILY_PROGRAMS: Record<VisualizerFamily, ProgramId[]> = {
-  morphogenesis: ['morphInit', 'morphSim', 'morphRender'],
-  topography: ['topoSim', 'topoRender'],
   synaptic_fluid: [
     'fluidInit',
     'fluidVel',
@@ -122,8 +114,10 @@ const FAMILY_PROGRAMS: Record<VisualizerFamily, ProgramId[]> = {
     'fluidDye',
     'fluidRender',
   ],
-  hyperbolic_lattice: ['latticeRay', 'latticeComp'],
-  cellular_strata: ['cellFeedback', 'cellRender'],
+  event_horizon: ['eventHorizon'],
+  pulsar_ridge: ['ridgeHistory', 'ridgeRender'],
+  gate_run: ['gateRun'],
+  cover_relief: ['coverRelief'],
 };
 
 interface RenderTarget {
@@ -148,14 +142,11 @@ class PingPongTarget {
 
 /** Per-family simulation targets, created on first use of a family. */
 interface SimTargets {
-  morph?: PingPongTarget;
-  topo?: PingPongTarget;
   fluidVel?: PingPongTarget;
   fluidPressure?: PingPongTarget;
   fluidDiv?: RenderTarget;
   fluidDye?: PingPongTarget;
-  latticeRay?: RenderTarget;
-  cell?: PingPongTarget;
+  ridgeHistory?: PingPongTarget;
 }
 
 interface CompiledProgram {
@@ -188,6 +179,56 @@ function clamp(v: number, lo: number, hi: number): number {
 function approach(cur: number, target: number, alpha: number, eps: number): number {
   const diff = target - cur;
   return Math.abs(diff) <= eps ? target : cur + diff * alpha;
+}
+
+/**
+ * A clock from the analysis stream. The stream ticks at its own 60 Hz, so against the display its
+ * clocks arrive as a staircase with the odd doubled or skipped step, which shows as judder in
+ * anything that moves by them. This runs the clock at its rate on every display frame and pulls it
+ * toward the stream.
+ */
+class StreamClock {
+  private value = 0;
+  private rate = 0;
+  private lastSrc = Number.NaN;
+  private heldSec = 0;
+
+  /** wrap: the clock's period (0 = it never wraps). snap: an error past this is a jump, not drift. */
+  constructor(
+    private readonly wrap: number,
+    private readonly snap: number
+  ) {}
+
+  /** Advances by rate * dt and returns the smoothed clock. */
+  public step(src: number, rate: number, dt: number): number {
+    if (src !== this.lastSrc) {
+      this.lastSrc = src;
+      this.heldSec = 0;
+    } else {
+      this.heldSec += dt;
+    }
+    let value = this.value + rate * dt;
+    let err = src - value;
+    if (this.wrap > 0) err -= this.wrap * Math.round(err / this.wrap);
+    // A stream that has stopped (paused) or jumped (seek, tempo relock) is taken as it is
+    if (this.heldSec > 0.12 || !(Math.abs(err) <= this.snap)) {
+      this.value = src;
+      return src;
+    }
+    value += err * (1 - Math.exp(-dt * 8));
+    if (this.wrap > 0) value -= this.wrap * Math.floor(value / this.wrap);
+    this.value = value;
+    return value;
+  }
+
+  /** For a clock whose rate is not known: takes it from the stream's own steps. */
+  public stepEstimated(src: number, dt: number): number {
+    const delta = src - this.lastSrc;
+    if (delta !== 0 && Math.abs(delta) <= this.snap) {
+      this.rate += (delta / (this.heldSec + dt) - this.rate) * 0.1;
+    }
+    return this.step(src, this.rate, dt);
+  }
 }
 
 /**
@@ -290,7 +331,8 @@ export class SynapseVisualizerEngine {
   private currSceneFbo: RenderTarget | null = null;
   private prevSceneFbo: RenderTarget | null = null;
   private sims: SimTargets = {};
-  private morphNeedsInit = true;
+  // Targets of the single-pass families while they render below scene resolution
+  private reducedOut: Partial<Record<VisualizerFamily, RenderTarget>> = {};
   private fluidNeedsInit = true;
 
   // Pre-allocated CPU buffers (no allocations inside the rAF render loop)
@@ -330,6 +372,8 @@ export class SynapseVisualizerEngine {
   private artMix = 1;
   private artAmountTarget = 0;
   private artAmountCur = 0;
+  // 0 = no cover to show, 1 = cover loaded (Cover Relief engraves a blank record in between)
+  private artPresence = 0;
 
   // Playback / idle clock state
   private hasExternalAudio = false;
@@ -337,6 +381,10 @@ export class SynapseVisualizerEngine {
   private elapsedTimeSec = 0;
   private energyOdometer = 0;
   private isSilentSmooth = 1.0;
+  private readonly timeClock = new StreamClock(0, 0.25);
+  private readonly beatClock = new StreamClock(1, 0.12);
+  private readonly barClock = new StreamClock(1, 0.05);
+  private readonly odometerClock = new StreamClock(0, 0.5);
 
   // Transition state (700ms Bayer dither-dissolve)
   private previousFamily: VisualizerFamily | null = null;
@@ -669,6 +717,8 @@ export class SynapseVisualizerEngine {
     this.artCurTex = next;
     this.artMix = hadArt ? 0 : 1;
     this.artHas = true;
+    // Nothing has been shown yet, so there is no blank record to fade from
+    if (!this.hasSignaledReady) this.artPresence = 1;
   }
 
   private invalidateGlStateCache(): void {
@@ -899,15 +949,6 @@ export class SynapseVisualizerEngine {
     const clampWrap = gl.CLAMP_TO_EDGE;
 
     switch (family) {
-      case 'morphogenesis':
-        if (!t.morph) {
-          t.morph = this.createPingPong(gl, this.computeScaledSize(512, 288, 0.5), gl.REPEAT);
-          this.morphNeedsInit = true;
-        }
-        break;
-      case 'topography':
-        t.topo ??= this.createPingPong(gl, this.computeScaledSize(720, 405, 0.45), clampWrap);
-        break;
       case 'synaptic_fluid':
         if (!t.fluidVel || !t.fluidPressure || !t.fluidDiv || !t.fluidDye) {
           const velSize = this.computeScaledSize(224, 126, 0.22);
@@ -918,22 +959,51 @@ export class SynapseVisualizerEngine {
           this.fluidNeedsInit = true;
         }
         break;
-      case 'hyperbolic_lattice':
-        if (!t.latticeRay) {
-          const [w, h] = this.computeScaledSize(960, 540, 0.55);
-          t.latticeRay = this.createRenderTarget(gl, w, h, clampWrap) ?? undefined;
-        }
-        break;
-      case 'cellular_strata':
-        t.cell ??= this.createPingPong(gl, this.computeScaledSize(960, 540, 0.65), clampWrap);
+      case 'pulsar_ridge':
+        t.ridgeHistory ??= this.createPingPong(gl, RIDGE_HISTORY_SIZE, clampWrap);
         break;
     }
+  }
+
+  /**
+   * Share of the scene resolution a single-pass family renders at. The print pass reads the scene
+   * once per cell, so Event Horizon and Gate Run, the two heavy ones, render one pixel per cell
+   * whenever a cell covers 2+ backing pixels: a quarter of the fill for the same printed picture.
+   * The line families keep full resolution until the governor asks for less.
+   */
+  private outputScale(family: VisualizerFamily): number {
+    if (family === 'synaptic_fluid') return 1;
+    const cellPx = Math.max(1, Math.floor(this.config.pixelScale * this.pxPerCss + 0.5));
+    const perCell = cellPx >= 2 ? 0.5 : 1;
+    if (family === 'event_horizon' || family === 'gate_run') return perCell * this.simScale;
+    return this.simScale < 1 ? Math.min(perCell, this.simScale) : 1;
+  }
+
+  /** The family's own smaller target when it renders below scene resolution, else the scene itself. */
+  private familyOutput(gl: WebGL2RenderingContext, family: VisualizerFamily, scene: RenderTarget): RenderTarget {
+    const scale = this.outputScale(family);
+    const cur = this.reducedOut[family];
+    const w = Math.max(64, Math.round(scene.width * scale));
+    const h = Math.max(64, Math.round(scene.height * scale));
+    if (scale >= 1 || w >= scene.width || h >= scene.height) {
+      if (cur) {
+        disposeTarget(gl, cur);
+        this.reducedOut[family] = undefined;
+      }
+      return scene;
+    }
+    if (cur && cur.width === w && cur.height === h) return cur;
+    disposeTarget(gl, cur);
+    const made = this.createRenderTarget(gl, w, h) ?? undefined;
+    this.reducedOut[family] = made;
+    return made ?? scene;
   }
 
   private disposeFramebuffers(gl: WebGL2RenderingContext): void {
     disposeTarget(gl, this.currSceneFbo);
     disposeTarget(gl, this.prevSceneFbo);
     for (const target of Object.values(this.sims)) disposeTarget(gl, target);
+    for (const target of Object.values(this.reducedOut)) disposeTarget(gl, target);
     this.forgetFramebuffers();
   }
 
@@ -941,6 +1011,7 @@ export class SynapseVisualizerEngine {
     this.currSceneFbo = null;
     this.prevSceneFbo = null;
     this.sims = {};
+    this.reducedOut = {};
   }
 
   private releaseGpuResources(): void {
@@ -1082,13 +1153,15 @@ export class SynapseVisualizerEngine {
       // Critically-damped interpolation; monotonic clocks, track seed and wrapped phases are copied, not lerped.
       // dst[1] always carries the local display dt so PDE / fluid steps stay frame-rate independent.
       const alpha = 1.0 - Math.exp(-dt * 36.0);
-      dst[0] = src[0];
       dst[1] = dt;
       dst[2] = src[2];
       dst[3] = src[3];
-      for (let i = 4; i < 64; i++) {
-        dst[i] = i === 25 || i === 26 ? src[i] : dst[i] + (src[i] - dst[i]) * alpha;
-      }
+      for (let i = 4; i < 64; i++) dst[i] += (src[i] - dst[i]) * alpha;
+      // The clocks run locally at display rate, locked to the stream (see StreamClock)
+      dst[0] = this.timeClock.step(src[0], 1, dt);
+      dst[25] = this.beatClock.step(src[25], src[24] / 60, dt);
+      dst[26] = this.barClock.step(src[26], src[24] / 240, dt);
+      dst[31] = this.odometerClock.stepEstimated(src[31], dt);
     } else {
       // Tranquil ambient breathing synthesis when paused or awaiting audio stream
       const decay = Math.exp(-dt * 3.5);
@@ -1154,6 +1227,7 @@ export class SynapseVisualizerEngine {
     const target = this.artHas ? this.artAmountTarget : 0;
     this.artAmountCur = approach(this.artAmountCur, target, 1 - Math.exp(-dt * 2.4), 1e-3);
     if (this.artMix < 1) this.artMix = Math.min(1, this.artMix + dt / 1.4);
+    this.artPresence = approach(this.artPresence, this.artHas ? 1 : 0, 1 - Math.exp(-dt * 3.0), 1e-3);
   }
 
   // -------------------------------------------------------------------------
@@ -1270,53 +1344,21 @@ export class SynapseVisualizerEngine {
   // Family Renderers
   // -------------------------------------------------------------------------
 
-  private renderFamily(gl: WebGL2RenderingContext, family: VisualizerFamily, out: RenderTarget): void {
+  /**
+   * Renders a family and returns the target that holds its picture: `out`, or the family's own
+   * smaller target when it renders below scene resolution.
+   */
+  private renderFamily(gl: WebGL2RenderingContext, family: VisualizerFamily, out: RenderTarget): RenderTarget {
     this.ensureFamilyTargets(family);
-    if (!this.familyReady(family)) return;
+    if (!this.familyReady(family)) return out;
     const p = this.progs as Record<ProgramId, CompiledProgram>;
     const t = this.sims;
-    const q = this.lowPower ? QUALITY.low : QUALITY.full;
 
     switch (family) {
-      case 'morphogenesis': {
-        const sim = t.morph;
-        if (!sim) return;
-        const simProg = p.morphSim;
-        if (this.morphNeedsInit) {
-          this.useProgram(gl, p.morphInit.program);
-          this.draw(gl, sim.read);
-          // One-shot PDE warmup so frame #1 already shows deeply evolved Turing coral & labyrinths
-          this.useProgram(gl, simProg.program);
-          gl.uniform1f(simProg.uniforms.u_substepIdx, 1.0);
-          for (let i = 0; i < q.morphWarmup; i++) this.simStep(gl, sim);
-          this.morphNeedsInit = false;
-        }
-        // One fewer substep when the governor has stepped the sim scale down
-        const substeps = this.simScale < 0.75 ? q.morphSubsteps - 1 : q.morphSubsteps;
-        this.useProgram(gl, simProg.program);
-        for (let s = 0; s < substeps; s++) {
-          gl.uniform1f(simProg.uniforms.u_substepIdx, s);
-          this.simStep(gl, sim);
-        }
-        this.useProgram(gl, p.morphRender.program);
-        this.bindTexture(gl, 0, sim.read.tex);
-        this.draw(gl, out);
-        return;
-      }
-      case 'topography':
-      case 'cellular_strata': {
-        const sim = family === 'topography' ? t.topo : t.cell;
-        if (!sim) return;
-        this.useProgram(gl, (family === 'topography' ? p.topoSim : p.cellFeedback).program);
-        this.simStep(gl, sim);
-        this.useProgram(gl, (family === 'topography' ? p.topoRender : p.cellRender).program);
-        this.bindTexture(gl, 0, sim.read.tex);
-        this.draw(gl, out);
-        return;
-      }
       case 'synaptic_fluid': {
         const { fluidVel: vel, fluidPressure: pressure, fluidDiv: div, fluidDye: dye } = t;
-        if (!vel || !pressure || !div || !dye) return;
+        if (!vel || !pressure || !div || !dye) return out;
+        const q = this.lowPower ? QUALITY.low : QUALITY.full;
         if (this.fluidNeedsInit) {
           this.useProgram(gl, p.fluidInit.program);
           this.draw(gl, dye.read);
@@ -1346,17 +1388,38 @@ export class SynapseVisualizerEngine {
         this.useProgram(gl, p.fluidRender.program);
         this.bindTexture(gl, 0, dye.read.tex);
         this.draw(gl, out);
-        return;
+        return out;
       }
-      case 'hyperbolic_lattice': {
-        const ray = t.latticeRay;
-        if (!ray) return;
-        this.useProgram(gl, p.latticeRay.program);
-        this.draw(gl, ray);
-        this.useProgram(gl, p.latticeComp.program);
-        this.bindTexture(gl, 0, ray.tex);
-        this.draw(gl, out);
-        return;
+      case 'event_horizon':
+      case 'gate_run': {
+        const dst = this.familyOutput(gl, family, out);
+        this.useProgram(gl, (family === 'event_horizon' ? p.eventHorizon : p.gateRun).program);
+        this.draw(gl, dst);
+        return dst;
+      }
+      case 'pulsar_ridge': {
+        const history = t.ridgeHistory;
+        if (!history) return out;
+        const dst = this.familyOutput(gl, family, out);
+        // 1. Shift the spectrum history by the rows that have elapsed and capture the new ones
+        this.useProgram(gl, p.ridgeHistory.program);
+        this.simStep(gl, history);
+        // 2. Draw the range from it
+        this.useProgram(gl, p.ridgeRender.program);
+        this.bindTexture(gl, 0, history.read.tex);
+        this.draw(gl, dst);
+        return dst;
+      }
+      case 'cover_relief': {
+        const dst = this.familyOutput(gl, family, out);
+        const relief = p.coverRelief;
+        const m = this.artMix;
+        this.useProgram(gl, relief.program);
+        gl.uniform2f(relief.uniforms.u_art, this.artPresence, m * m * (3 - 2 * m));
+        this.bindTexture(gl, 0, this.artCurTex);
+        this.bindTexture(gl, 1, this.artPrevTex);
+        this.draw(gl, dst);
+        return dst;
       }
     }
   }
@@ -1374,13 +1437,12 @@ export class SynapseVisualizerEngine {
     this.prepareSceneUboBody();
 
     // 1. Active family into the scene target; the outgoing family renders only mid-transition
-    this.renderFamily(gl, this.config.family, scene);
-    let prevTex = scene.tex;
+    const sceneTex = this.renderFamily(gl, this.config.family, scene).tex;
+    let prevTex = sceneTex;
     if (this.isTransitioning && this.previousFamily) {
       this.ensurePrevSceneFbo();
       if (this.prevSceneFbo) {
-        this.renderFamily(gl, this.previousFamily, this.prevSceneFbo);
-        prevTex = this.prevSceneFbo.tex;
+        prevTex = this.renderFamily(gl, this.previousFamily, this.prevSceneFbo).tex;
       }
     }
 
@@ -1397,7 +1459,7 @@ export class SynapseVisualizerEngine {
       gl.uniform3fv(opt.uniforms.u_paletteLab, this.currentPaletteLab);
       this.paletteUniformsDirty = false;
     }
-    this.bindTexture(gl, 0, scene.tex);
+    this.bindTexture(gl, 0, sceneTex);
     this.bindTexture(gl, 1, prevTex);
     this.bindTexture(gl, 2, this.blueNoiseTex);
     this.bindTexture(gl, 3, this.artCurTex);

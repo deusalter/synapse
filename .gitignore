@@ -12,3 +12,8 @@ tsconfig.tsbuildinfo
 # friend builds
 release/*.exe
 release/*.zip
+
+# visualizer lab builds (they embed covers from the local art cache)
+mockups/visualizer-lab/index.html
+mockups/visualizer-lab/embed.html
+mockups/visualizer-lab/engine-check.html

@@ -225,7 +225,7 @@ async function run() {
     if (!canvasInfo.ok) {
       throw new Error(`Visualizer canvas invalid: ${JSON.stringify(canvasInfo)}`);
     }
-    await page.keyboard.press('1'); // Morphogenesis
+    await page.keyboard.press('5'); // Cover Relief
     await waitFrames(page, 30);
     await shot('11-stage-nous-os-instrumental.png');
 
@@ -248,8 +248,8 @@ async function run() {
         await page.waitForTimeout(450);
       }
     }
-    // Auto-open visualizer already opened on playAlbum! Switch to Synaptic Fluid (3)
-    await page.keyboard.press('3'); // Synaptic Fluid behind word-synced lyrics
+    // Auto-open visualizer already opened on playAlbum! Switch to Synaptic Fluid (1)
+    await page.keyboard.press('1'); // Synaptic Fluid behind word-synced lyrics
     await waitFrames(page, 40);
     await shot('13-stage-nous-os-lyrics.png');
 
@@ -265,16 +265,16 @@ async function run() {
     await switchTheme('te_deck');
     await page.keyboard.press('f');
     await page.waitForTimeout(350);
-    await page.keyboard.press('2'); // Topography
+    await page.keyboard.press('3'); // Pulsar Ridge
     await waitFrames(page, 35);
     await shot('14-stage-te-deck.png');
 
-    // 15. Fullscreen Stage in Prismatic Dither — Hyperbolic Lattice
+    // 15. Fullscreen Stage in Prismatic Dither — Event Horizon
     await page.keyboard.press('Escape');
     await switchTheme('prismatic');
     await page.keyboard.press('f');
     await page.waitForTimeout(350);
-    await page.keyboard.press('4'); // Hyperbolic Lattice
+    await page.keyboard.press('2'); // Event Horizon
     await waitFrames(page, 35);
     await shot('15-stage-prismatic.png');
 

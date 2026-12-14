@@ -38,11 +38,11 @@
    - **3-Tier Sensory Dial:** `HYPERFOCUS` / `STANDARD` / `OVERDRIVE`.
    - **4 Artwork Render Modes:** `RAW` / `BAYER` / `XEROX` (Atkinson 1-bit) / `RISO-2P` (OKLab 2-drum spot-ink halftone).
    - **5 Fullscreen WebGL2 Generative Art Families:**
-     1. `morphogenesis` — Anisotropic Gray-Scott Reaction-Diffusion PDE
-     2. `topography` — Cybernetic Topography (Domain-warped fBM + Curl Flow + `fwidth` Iso-Contours)
-     3. `synaptic_fluid` — Synaptic Fluid / Ink Bleed (Navier-Stokes + Chromatic Plate Split)
-     4. `hyperbolic_lattice` — Hyperbolic Lattice / Fractal Geometer (KIFS Folded SDF Raymarcher + Phosphor Edge Plotter)
-     5. `cellular_strata` — Cellular Strata / Stippled Swarm (Voronoi Ridges + Feedback Stipple Field + Acid Moiré)
+     1. `synaptic_fluid` — Synaptic Fluid / Ink Bleed (Navier-Stokes + Chromatic Plate Split)
+     2. `event_horizon` — Event Horizon (Schwarzschild geodesic integration, Bark spectrum as the accretion disk, beat shock ring, polar jets)
+     3. `pulsar_ridge` — Pulsar Ridge (64×128 spectrum history ping-pong, front-to-back hidden-line ridge walk)
+     4. `gate_run` — Gate Run (analytic corridor of twisting gates, camera locked to one gate per beat)
+     5. `cover_relief` — Cover Relief (the album cover engraved as scanlines, lifted row by row by the spectrum)
    - All 5 families route through a shared **Nous Optical Print Stage** post-processing pass (coarse pixelation `1x–6x`, transient chromatic displacement, `8×8` Bayer & `64×64` blue-noise dithering, OKLab 5-stop quantization from album cover or 6 curated palettes, xerographic grain, scanlines, and Bayer dither-dissolve family crossfades).
 
 ---

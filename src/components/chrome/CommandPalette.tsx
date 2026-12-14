@@ -37,25 +37,25 @@ interface PaletteItem {
 }
 
 const VIS_FAMILY_INFO: Record<VisualizerFamily, { name: string; subtitle: string }> = {
-  morphogenesis: {
-    name: 'Morphogenesis',
-    subtitle: 'Reaction-diffusion organic patterns · Launch fullscreen',
-  },
-  topography: {
-    name: 'Topography',
-    subtitle: 'Spectral contour cartography · Launch fullscreen',
-  },
   synaptic_fluid: {
     name: 'Synaptic Fluid',
     subtitle: 'Flowing ink curl advection · Launch fullscreen',
   },
-  hyperbolic_lattice: {
-    name: 'Hyperbolic Lattice',
-    subtitle: 'Non-Euclidean sculptural folding · Launch fullscreen',
+  event_horizon: {
+    name: 'Event Horizon',
+    subtitle: 'Black hole with the spectrum as its disk · Launch fullscreen',
   },
-  cellular_strata: {
-    name: 'Cellular Strata',
-    subtitle: 'Layered automaton print strata · Launch fullscreen',
+  pulsar_ridge: {
+    name: 'Pulsar Ridge',
+    subtitle: 'The last two seconds as a mountain range · Launch fullscreen',
+  },
+  gate_run: {
+    name: 'Gate Run',
+    subtitle: 'Corridor flown at one gate per beat · Launch fullscreen',
+  },
+  cover_relief: {
+    name: 'Cover Relief',
+    subtitle: 'The album cover engraved and raised by the music · Launch fullscreen',
   },
 };
 

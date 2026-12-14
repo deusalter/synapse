@@ -67,7 +67,7 @@ Most players are a list of files with a play button, or a web app locked to one 
 - **System controls.** Configure global shortcuts in **Settings → Shortcuts**. **Settings → System** contains offline checks, a local playback error log and signed update checks. You choose when to install an update.
 
 ### The stage
-- **Fullscreen visualizer (<kbd>F</kbd>)** with five shader families: Morphogenesis, Topography, Synaptic Fluid, Hyperbolic Lattice and Cellular Strata.
+- **Fullscreen visualizer (<kbd>F</kbd>)** with five shader families: Synaptic Fluid, Event Horizon, Pulsar Ridge, Gate Run and Cover Relief.
 - **Album-aware palettes:** colors are pulled from the cover art, or pick one of six print palettes and dither styles in the Settings panel (<kbd>C</kbd>).
 - **Settles when you do:** after a few seconds the controls step aside and the song moves into a centered spread of cover and lyrics. A small dock with playback and volume appears when you reach for it.
 - **Instrumental mode:** no lyrics means no empty boxes; the art gets the whole screen.

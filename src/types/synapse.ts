@@ -230,11 +230,11 @@ export type ThemeId =
 export type SensoryLevel = 'hyperfocus' | 'standard' | 'overdrive';
 export type ArtworkMode = 'raw' | 'bayer' | 'xerox' | 'riso_2p';
 export type VisualizerFamily =
-  | 'morphogenesis'
-  | 'topography'
   | 'synaptic_fluid'
-  | 'hyperbolic_lattice'
-  | 'cellular_strata';
+  | 'event_horizon'
+  | 'pulsar_ridge'
+  | 'gate_run'
+  | 'cover_relief';
 export type VisualizerPalette =
   | 'album_auto'
   | 'nous_parchment'

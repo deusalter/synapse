@@ -221,7 +221,7 @@ export interface AppSettings {
   theme: 'nous_codex' | 'riso_press' | 'hyper_grid';
   sensoryLevel: 'hyperfocus' | 'standard' | 'overdrive';
   artworkMode: 'raw' | 'bayer' | 'xerox' | 'riso_2p';
-  visualizerFamily: 'morphogenesis' | 'topography' | 'synaptic_fluid' | 'hyperbolic_lattice' | 'cellular_strata';
+  visualizerFamily: 'synaptic_fluid' | 'event_horizon' | 'pulsar_ridge' | 'gate_run' | 'cover_relief';
   visualizerPalette: 'album_auto' | 'nous_parchment' | 'acid_riso' | 'phosphor_crt' | 'cobalt_xerox' | 'infrared_signal' | 'monochrome_woodcut';
   pixelScale: number;          // 1..6
   ditherMode: 'bayer8' | 'bluenoise' | 'atkinson' | 'none';

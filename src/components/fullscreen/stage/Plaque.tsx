@@ -25,7 +25,7 @@ export const PlaqueTelemetryPill: React.FC<{
 }> = ({ visible, reduceMotion, onHoverChange }) => {
   const family = useVisualizerStore((s) => s.family);
   const palette = useVisualizerStore((s) => s.palette);
-  const familyMeta = VISUALIZER_FAMILY_META.find((m) => m.id === family) ?? VISUALIZER_FAMILY_META[2];
+  const familyMeta = VISUALIZER_FAMILY_META.find((m) => m.id === family) ?? VISUALIZER_FAMILY_META[0];
   const palName = palette === 'album_auto' ? 'Album Auto' : (VISUALIZER_PALETTES[palette]?.name ?? palette);
   return (
     <div

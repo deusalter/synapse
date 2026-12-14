@@ -9,13 +9,27 @@ import type {
 import { bridge } from '../services/bridge';
 import { audioStreamBridge } from '../services/audioStream';
 
+/** In hotkey order (1..5). */
 export const VISUALIZER_FAMILIES: VisualizerFamily[] = [
-  'morphogenesis',
-  'topography',
   'synaptic_fluid',
-  'hyperbolic_lattice',
-  'cellular_strata',
+  'event_horizon',
+  'pulsar_ridge',
+  'gate_run',
+  'cover_relief',
 ];
+
+/** Saved settings may still name a family that has since been replaced. */
+const REPLACED_FAMILIES: Record<string, VisualizerFamily> = {
+  morphogenesis: 'cover_relief',
+  topography: 'pulsar_ridge',
+  hyperbolic_lattice: 'event_horizon',
+  cellular_strata: 'gate_run',
+};
+
+function knownFamily(saved: string): VisualizerFamily {
+  if ((VISUALIZER_FAMILIES as string[]).includes(saved)) return saved as VisualizerFamily;
+  return REPLACED_FAMILIES[saved] ?? 'synaptic_fluid';
+}
 
 export const VISUALIZER_PALETTES: VisualizerPalette[] = [
   'album_auto',
@@ -212,7 +226,7 @@ export const useVisualizerStore = create<VisualizerStoreState>((set, get) => ({
 
   hydrateFromSettings: (settings) => {
     set({
-      family: settings.visualizerFamily,
+      family: knownFamily(settings.visualizerFamily),
       palette: settings.visualizerPalette,
       pixelScale: clamp(settings.pixelScale, 1, 6),
       ditherMode: settings.ditherMode,

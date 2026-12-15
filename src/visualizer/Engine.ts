@@ -706,16 +706,21 @@ export class SynapseVisualizerEngine {
     const hadArt = this.artHas;
     this.artHas = false;
     if (!this.artSource || !this.artCurTex || !this.artPrevTex) return;
-    const next = this.artPrevTex;
+    // A cover that arrives early in a cross-fade (skipping through songs) replaces the incoming
+    // one and the fade carries on, instead of restarting from a picture that was barely visible.
+    const midFade = hadArt && this.artMix < 0.5;
+    const next = midFade ? this.artCurTex : this.artPrevTex;
     this.bindTexture(gl, 0, next);
     try {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.artSource);
     } catch {
       return; // unreadable image: the backdrop fades out
     }
-    this.artPrevTex = this.artCurTex;
-    this.artCurTex = next;
-    this.artMix = hadArt ? 0 : 1;
+    if (!midFade) {
+      this.artPrevTex = this.artCurTex;
+      this.artCurTex = next;
+      this.artMix = hadArt ? 0 : 1;
+    }
     this.artHas = true;
     // Nothing has been shown yet, so there is no blank record to fade from
     if (!this.hasSignaledReady) this.artPresence = 1;

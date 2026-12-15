@@ -153,6 +153,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   // stage itself doesn't re-render as the song plays.
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const lyrics = usePlayerStore((s) => s.lyrics);
+  const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
   const isScrubbing = useStageScrub((s) => s.previewMs !== null);
 
   const showTranslations = useVisualizerStore((s) => s.showTranslations);
@@ -487,7 +488,15 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   // explicit ask brings it back; movement just peeks the dock.
   const showChrome = hudVisible && !hudIdle;
   // Hiding the HUD keeps lyrics and the song identity visible; only interactive controls hide.
-  const showLyricsStage = isLyricsMode && Boolean(matchedLyrics);
+  // While the next song's lyrics are still being fetched the stage keeps the layout it had:
+  // dropping to the no-lyrics layout and coming back a moment later made every skip (and a
+  // quick run of skips most of all) play two full layout changes. Only the answer moves it.
+  const lyricsPending = Boolean(currentTrack) && !matchedLyrics && lyricsLoading;
+  const lyricsStageLatchRef = useRef(false);
+  if (!lyricsPending) lyricsStageLatchRef.current = isLyricsMode && Boolean(matchedLyrics);
+  const showLyricsStage = lyricsPending
+    ? lyricsStageLatchRef.current && lyricsVisible
+    : lyricsStageLatchRef.current;
 
   const handleLyricSeek = useCallback((ms: number) => void usePlayerStore.getState().seek(ms), []);
 
@@ -605,6 +614,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   // Translations come in the listener's language (machine-translated when NetEase only has Chinese).
   const renderedLyrics = useTranslatedLyrics(matchedLyrics ?? lastLyricsRef.current, showTranslations);
 
+  const staleLyrics = Boolean(renderedLyrics) && renderedLyrics?.trackId !== currentTrack?.id;
   const lyricsStageStyle = useMemo((): React.CSSProperties => {
     const box: React.CSSProperties = {
       position: 'absolute',
@@ -788,15 +798,24 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       {/* Kinetic lyrics, keyed by track so stale lyrics never flash over the next song */}
       {lyricsPresence.mounted && renderedLyrics && (
         <div ref={lyricsBoxRef} style={lyricsStageStyle}>
+          {/* Keyed by track: the last song's lines fade out in place while the next song's are
+              fetched, and the new ones make their own entrance into the same column. */}
           <div
+            key={renderedLyrics.trackId}
             className="fs-layer"
             style={{
-              pointerEvents: lyricsPresence.closing ? 'none' : 'auto',
+              pointerEvents: lyricsPresence.closing || lyricsPending ? 'none' : 'auto',
+              // Lines already faded out for a song that turned out to have no lyrics stay out.
+              opacity: staleLyrics && (reduceMotion || lyricsPresence.closing) ? 0 : undefined,
               animation: reduceMotion
                 ? undefined
                 : lyricsPresence.closing
-                  ? `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
-                  : 'synapse-lyrics-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both',
+                  ? staleLyrics
+                    ? 'none'
+                    : `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
+                  : lyricsPending
+                    ? 'synapse-veil-out 160ms ease both'
+                    : 'synapse-lyrics-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both',
             }}
           >
             <LyricsOverlay

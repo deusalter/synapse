@@ -251,20 +251,20 @@ const AddToPlaylistPopover: React.FC<AddToPlaylistPopoverProps> = ({
     if (busy || !hasTargets) return;
     ditherField.pulseClient(e.clientX, e.clientY, 0.55);
     setBusy(true);
+    // Tick the row and close right away; the write (a Spotify round trip for synced playlists)
+    // finishes behind the scenes and reports through a toast.
+    setAddedId(playlistId);
+    setTimeout(onClose, 280);
     try {
       await addTargetsToPlaylist(playlistId);
-      setAddedId(playlistId);
-      setTimeout(() => {
-        setAddedId(null);
-        onClose();
-      }, 650);
     } catch (err) {
-      pushToast(
-        'error',
-        `Failed to add to playlist: ${err instanceof Error ? err.message : String(err)}`
-      );
-    } finally {
-      setBusy(false);
+      // A single add already reports its own failure from the store.
+      if (targetTracks.length > 1) {
+        pushToast(
+          'error',
+          `Failed to add to playlist: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
     }
   };
 

@@ -2201,32 +2201,47 @@ pub async fn add_track_to_playlist(
                 .cloned()
         };
         let resolved_uri = match sp_uri {
-            Some(u) => u,
-            None => state
-                .providers
-                .spotify
-                .resolve_track_uri_with_db(&state.db, &track.artist_name, &track.title)
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "Could not update Spotify playlist: no Spotify match found for '{}' by '{}'",
-                        track.title, track.artist_name
-                    )
-                })?,
+            Some(u) => Some(u),
+            None => {
+                let looked_up = state
+                    .providers
+                    .spotify
+                    .resolve_track_uri_with_db(&state.db, &track.artist_name, &track.title)
+                    .await;
+                match looked_up {
+                    Ok(found) => found,
+                    // A file on disk can always go in the playlist, even when Spotify can't be asked.
+                    Err(e) if track.provider == ProviderKind::Local => {
+                        warn!("Spotify lookup failed for local track '{}': {e}", track.title);
+                        None
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         };
-        state
-            .providers
-            .spotify
-            .add_track_to_spotify_playlist(&playlist_id, &resolved_uri)
-            .await
-            .map_err(|e| format!("Could not update Spotify playlist: {e}"))?;
-        if !track
-            .stream_uri
-            .as_deref()
-            .unwrap_or("")
-            .starts_with("spotify:track:")
-        {
-            track.stream_uri = Some(resolved_uri);
+        match resolved_uri {
+            Some(uri) => {
+                state
+                    .providers
+                    .spotify
+                    .add_track_to_spotify_playlist(&playlist_id, &uri)
+                    .await
+                    .map_err(|e| format!("Could not update Spotify playlist: {e}"))?;
+                if !track
+                    .stream_uri
+                    .as_deref()
+                    .unwrap_or("")
+                    .starts_with("spotify:track:")
+                {
+                    track.stream_uri = Some(uri);
+                }
+            }
+            // Not on Spotify (most often a local file): the entry lives in Synapse's copy of the
+            // playlist only, and `upsert_synced_playlist` carries it across Spotify refreshes.
+            None => info!(
+                "'{}' by '{}' has no Spotify match; keeping it in '{playlist_id}' inside Synapse only",
+                track.title, track.artist_name
+            ),
         }
     }
     state.db.add_track_to_playlist(&playlist_id, &track)

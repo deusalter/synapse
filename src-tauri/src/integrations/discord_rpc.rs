@@ -510,7 +510,9 @@ fn worker_loop(
     }
 }
 
-/// Builds the Discord `Activity` JSON payload (`type: 2` = Listening, `status_display_type: 1` = Artist).
+/// Builds the Discord `Activity` JSON payload (`type: 2` = Listening). `name` plus
+/// `status_display_type: 0` make the member-list line read "Listening to Synapse", whatever the
+/// Discord application behind the client ID is called.
 /// Includes `timestamps` (`start`, `end` in Unix seconds) ONLY while playing; omits them when paused.
 pub fn build_activity_payload(snapshot: &PlaybackSnapshot, now_epoch_ms: i64) -> Option<Value> {
     let track = snapshot.current_track.as_ref()?;
@@ -549,8 +551,9 @@ pub fn build_activity_payload(snapshot: &PlaybackSnapshot, now_epoch_ms: i64) ->
     };
 
     let mut activity = json!({
+        "name": "Synapse",
         "type": 2,
-        "status_display_type": 1,
+        "status_display_type": 0,
         "details": details,
         "state": state,
         "assets": assets
@@ -672,7 +675,8 @@ mod tests {
 
         let playing = build_activity_payload(&snap, 1_700_000_000_000).unwrap();
         assert_eq!(playing["type"], 2);
-        assert_eq!(playing["status_display_type"], 1);
+        assert_eq!(playing["name"], "Synapse");
+        assert_eq!(playing["status_display_type"], 0);
         assert_eq!(playing["details"], "Windowlicker");
         assert_eq!(playing["state"], "Aphex Twin");
         assert_eq!(playing["assets"]["large_image"], "https://cdn.example.com/art.jpg");

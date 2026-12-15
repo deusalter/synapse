@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronUp, ListMusic, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { usePlayerStore } from '../../../stores/playerStore';
+import { AddToPlaylistButton } from '../../views/_shared';
 import { useNavigationStore } from '../../../stores/navigationStore';
 import { SteppedVolumeControl } from './Volume';
 import { player, STAGE_EASE, type StageWorld } from './stageShared';
@@ -14,6 +15,9 @@ const DOCK_VOLUME_WIDTH: Record<StageWorld, number> = {
   prismatic: 100,
   plaque: 100,
 };
+
+/** Sized by the dock's own key rules, not the button's inline defaults. Constant for the memo. */
+const DOCK_ADD_STYLE: React.CSSProperties = { width: undefined, height: undefined };
 
 const DockKey: React.FC<{ label: string; onClick: () => void; primary?: boolean; children: React.ReactNode }> = ({
   label,
@@ -51,6 +55,7 @@ export const StagePeekDock: React.FC<{
   onActivity: () => void;
 }> = ({ shown, reduceMotion, world, onShowControls, onHoverChange, onActivity }) => {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const track = usePlayerStore((s) => s.currentTrack);
   const iconSize = world === 'te_deck' || world === 'nous_os' || world === 'tdr_y2k' ? 13 : 15;
   const divider = <span aria-hidden="true" className="fs-dock-divider" />;
   return (
@@ -89,6 +94,15 @@ export const StagePeekDock: React.FC<{
       {divider}
       <SteppedVolumeControl world={world} width={DOCK_VOLUME_WIDTH[world]} />
       {divider}
+      {track && (
+        <AddToPlaylistButton
+          track={track}
+          placement="up"
+          align="left"
+          buttonClassName="fs-dock-btn fs-dock-key"
+          buttonStyle={DOCK_ADD_STYLE}
+        />
+      )}
       <DockKey label="Up next (Q)" onClick={() => useNavigationStore.getState().toggleQueueDrawer()}>
         <ListMusic size={iconSize} />
       </DockKey>

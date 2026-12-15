@@ -1092,6 +1092,34 @@ impl Database {
             tracks.is_empty() && existing_track_count > 0 && playlist.track_count > 0;
 
         if !skip_track_replace {
+            // Entries Spotify doesn't know about (local files with no Spotify match) exist only
+            // here, so a refresh from Spotify must carry them over, near where they sat.
+            let kept: Vec<(usize, Track)> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT position, track_json FROM playlist_tracks
+                         WHERE playlist_id = ?1 ORDER BY position ASC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![playlist.id], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| e.to_string())?;
+                rows.filter_map(Result::ok)
+                    .filter_map(|(pos, raw)| {
+                        let track = serde_json::from_str::<Track>(&raw).ok()?;
+                        is_synapse_only_entry(&track).then_some((pos.max(0) as usize, track))
+                    })
+                    .filter(|(_, kept)| !tracks.iter().any(|t| t.id == kept.id))
+                    .collect()
+            };
+            let mut merged: Vec<&Track> = tracks.iter().collect();
+            for (pos, track) in &kept {
+                merged.insert((*pos).min(merged.len()), track);
+            }
+            let tracks = merged;
+
             tx.execute(
                 "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
                 params![playlist.id],
@@ -1464,6 +1492,14 @@ impl Database {
     }
 }
 
+/// A playlist entry with no Spotify track behind it, so Spotify's copy of the playlist can't hold it.
+fn is_synapse_only_entry(track: &Track) -> bool {
+    let on_spotify = |s: &str| s.starts_with("spotify:track:");
+    track.provider != ProviderKind::Spotify
+        && !on_spotify(&track.id)
+        && !track.stream_uri.as_deref().is_some_and(on_spotify)
+}
+
 fn infer_playlist_provider(playlist_id: &str) -> ProviderKind {
     if playlist_id.starts_with("spotify:") {
         ProviderKind::Spotify
@@ -1755,6 +1791,23 @@ mod tests {
             "existing tracks must not be wiped when hydration returns empty for a non-empty playlist"
         );
         assert_eq!(after_failed_sync.tracks.unwrap().len(), 2);
+
+        // A local file added to the playlist has no Spotify track, so a refresh keeps it in place.
+        let mut local = make_sp_track("local:track:zzz", "Only On Disk");
+        local.provider = ProviderKind::Local;
+        local.stream_uri = Some("C:/music/only-on-disk.flac".to_string());
+        db.add_track_to_playlist(&pl.id, &local).unwrap();
+        db.upsert_synced_playlist(&pl, &tracks).unwrap();
+        let ids: Vec<String> = db
+            .get_playlist_detail(&pl.id)
+            .unwrap()
+            .tracks
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, vec!["spotify:track:aaa", "spotify:track:bbb", "local:track:zzz"]);
+        db.remove_track_from_playlist(&pl.id, &local.id).unwrap();
 
         // Genuinely empty playlist (track_count == 0) should clear tracks as expected
         pl.track_count = 0;

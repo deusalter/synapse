@@ -286,7 +286,6 @@ export const LyricsWindow: React.FC = () => {
             <button
               type="button"
               className="cmp-lyrics__seek"
-              title={`Jump to ${formatClock(line.startMs)}`}
               onClick={() => {
                 userScrollUntil.current = 0;
                 void usePlayerStore.getState().seek(line.startMs);

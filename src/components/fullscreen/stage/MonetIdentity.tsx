@@ -1,9 +1,12 @@
 import React, { useRef } from 'react';
 import { useThemeStore } from '../../../stores/themeStore';
 import { ArtworkPlate } from '../../visual/ArtworkPlate';
+import { formatSeekTime } from '../../chrome/SeekAssist';
 import { REDUCED_FADE_MS, SETTLE_T, STAGE_EASE, useStageTime, type StageTrack } from './stageShared';
 
 type Track = NonNullable<StageTrack>;
+
+const RAPID_SWAP_MS = 900;
 
 const clampRound = (min: number, max: number, v: number) => Math.round(Math.min(max, Math.max(min, v)));
 
@@ -12,6 +15,37 @@ const ProgressBar: React.FC<{ height: number; rail: string; fill: string }> = ({
   return (
     <div className="fs-monet-progress" style={{ height, background: rail }}>
       <div style={{ width: `${progressPct}%`, height: '100%', background: fill }} />
+    </div>
+  );
+};
+
+/**
+ * Elapsed time and track length, so the length is readable with the controls away. `split`
+ * puts them at the two ends of the cover's progress bar; otherwise they read as one line.
+ */
+const MonetClock: React.FC<{ split?: boolean; fontSize: number; marginTop?: number }> = ({
+  split = false,
+  fontSize,
+  marginTop,
+}) => {
+  const { displayPositionMs, effectiveDurationMs } = useStageTime();
+  if (effectiveDurationMs <= 0) return null;
+  const pos = formatSeekTime(displayPositionMs);
+  const dur = formatSeekTime(effectiveDurationMs);
+  return (
+    <div
+      className={`fs-monet-clock font-mono${split ? ' fs-monet-clock--split' : ''}`}
+      style={{ fontSize, marginTop }}
+      aria-label={`${pos} of ${dur}`}
+    >
+      {split ? (
+        <>
+          <span>{pos}</span>
+          <span>{dur}</span>
+        </>
+      ) : (
+        `${pos} / ${dur}`
+      )}
     </div>
   );
 };
@@ -87,7 +121,16 @@ export const MonetIdentityOverlay: React.FC<{
   // glide); later track changes while settled just swap in quickly.
   const entryTrackIdRef = useRef(track.id);
   const choreographed = track.id === entryTrackIdRef.current;
-  const animation = reduceMotion
+  // Skipping through songs: each swap restarting a fade from nothing reads as blinking, so a
+  // swap that lands on the heels of the last one just changes the text and cover in place.
+  const swapRef = useRef({ id: track.id, at: 0, rapid: false });
+  if (swapRef.current.id !== track.id) {
+    const now = performance.now();
+    swapRef.current = { id: track.id, at: now, rapid: now - swapRef.current.at < RAPID_SWAP_MS };
+  }
+  const animation = swapRef.current.rapid
+    ? 'none'
+    : reduceMotion
     ? `synapse-veil-in ${REDUCED_FADE_MS}ms linear both`
     : !choreographed
       ? `synapse-monet-settle 220ms ${STAGE_EASE} both`
@@ -105,6 +148,7 @@ export const MonetIdentityOverlay: React.FC<{
             <h1 className="fs-monet-banner-title fs-ellip">{track.title}</h1>
             {albumMeta && <div className="fs-monet-banner-meta font-mono fs-ellip">{albumMeta}</div>}
           </div>
+          <MonetClock fontSize={11} />
         </div>
       </div>
     );
@@ -121,7 +165,10 @@ export const MonetIdentityOverlay: React.FC<{
           className="synapse-monet-plate"
           style={{ display: 'flex', flexDirection: 'column', gap: Math.round(size * 0.085), animation }}
         >
-          <MonetCover track={track} size={size} className="fs-monet-cover--side" progressH={3} />
+          <div>
+            <MonetCover track={track} size={size} className="fs-monet-cover--side" progressH={3} />
+            <MonetClock split fontSize={clampRound(10, 13, size * 0.03)} marginTop={8} />
+          </div>
           <div className="fs-monet-stack" style={{ gap: Math.round(size * 0.02) }}>
             <MonetText
               track={track}
@@ -174,6 +221,7 @@ export const MonetIdentityOverlay: React.FC<{
             metaFactor={0.055}
             gap={0.03}
           />
+          <MonetClock fontSize={clampRound(10, 13, cover * 0.055)} marginTop={Math.round(cover * 0.03)} />
         </div>
       </div>
     </div>

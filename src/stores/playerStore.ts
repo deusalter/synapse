@@ -83,6 +83,7 @@ function normalizePlaybackPath(raw: PlaybackPath | null | undefined): PlaybackPa
 }
 let unsubscribers: Array<() => void> = [];
 let trackChangeSeq = 0;
+let skipSeq = 0;
 let lastResolvedTrackId: string | null = null;
 let toastSeq = 0;
 
@@ -534,18 +535,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     next: async () => {
+      // Several skips in a row: only the last answer counts, so an earlier one arriving late
+      // can't flip the display back to a song already skipped.
+      const seq = ++skipSeq;
       try {
         const snap = await bridge.nextTrack();
-        applySnapshot(snap);
+        if (seq === skipSeq) applySnapshot(snap);
       } catch (err) {
         get().pushToast('error', `Next track failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
 
     prev: async () => {
+      const seq = ++skipSeq;
       try {
         const snap = await bridge.prevTrack();
-        applySnapshot(snap);
+        if (seq === skipSeq) applySnapshot(snap);
       } catch (err) {
         get().pushToast('error', `Previous track failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -824,16 +829,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       try {
         const playlist = await bridge.createPlaylist(name, description ?? null);
         set((s) => ({ playlists: [playlist, ...s.playlists] }));
-        const isSpotifySynced =
-          playlist.provider === 'spotify' ||
-          playlist.id.startsWith('spotify:playlist:') ||
-          Boolean(get().providerStatus?.spotifyConnected);
-        get().pushToast(
-          'success',
-          isSpotifySynced
-            ? `Created "${playlist.name}" (synced to Spotify)`
-            : `Created playlist: ${playlist.name}`
-        );
+        get().pushToast('success', `Created "${playlist.name}"`);
         return playlist;
       } catch (err) {
         get().pushToast(
@@ -854,16 +850,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
               : p
           ),
         }));
-        const isSpotifySynced =
-          updated.provider === 'spotify' ||
-          updated.id.startsWith('spotify:playlist:') ||
-          playlistId.startsWith('spotify:playlist:');
-        get().pushToast(
-          'success',
-          isSpotifySynced
-            ? `Renamed to "${updated.name}" (synced to Spotify)`
-            : `Renamed playlist to "${updated.name}"`
-        );
+        get().pushToast('success', `Renamed to "${updated.name}"`);
         return updated;
       } catch (err) {
         get().pushToast(
@@ -877,20 +864,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     deletePlaylist: async (playlistId) => {
       try {
         const existing = get().playlists.find((p) => p.id === playlistId);
-        const isSpotifySynced =
-          existing?.provider === 'spotify' || playlistId.startsWith('spotify:playlist:');
         await bridge.deletePlaylist(playlistId);
         set((s) => ({ playlists: s.playlists.filter((p) => p.id !== playlistId) }));
-        get().pushToast(
-          'info',
-          isSpotifySynced
-            ? existing
-              ? `Removed "${existing.name}" (synced to Spotify)`
-              : 'Playlist removed (synced to Spotify)'
-            : existing
-              ? `Deleted "${existing.name}"`
-              : 'Playlist deleted'
-        );
+        get().pushToast('info', existing ? `Deleted "${existing.name}"` : 'Playlist deleted');
       } catch (err) {
         get().pushToast(
           'error',
@@ -906,15 +882,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         set((s) => ({
           playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
         }));
-        const isSpotifySynced =
-          updated.provider === 'spotify' ||
-          updated.id.startsWith('spotify:playlist:') ||
-          playlistId.startsWith('spotify:playlist:');
+        // Worth a word only when it differs from what you'd assume: the track isn't on Spotify,
+        // so it sits in this playlist inside Synapse and not in the Spotify app.
+        const onSpotify = (t: Track) =>
+          t.id.startsWith('spotify:track:') || Boolean(t.streamUri?.startsWith('spotify:track:'));
+        const stored = updated.tracks?.find((t) => t.id === track.id);
+        const synapseOnly =
+          playlistId.startsWith('spotify:playlist:') && Boolean(stored) && !onSpotify(stored as Track);
         get().pushToast(
           'success',
-          isSpotifySynced
-            ? `Added to "${updated.name}" (synced to Spotify)`
-            : `Added "${track.title}" to "${updated.name}"`
+          synapseOnly
+            ? `Added to "${updated.name}" · not on Spotify, kept in Synapse`
+            : `Added to "${updated.name}"`
         );
         return updated;
       } catch (err) {
@@ -932,16 +911,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         set((s) => ({
           playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
         }));
-        const isSpotifySynced =
-          updated.provider === 'spotify' ||
-          updated.id.startsWith('spotify:playlist:') ||
-          playlistId.startsWith('spotify:playlist:');
-        get().pushToast(
-          'info',
-          isSpotifySynced
-            ? `Removed from "${updated.name}" (synced to Spotify)`
-            : `Removed track from "${updated.name}"`
-        );
+        get().pushToast('info', `Removed from "${updated.name}"`);
         return updated;
       } catch (err) {
         get().pushToast(
@@ -1022,9 +992,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const id = `toast-${++toastSeq}-${Date.now()}`;
       const item: ToastItem = { id, level, message, createdAt: Date.now() };
       set((s) => ({ toasts: [...s.toasts.slice(-4), item] }));
+      // Confirmations are a glance; problems stay long enough to read.
       setTimeout(() => {
         get().dismissToast(id);
-      }, 4200);
+      }, level === 'error' || level === 'warn' ? 5000 : 2200);
     },
 
     dismissToast: (id) => {

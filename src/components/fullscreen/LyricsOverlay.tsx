@@ -434,7 +434,6 @@ const LyricRow = React.memo(function LyricRow({
         className="lyr-inner"
         data-active={isActive ? '1' : '0'}
         onClick={() => onSeekLine(line.startMs)}
-        title={`Seek to ${formatStampMs(line.startMs)}`}
         style={{
           display: 'flex',
           flexDirection: 'column',

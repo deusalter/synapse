@@ -35,6 +35,7 @@ pub struct PrimedSource {
     pub track_id: u32,
     pub duration_ms: u64,
     pub source_rate: Option<u32>,
+    pub time_base: Option<symphonia::core::units::TimeBase>,
 }
 
 /// What the app learns after a successful prime.
@@ -92,6 +93,7 @@ pub fn open_local(path: &str, token: u64) -> Result<PrimedSource, String> {
         track_id: track.id,
         duration_ms,
         source_rate: params.sample_rate,
+        time_base: params.time_base,
     })
 }
 

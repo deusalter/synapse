@@ -123,6 +123,8 @@ struct HostShared {
     role: OutputRole,
     render: Mutex<RenderFn>,
     rate: AtomicU32,
+    /// Smoothed OS/hardware output delivery latency in microseconds (updated on audio thread).
+    latency_us: AtomicU32,
     preferred_rate: AtomicU32,
     preferred_gen: AtomicU64,
     stop: AtomicBool,
@@ -131,6 +133,23 @@ struct HostShared {
 }
 
 impl HostShared {
+    /// Updates smoothed output delivery latency (lock-free, real-time safe).
+    #[inline]
+    fn record_latency_us(&self, measured_us: u32) {
+        let clamped = measured_us.min(2_000_000);
+        if clamped == 0 {
+            return;
+        }
+        let prev = self.latency_us.load(Ordering::Relaxed);
+        let next = if prev == 0 {
+            clamped
+        } else {
+            // 1/8 EMA: responsive to device changes, immune to single-callback jitter.
+            ((prev as u64 * 7 + clamped as u64) / 8) as u32
+        };
+        self.latency_us.store(next, Ordering::Relaxed);
+    }
+
     /// Pulls `frames` of stereo from the render callback, or silence while held/contended.
     #[inline]
     fn pull(&self, buf: &mut [f32], rate: u32) {
@@ -165,6 +184,7 @@ impl OutputHost {
             role,
             render: Mutex::new(render),
             rate: AtomicU32::new(0),
+            latency_us: AtomicU32::new(0),
             preferred_rate: AtomicU32::new(preferred_rate.unwrap_or(0)),
             preferred_gen: AtomicU64::new(0),
             stop: AtomicBool::new(false),
@@ -202,6 +222,15 @@ impl OutputHost {
         RateHandle(Arc::clone(&self.shared))
     }
 
+    /// Live smoothed OS/hardware output delivery latency in milliseconds.
+    pub fn latency_ms(&self) -> u32 {
+        (self.shared.latency_us.load(Ordering::Relaxed) + 500) / 1000
+    }
+
+    pub fn latency_handle(&self) -> LatencyHandle {
+        LatencyHandle(Arc::clone(&self.shared))
+    }
+
     pub fn is_exclusive(&self) -> bool {
         self.shared.exclusive.load(Ordering::Acquire)
     }
@@ -229,6 +258,18 @@ pub struct RateHandle(Arc<HostShared>);
 impl RateHandle {
     pub fn get(&self) -> u32 {
         self.0.rate.load(Ordering::Acquire)
+    }
+}
+
+/// Cheap clonable view of the live OS/hardware output delivery latency.
+#[derive(Clone)]
+pub struct LatencyHandle(Arc<HostShared>);
+impl LatencyHandle {
+    pub fn latency_ms(&self) -> u32 {
+        (self.0.latency_us.load(Ordering::Relaxed) + 500) / 1000
+    }
+    pub fn latency_us(&self) -> u32 {
+        self.0.latency_us.load(Ordering::Relaxed)
     }
 }
 
@@ -409,8 +450,18 @@ where
     device
         .build_output_stream(
             config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let frames = data.len() / ch;
+                let ts = info.timestamp();
+                let measured_us = ts
+                    .playback
+                    .duration_since(&ts.callback)
+                    .map(|d| d.as_micros().min(2_000_000) as u32)
+                    .filter(|&us| us > 0)
+                    .unwrap_or_else(|| {
+                        ((frames as u64 * 1_000_000) / (rate.max(1) as u64)) as u32
+                    });
+                shared.record_latency_us(measured_us);
                 let mut done = 0;
                 while done < frames {
                     let n = (frames - done).min(RENDER_CHUNK_FRAMES);
@@ -759,6 +810,8 @@ mod exclusive {
                 .write_to_device(buf_frames, &vec![0u8; buf_frames * block], None)
                 .map_err(|e| e.to_string())?;
             shared.rate.store(rate, Ordering::Release);
+            let buf_latency_us = ((buf_frames as u64 * 1_000_000) / (rate.max(1) as u64)) as u32;
+            shared.record_latency_us(buf_latency_us);
             client.start_stream().map_err(|e| e.to_string())?;
             let _ = ready.send(Ok(OutputStatus {
                 open: true,
@@ -794,6 +847,10 @@ mod exclusive {
                 shared.pull(s, rate);
                 encode(store, valid, float, s, &mut bytes);
                 render.write_to_device(frames, &bytes, None).map_err(|e| e.to_string())?;
+                if let Ok(padding) = client.get_current_padding() {
+                    let pad_us = ((padding as u64 * 1_000_000) / (rate.max(1) as u64)) as u32;
+                    shared.record_latency_us(pad_us.max(buf_latency_us / 2));
+                }
             }
             let _ = client.stop_stream();
             Ok(())

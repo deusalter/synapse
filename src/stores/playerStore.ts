@@ -209,9 +209,9 @@ export interface PlayerStoreState {
  * fail to accumulate). Until a tick lands near the expected position, report the target instead.
  */
 const SEEK_GUARD_MAX_MS = 2500;
-const SEEK_SETTLE_TOLERANCE_MS = 1200;
+const SEEK_SETTLE_TOLERANCE_MS = 380;
 /** Rapid seeks (held arrow key, wheel) are coalesced into one backend call. */
-const SEEK_COALESCE_MS = 70;
+const SEEK_COALESCE_MS = 55;
 
 let seekGuard: { trackId: string | null; targetMs: number; atPerf: number } | null = null;
 let pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;

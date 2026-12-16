@@ -134,6 +134,10 @@ impl AudioEngine {
         self.decoder.position_ms()
     }
 
+    pub fn output_latency_ms(&self) -> u32 {
+        self.decoder.output_latency_ms()
+    }
+
     pub fn duration_ms(&self) -> u64 {
         self.decoder.duration_ms()
     }

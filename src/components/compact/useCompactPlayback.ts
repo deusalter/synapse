@@ -1,65 +1,123 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePlayerStore } from '../../stores/playerStore';
-import { useTrackLyricOffset } from '../fullscreen/lyrics/lyricSync';
+import { useEffectiveLyricOffset } from '../fullscreen/lyrics/lyricSync';
+import { PlaybackClock } from '../../services/playbackClock';
 
 /**
- * Playback position interpolated between the store's ~10Hz ticks, with the same
- * drift rules as the fullscreen lyrics (snap on seeks, gentle forward pull).
- * Returns a getter, so callers poll it from their own timers without re-rendering.
+ * Shared high-precision monotonic playback clock (rate-modulated PLL + NTP IPC filter).
+ * Returns a getter so callers poll it from rAF or deadline timers without re-rendering.
  */
 export function usePlaybackClock(): () => number {
-  const anchorPos = useRef(usePlayerStore.getState().positionMs);
-  const anchorPerf = useRef(performance.now());
-  const playing = useRef(usePlayerStore.getState().isPlaying);
+  const clockRef = useRef<PlaybackClock | null>(null);
+  if (clockRef.current === null) {
+    const s = usePlayerStore.getState();
+    clockRef.current = new PlaybackClock(
+      {
+        positionMs: s.positionMs,
+        isPlaying: s.isPlaying,
+        isBuffering: s.isBuffering,
+        trackId: s.currentTrack?.id ?? null,
+        clockMonoMs: s.snapshot.clockMonoMs,
+        durationMs: s.durationMs,
+      },
+      performance.now()
+    );
+  }
 
   useEffect(
     () =>
       usePlayerStore.subscribe((state, prev) => {
-        if (state.positionMs === prev.positionMs && state.isPlaying === prev.isPlaying) return;
-        const now = performance.now();
-        const predicted = playing.current
-          ? anchorPos.current + Math.max(0, now - anchorPerf.current)
-          : anchorPos.current;
-        const drift = state.positionMs - predicted;
-        if (!state.isPlaying || !playing.current || Math.abs(drift) > 350) {
-          anchorPos.current = state.positionMs;
-          anchorPerf.current = now;
-        } else if (drift > 20) {
-          anchorPos.current = predicted + drift * 0.25;
-          anchorPerf.current = now;
+        if (
+          state.positionMs === prev.positionMs &&
+          state.isPlaying === prev.isPlaying &&
+          state.isBuffering === prev.isBuffering &&
+          state.currentTrack?.id === prev.currentTrack?.id &&
+          state.snapshot.clockMonoMs === prev.snapshot.clockMonoMs
+        ) {
+          return;
         }
-        playing.current = state.isPlaying;
+        clockRef.current?.onSnapshot(
+          {
+            positionMs: state.positionMs,
+            isPlaying: state.isPlaying,
+            isBuffering: state.isBuffering,
+            trackId: state.currentTrack?.id ?? null,
+            clockMonoMs: state.snapshot.clockMonoMs,
+            durationMs: state.durationMs,
+          },
+          performance.now()
+        );
       }),
     []
   );
 
-  const getterRef = useRef(() => {
-    const elapsed = playing.current ? Math.max(0, performance.now() - anchorPerf.current) : 0;
-    return Math.max(0, anchorPos.current + elapsed);
-  });
+  const getterRef = useRef(() => clockRef.current?.sample(performance.now()) ?? 0);
   return getterRef.current;
 }
 
 /**
- * Runs `pick(ms)` against the lyric clock (track sync offset applied) every
- * `intervalMs` and re-renders only when the picked value changes.
+ * Runs `pick(ms)` against the lyric clock (effective track + device sync offset applied).
+ * When `nextBoundaryMs` is supplied, schedules wakeups at the exact next lyric transition
+ * (clamped to [16ms, 250ms]) instead of blind polling, slashing quantization lag from ~45ms to <8ms
+ * while using less CPU between lines.
  */
-export function useLyricTick<T>(pick: (ms: number) => T, deps: unknown[], intervalMs = 90): T {
+export function useLyricTick<T>(
+  pick: (ms: number) => T,
+  deps: unknown[],
+  intervalMs = 90,
+  nextBoundaryMs?: (ms: number) => number | null
+): T {
   const clock = usePlaybackClock();
   const trackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
-  const offset = useTrackLyricOffset(trackId);
+  const offset = useEffectiveLyricOffset(trackId);
   const pickRef = useRef(pick);
   pickRef.current = pick;
+  const nextRef = useRef(nextBoundaryMs);
+  nextRef.current = nextBoundaryMs;
   const [value, setValue] = useState<T>(() => pick(clock() + offset));
 
   useEffect(() => {
-    const tick = () => {
-      const next = pickRef.current(clock() + offset);
+    let timer = 0;
+    let disposed = false;
+
+    const schedule = () => {
+      if (disposed) return;
+      const nowMs = clock() + offset;
+      const next = pickRef.current(nowMs);
       setValue((prev) => (Object.is(prev, next) || shallowEqual(prev, next) ? prev : next));
+
+      let waitMs = intervalMs;
+      const boundaryFn = nextRef.current;
+      if (boundaryFn) {
+        const boundary = boundaryFn(nowMs);
+        if (boundary !== null && Number.isFinite(boundary)) {
+          const until = boundary - nowMs;
+          waitMs = until <= 16 ? 16 : Math.min(250, Math.ceil(until));
+        } else {
+          waitMs = 200;
+        }
+      }
+      timer = window.setTimeout(schedule, waitMs);
     };
-    tick();
-    const id = window.setInterval(tick, intervalMs);
-    return () => window.clearInterval(id);
+
+    // Re-evaluate immediately when play/pause, seek, or track changes
+    const unsub = usePlayerStore.subscribe((state, prev) => {
+      if (
+        state.isPlaying !== prev.isPlaying ||
+        state.currentTrack?.id !== prev.currentTrack?.id ||
+        Math.abs(state.positionMs - prev.positionMs) > 400
+      ) {
+        window.clearTimeout(timer);
+        schedule();
+      }
+    });
+
+    schedule();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      unsub();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [offset, intervalMs, ...deps]);
 

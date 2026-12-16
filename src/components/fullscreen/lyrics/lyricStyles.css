@@ -64,9 +64,9 @@
 .lyr-inner[data-active='1'] .lyr-lit {
   opacity: 1;
   transition:
-    opacity 180ms ease,
-    background-color 180ms ease,
-    color 300ms ease;
+    opacity 45ms ease-out,
+    background-color 140ms ease,
+    color 220ms ease;
 }
 
 /* ----------------------------------------------------------------------------

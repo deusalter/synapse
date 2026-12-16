@@ -18,17 +18,6 @@ use crate::models::{
 use crate::providers::spotify::{SessionHealth, KV_SPOTIFY_LAST_SYNC_KEY};
 
 const SPOTIFY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(60);
-
-/// How far the audio you hear trails librespot's reported position: the Spotify sink keeps
-/// ~150 ms queued in its ring (platform-independent, see `SynapseTapSink::write`) plus the
-/// OS output buffer. WASAPI shared mode buffers ~20-30 ms; CoreAudio's default IO buffer
-/// (512 frames) is ~10 ms, so macOS trails slightly less. Lyrics sync subtracts this.
-#[cfg(target_os = "windows")]
-const SPOTIFY_HEARD_LATENCY_MS: u64 = 150;
-#[cfg(target_os = "macos")]
-const SPOTIFY_HEARD_LATENCY_MS: u64 = 140;
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const SPOTIFY_HEARD_LATENCY_MS: u64 = 150;
 use crate::providers::{local, ProviderHub};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,6 +38,9 @@ struct PlaybackRuntime {
     backend: ActiveBackend,
     spotify_anchor_pos_ms: u64,
     spotify_anchor_instant: Option<Instant>,
+    /// `SynapseTapSink::rendered_ms()` captured alongside `spotify_anchor_pos_ms`, so
+    /// Spotify position tracks actual rendered audio frames and pauses during underruns.
+    spotify_anchor_rendered_ms: Option<u64>,
     last_session_save: Instant,
     /// Queue states before recent edits, newest last (see `queue::QueueUndo`).
     queue_undo: Vec<queue::QueueUndo>,
@@ -57,6 +49,7 @@ struct PlaybackRuntime {
 pub struct AppState {
     gapless: gapless::GaplessPlanner,
     activity: listening::Activity,
+    clock_epoch: Instant,
     pub db: Arc<Database>,
     pub audio: Arc<AudioEngine>,
     pub providers: Arc<ProviderHub>,
@@ -123,6 +116,7 @@ impl AppState {
         let state = Arc::new(Self {
             gapless: gapless::GaplessPlanner::default(),
             activity: listening::Activity::new(&db),
+            clock_epoch: Instant::now(),
             db,
             audio,
             providers,
@@ -132,6 +126,7 @@ impl AppState {
                 backend: ActiveBackend::None,
                 spotify_anchor_pos_ms: 0,
                 spotify_anchor_instant: None,
+                spotify_anchor_rendered_ms: None,
                 last_session_save: Instant::now(),
                 queue_undo: Vec::new(),
             }),
@@ -264,14 +259,21 @@ impl AppState {
                             }
                         }
                         PlayerEvent::Playing { position_ms, .. } => {
-                            // Compensate sink ring + OS output latency so lyrics match heard audio
-                            let heard_ms = (position_ms as u64).saturating_sub(SPOTIFY_HEARD_LATENCY_MS);
+                            // Compensate live sink ring fill + OS/hardware output latency
+                            let live_lat = st.providers.spotify.heard_latency_ms();
+                            let heard_ms = (position_ms as u64).saturating_sub(live_lat);
+                            let rendered_now = st.providers.spotify.rendered_ms();
+                            let out_lat = st.providers.spotify.output_latency_ms();
+                            let mono = st.clock_mono_ms();
                             let mut broadcast_snap = None;
                             if let Ok(mut rt) = st.runtime.lock() {
                                 if rt.backend == ActiveBackend::Spotify {
                                     rt.spotify_anchor_pos_ms = heard_ms;
                                     rt.spotify_anchor_instant = Some(Instant::now());
+                                    rt.spotify_anchor_rendered_ms = Some(rendered_now);
                                     rt.snapshot.position_ms = heard_ms;
+                                    rt.snapshot.output_latency_ms = out_lat;
+                                    rt.snapshot.clock_mono_ms = mono;
                                     rt.snapshot.is_playing = true;
                                     rt.snapshot.is_buffering = false;
                                     rt.snapshot.error = None;
@@ -283,12 +285,18 @@ impl AppState {
                             }
                         }
                         PlayerEvent::Paused { position_ms, .. } => {
+                            // Subtract live heard latency consistently so pausing never jumps forward
+                            let live_lat = st.providers.spotify.heard_latency_ms();
+                            let heard_ms = (position_ms as u64).saturating_sub(live_lat);
+                            let mono = st.clock_mono_ms();
                             let mut broadcast_snap = None;
                             if let Ok(mut rt) = st.runtime.lock() {
                                 if rt.backend == ActiveBackend::Spotify {
-                                    rt.spotify_anchor_pos_ms = position_ms as u64;
+                                    rt.spotify_anchor_pos_ms = heard_ms;
                                     rt.spotify_anchor_instant = None;
-                                    rt.snapshot.position_ms = position_ms as u64;
+                                    rt.spotify_anchor_rendered_ms = None;
+                                    rt.snapshot.position_ms = heard_ms;
+                                    rt.snapshot.clock_mono_ms = mono;
                                     rt.snapshot.is_playing = false;
                                     rt.snapshot.is_buffering = false;
                                     broadcast_snap = Some(rt.snapshot.clone());
@@ -301,14 +309,21 @@ impl AppState {
                         PlayerEvent::PositionCorrection { position_ms, .. }
                         | PlayerEvent::PositionChanged { position_ms, .. }
                         | PlayerEvent::Seeked { position_ms, .. } => {
-                            let heard_ms = (position_ms as u64).saturating_sub(SPOTIFY_HEARD_LATENCY_MS);
+                            let live_lat = st.providers.spotify.heard_latency_ms();
+                            let heard_ms = (position_ms as u64).saturating_sub(live_lat);
+                            let rendered_now = st.providers.spotify.rendered_ms();
+                            let out_lat = st.providers.spotify.output_latency_ms();
+                            let mono = st.clock_mono_ms();
                             let mut broadcast_snap = None;
                             if let Ok(mut rt) = st.runtime.lock() {
                                 if rt.backend == ActiveBackend::Spotify {
                                     rt.spotify_anchor_pos_ms = heard_ms;
                                     rt.snapshot.position_ms = heard_ms;
+                                    rt.snapshot.output_latency_ms = out_lat;
+                                    rt.snapshot.clock_mono_ms = mono;
                                     if rt.snapshot.is_playing {
                                         rt.spotify_anchor_instant = Some(Instant::now());
+                                        rt.spotify_anchor_rendered_ms = Some(rendered_now);
                                     }
                                     broadcast_snap = Some(rt.snapshot.clone());
                                 }
@@ -322,6 +337,7 @@ impl AppState {
                                 if rt.backend == ActiveBackend::Spotify {
                                     rt.spotify_anchor_pos_ms = position_ms as u64;
                                     rt.spotify_anchor_instant = None;
+                                    rt.spotify_anchor_rendered_ms = None;
                                     rt.snapshot.is_buffering = true;
                                 }
                             }
@@ -361,6 +377,7 @@ impl AppState {
                                     rt.snapshot.is_playing = false;
                                     rt.snapshot.is_buffering = false;
                                     rt.spotify_anchor_instant = None;
+                                    rt.spotify_anchor_rendered_ms = None;
                                     rt.snapshot.error = Some(err_msg.clone());
                                     should_broadcast = true;
                                 }
@@ -710,6 +727,7 @@ impl AppState {
                         rt.snapshot.is_playing = false;
                         rt.snapshot.position_ms = 0;
                         rt.spotify_anchor_instant = None;
+                        rt.spotify_anchor_rendered_ms = None;
                     }
                     let snap = st.snapshot();
                     st.broadcast_playback(&snap);
@@ -729,10 +747,20 @@ impl AppState {
         (h % 100_000) as f32 / 100.0
     }
 
+    fn clock_mono_ms(&self) -> u64 {
+        self.clock_epoch.elapsed().as_millis() as u64
+    }
+
     pub fn snapshot(&self) -> PlaybackSnapshot {
         self.runtime
             .lock()
-            .map(|rt| rt.snapshot.clone())
+            .map(|rt| {
+                let mut s = rt.snapshot.clone();
+                if s.clock_mono_ms == 0 {
+                    s.clock_mono_ms = self.clock_mono_ms();
+                }
+                s
+            })
             .unwrap_or_default()
     }
 
@@ -805,10 +833,14 @@ impl AppState {
                     let pos = self.audio.position_ms();
                     let dur = self.audio.duration_ms();
                     let playing = self.audio.is_playing();
+                    let out_lat = self.audio.output_latency_ms();
+                    let mono = self.clock_mono_ms();
                     if dur > 0 {
                         rt.snapshot.duration_ms = dur;
                     }
                     rt.snapshot.position_ms = pos;
+                    rt.snapshot.output_latency_ms = out_lat;
+                    rt.snapshot.clock_mono_ms = mono;
                     rt.snapshot.is_playing = playing;
                     if let Some(ref tr) = rt.snapshot.current_track {
                         let seed = Self::compute_track_seed(tr);
@@ -823,12 +855,21 @@ impl AppState {
                     self.tally_spotify_listen(
                         rt.snapshot.is_playing && rt.spotify_anchor_instant.is_some(),
                     );
-                    if rt.snapshot.is_playing {
-                        if let Some(anchor) = rt.spotify_anchor_instant {
-                            let elapsed = anchor.elapsed().as_millis() as u64;
+                    if rt.snapshot.is_playing && !rt.snapshot.is_buffering {
+                        let elapsed_opt = match (rt.spotify_anchor_rendered_ms, rt.spotify_anchor_instant) {
+                            (Some(anchor_ren), _) => {
+                                let now_ren = self.providers.spotify.rendered_ms();
+                                Some(now_ren.saturating_sub(anchor_ren))
+                            }
+                            (None, Some(anchor)) => Some(anchor.elapsed().as_millis() as u64),
+                            _ => None,
+                        };
+                        if let Some(elapsed) = elapsed_opt {
                             let pos = (rt.spotify_anchor_pos_ms + elapsed)
                                 .min(rt.snapshot.duration_ms.max(1));
                             rt.snapshot.position_ms = pos;
+                            rt.snapshot.output_latency_ms = self.providers.spotify.output_latency_ms();
+                            rt.snapshot.clock_mono_ms = self.clock_mono_ms();
                             if let Some(ref tr) = rt.snapshot.current_track {
                                 let seed = Self::compute_track_seed(tr);
                                 self.audio
@@ -963,6 +1004,7 @@ impl AppState {
             let old = (rt.backend, rt.snapshot.is_buffering);
             rt.backend = ActiveBackend::None;
             rt.spotify_anchor_instant = None;
+            rt.spotify_anchor_rendered_ms = None;
             old
         };
         if prev_backend == ActiveBackend::Decoder || pending {
@@ -1102,7 +1144,9 @@ impl AppState {
                 if backend_used == ActiveBackend::Spotify {
                     rt.spotify_anchor_pos_ms = effective_start_ms;
                     rt.spotify_anchor_instant = Some(Instant::now());
+                    rt.spotify_anchor_rendered_ms = Some(self.providers.spotify.rendered_ms());
                 }
+                rt.snapshot.clock_mono_ms = self.clock_mono_ms();
 
                 if play_error.is_none() {
                     // Shuffle is the queue order itself, so the next entry is known.
@@ -1254,11 +1298,16 @@ impl AppState {
         if let Ok(mut rt) = self.runtime.lock() {
             if self.is_play_gen_stale(generation) { return; }
             if backend == ActiveBackend::Spotify {
-                if let Some(anchor) = rt.spotify_anchor_instant.take() {
+                if let Some(anchor_ren) = rt.spotify_anchor_rendered_ms.take() {
+                    rt.spotify_anchor_pos_ms += self.providers.spotify.rendered_ms().saturating_sub(anchor_ren);
+                    rt.snapshot.position_ms = rt.spotify_anchor_pos_ms;
+                    rt.spotify_anchor_instant = None;
+                } else if let Some(anchor) = rt.spotify_anchor_instant.take() {
                     rt.spotify_anchor_pos_ms += anchor.elapsed().as_millis() as u64;
                     rt.snapshot.position_ms = rt.spotify_anchor_pos_ms;
                 }
             }
+            rt.snapshot.clock_mono_ms = self.clock_mono_ms();
             rt.snapshot.is_playing = false;
         }
         self.broadcast_playback(&self.snapshot());
@@ -1297,7 +1346,9 @@ impl AppState {
             if let Ok(mut rt) = self.runtime.lock() {
                 if backend == ActiveBackend::Spotify {
                     rt.spotify_anchor_instant = Some(Instant::now());
+                    rt.spotify_anchor_rendered_ms = Some(self.providers.spotify.rendered_ms());
                 }
+                rt.snapshot.clock_mono_ms = self.clock_mono_ms();
                 rt.snapshot.is_playing = true;
             }
         }
@@ -1359,7 +1410,9 @@ impl AppState {
                 rt.spotify_anchor_pos_ms = final_pos;
                 // Wait for librespot PlayerEvent::Seeked / Playing to restart anchor after seek buffer flush
                 rt.spotify_anchor_instant = None;
+                rt.spotify_anchor_rendered_ms = None;
             }
+            rt.snapshot.clock_mono_ms = self.clock_mono_ms();
         }
         let snap = self.snapshot();
         self.broadcast_playback(&snap);

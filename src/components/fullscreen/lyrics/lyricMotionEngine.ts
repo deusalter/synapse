@@ -554,10 +554,15 @@ export class LyricMotionEngine {
     word.w.style.fontVariationSettings = '';
     word.w.style.removeProperty('--gl');
     word.w.style.removeProperty('--grow');
+    // Reset clipPath & state so backward seeks never flash stale CLIP_FULL for a frame
+    word.lit.style.clipPath = CLIP_HIDDEN;
+    delete word.w.dataset.state;
     if (word.locked) {
       word.w.style.width = '';
       delete word.w.dataset.lock;
     }
+    word.p = -1;
+    word.state = '';
     word.tf = '';
     word.fvs = '';
     word.glW = -1;

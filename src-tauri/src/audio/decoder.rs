@@ -87,12 +87,14 @@ impl StereoResampler {
 
 struct SessionShared {
     output: std::sync::OnceLock<super::OutputInfo>,
+    latency: std::sync::OnceLock<super::output::LatencyHandle>,
     cancel_flag: AtomicBool,
     is_playing: AtomicBool,
     is_paused: AtomicBool,
     eof_reached: AtomicBool,
     playback_drained: AtomicBool,
     flush_requested: AtomicBool,
+    seek_in_flight: AtomicBool,
     duration_ms: AtomicU64,
     seek_base_ms: AtomicU64,
     played_output_frames: AtomicU64,
@@ -105,12 +107,14 @@ impl SessionShared {
     fn new() -> Self {
         Self {
             output: std::sync::OnceLock::new(),
+            latency: std::sync::OnceLock::new(),
             cancel_flag: AtomicBool::new(false),
             is_playing: AtomicBool::new(false),
             is_paused: AtomicBool::new(false),
             eof_reached: AtomicBool::new(false),
             playback_drained: AtomicBool::new(false),
             flush_requested: AtomicBool::new(false),
+            seek_in_flight: AtomicBool::new(false),
             duration_ms: AtomicU64::new(0),
             seek_base_ms: AtomicU64::new(0),
             played_output_frames: AtomicU64::new(0),
@@ -118,6 +122,13 @@ impl SessionShared {
             device_sr: AtomicU32::new(48_000),
             gapless: Default::default(),
         }
+    }
+
+    fn output_latency_ms(&self) -> u32 {
+        self.latency
+            .get()
+            .map(|h| h.latency_ms())
+            .unwrap_or(0)
     }
 
     /// Output callback: counts played frames and, at the exact gapless boundary,
@@ -139,12 +150,17 @@ impl SessionShared {
             .store(c.excess_frames, Ordering::Relaxed);
     }
 
+    /// Audible playback position in milliseconds: accounts for live OS/hardware output
+    /// buffer latency so lyrics match what is leaving the speakers, without jumping on
+    /// seek start or pause.
     fn current_position_ms(&self) -> u64 {
         let base = self.seek_base_ms.load(Ordering::Relaxed);
         let frames = self.played_output_frames.load(Ordering::Relaxed);
         let sr = self.device_sr.load(Ordering::Relaxed).max(1) as u64;
         let elapsed_ms = (frames as u128 * 1000 / sr as u128) as u64;
-        let pos = base.saturating_add(elapsed_ms);
+        let lat_ms = self.output_latency_ms() as u64;
+        let audible_elapsed = elapsed_ms.saturating_sub(lat_ms);
+        let pos = base.saturating_add(audible_elapsed);
         let dur = self.duration_ms.load(Ordering::Relaxed);
         if dur > 0 {
             pos.min(dur)
@@ -391,6 +407,7 @@ impl PlaybackDecoder {
             if let Some(sess) = guard.as_ref() {
                 let dur = sess.shared.duration_ms.load(Ordering::Relaxed);
                 let clamped = if dur > 0 { pos.min(dur) } else { pos };
+                sess.shared.seek_in_flight.store(true, Ordering::Release);
                 sess.shared
                     .pending_seek_ms
                     .store(clamped as i64, Ordering::Release);
@@ -421,6 +438,15 @@ impl PlaybackDecoder {
         if let Ok(guard) = self.session.lock() {
             if let Some(sess) = guard.as_ref() {
                 return sess.shared.current_position_ms();
+            }
+        }
+        0
+    }
+
+    pub fn output_latency_ms(&self) -> u32 {
+        if let Ok(guard) = self.session.lock() {
+            if let Some(sess) = guard.as_ref() {
+                return sess.shared.output_latency_ms();
             }
         }
         0
@@ -634,7 +660,8 @@ fn build_render(
 
         let paused = shared.is_paused.load(Ordering::Acquire);
         let cancelled = shared.cancel_flag.load(Ordering::Acquire);
-        if paused || cancelled {
+        let seeking = shared.seek_in_flight.load(Ordering::Acquire);
+        if paused || cancelled || seeking {
             data.fill(0.0);
             return;
         }
@@ -736,7 +763,9 @@ fn run_playback_worker(
     };
 
     let mut track_id = track.id;
-    let initial_track_sr = track.codec_params.sample_rate.unwrap_or(44_100);
+    let mut track_time_base = track.codec_params.time_base;
+    let mut current_track_sr = track.codec_params.sample_rate.unwrap_or(44_100);
+    let initial_track_sr = current_track_sr;
     let duration_ms = match (
         track.codec_params.n_frames,
         track.codec_params.sample_rate,
@@ -785,6 +814,7 @@ fn run_playback_worker(
     };
     let device_sr = output_host.sample_rate();
     shared.device_sr.store(device_sr, Ordering::Relaxed);
+    let _ = shared.latency.set(output_host.latency_handle());
     let out_status = super::settings::live().output_status(super::settings::OutputRole::Local);
     let _ = shared.output.set(super::OutputInfo {
         device: out_status.device.clone(),
@@ -840,15 +870,32 @@ fn run_playback_worker(
                     )
                 });
             match seek_res {
-                Ok(_) => {
+                Ok(seeked_to) => {
                     decoder.reset();
                     resampler.reset();
+                    // Rebase clock to the codec's ACTUAL landed timestamp (critical for coarse MP3/AAC/OGG seeks!)
+                    let actual_ms = if let Some(tb) = track_time_base {
+                        let t = tb.calc_time(seeked_to.actual_ts);
+                        t.seconds
+                            .saturating_mul(1000)
+                            .saturating_add((t.frac * 1000.0).round() as u64)
+                    } else if current_track_sr > 0 {
+                        (seeked_to.actual_ts as u128 * 1000 / current_track_sr as u128) as u64
+                    } else {
+                        seek_ms
+                    };
+                    let dur = shared.duration_ms.load(Ordering::Relaxed);
+                    let landed = if dur > 0 { actual_ms.min(dur) } else { actual_ms };
+                    shared.seek_base_ms.store(landed, Ordering::Relaxed);
+                    shared.played_output_frames.store(0, Ordering::Relaxed);
                     shared.eof_reached.store(false, Ordering::Release);
                     shared.playback_drained.store(false, Ordering::Release);
                     shared.flush_requested.store(true, Ordering::Release);
-                    debug!("Seeked audio stream to {seek_ms}ms");
+                    shared.seek_in_flight.store(false, Ordering::Release);
+                    debug!("Seeked audio stream to {seek_ms}ms (actual landed: {landed}ms)");
                 }
                 Err(e) => {
+                    shared.seek_in_flight.store(false, Ordering::Release);
                     warn!("Seek to {seek_ms}ms failed: {e}");
                 }
             }
@@ -875,6 +922,10 @@ fn run_playback_worker(
                         format = next.format;
                         decoder = next.decoder;
                         track_id = next.track_id;
+                        track_time_base = next.time_base;
+                        if let Some(sr) = next.source_rate {
+                            current_track_sr = sr;
+                        }
                         continue;
                     }
                     StreamEnd::Resume => continue,

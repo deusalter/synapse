@@ -624,29 +624,27 @@ fn status() -> AcousticIndexStatus {
 
 /// Fingerprint every local file that has no fresh vector, on one low-key background thread.
 /// Idempotent: a second call while it runs just reports progress.
+/// All filesystem `stat` scans run inside the background thread so callers never block.
 fn start_indexing(tracks: Vec<Track>, data_dir: PathBuf) -> AcousticIndexStatus {
     let Ok(store) = store(&data_dir) else { return status() };
-    let cached = store.all();
-    let mut fresh = 0usize;
-    let mut todo: Vec<(Track, PathBuf, i64)> = Vec::new();
-    for t in tracks {
-        let Some(path) = local_path(&t) else { continue };
-        let Some(mtime) = file_mtime(&path) else { continue };
-        if is_fresh(cached.get(&t.id), mtime) {
-            fresh += 1;
-        } else {
-            todo.push((t, path, mtime));
-        }
-    }
-    if INDEX_RUNNING.load(Ordering::Acquire) {
-        return status();
-    }
-    INDEX_DONE.store(fresh, Ordering::Relaxed);
-    INDEX_TOTAL.store(fresh + todo.len(), Ordering::Relaxed);
-    if todo.is_empty() || INDEX_RUNNING.swap(true, Ordering::AcqRel) {
+    if INDEX_RUNNING.swap(true, Ordering::AcqRel) {
         return status();
     }
     let spawned = std::thread::Builder::new().name("synapse-acoustic-index".into()).spawn(move || {
+        let cached = store.all();
+        let mut fresh = 0usize;
+        let mut todo: Vec<(Track, PathBuf, i64)> = Vec::new();
+        for t in tracks {
+            let Some(path) = local_path(&t) else { continue };
+            let Some(mtime) = file_mtime(&path) else { continue };
+            if is_fresh(cached.get(&t.id), mtime) {
+                fresh += 1;
+            } else {
+                todo.push((t, path, mtime));
+            }
+        }
+        INDEX_DONE.store(fresh, Ordering::Relaxed);
+        INDEX_TOTAL.store(fresh + todo.len(), Ordering::Relaxed);
         for (track, path, mtime) in todo {
             let _ = analyze_and_store(store, &track, &path, mtime);
             INDEX_DONE.fetch_add(1, Ordering::Relaxed);
@@ -665,24 +663,21 @@ fn norm_key(s: &str) -> String {
 }
 
 /// Rank local tracks by acoustic closeness to `seed_id`. Analyzes the seed on demand.
-fn similar_blocking(tracks: Vec<Track>, data_dir: &Path, seed_id: &str, limit: usize) -> Result<Vec<AcousticMatch>, String> {
+fn similar_blocking(tracks: &[Track], data_dir: &Path, seed_id: &str, limit: usize) -> Result<Vec<AcousticMatch>, String> {
     let store = store(data_dir)?;
     let seed = tracks.iter().find(|t| t.id == seed_id).ok_or("seed is not in the local library")?;
     let seed_path = local_path(seed).ok_or("seed file is missing")?;
     let seed_mtime = file_mtime(&seed_path).unwrap_or(0);
-    let mut cached = store.all();
+    let cached = store.all();
     let seed_vec = match cached.get(seed_id) {
         Some(r) if is_fresh(Some(r), seed_mtime) && r.features.len() == FEATURE_DIM => r.features.clone(),
         Some(r) if is_fresh(Some(r), seed_mtime) => return Ok(Vec::new()), // known-unanalyzable
         _ => match analyze_and_store(store, seed, &seed_path, seed_mtime) {
-            Some(v) => {
-                cached = store.all();
-                v
-            }
+            Some(v) => v,
             None => return Ok(Vec::new()),
         },
     };
-    Ok(rank_similar(seed, &seed_vec, &tracks, &cached, limit))
+    Ok(rank_similar(seed, &seed_vec, tracks, &cached, limit))
 }
 
 fn rank_similar(
@@ -744,7 +739,7 @@ pub async fn acoustic_similar_tracks(
     tokio::task::spawn_blocking(move || {
         let tracks = db.get_local_tracks();
         let data_dir = db.data_dir.clone();
-        let result = similar_blocking(tracks.clone(), &data_dir, &track_id, limit);
+        let result = similar_blocking(&tracks, &data_dir, &track_id, limit);
         start_indexing(tracks, data_dir);
         result
     })

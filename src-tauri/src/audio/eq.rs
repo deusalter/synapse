@@ -175,10 +175,10 @@ impl StereoEq {
     pub fn process_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
         let mut l = l * self.preamp;
         let mut r = r * self.preamp;
-        for i in 0..self.len {
-            let c = self.coeffs[i];
-            l = self.state[i].tick(&c, 0, l);
-            r = self.state[i].tick(&c, 1, r);
+        let len = self.len;
+        for (c, st) in self.coeffs[..len].iter().zip(self.state[..len].iter_mut()) {
+            l = st.tick(c, 0, l);
+            r = st.tick(c, 1, r);
         }
         (l, r)
     }
@@ -197,6 +197,7 @@ pub struct ProcessingChain {
     sample_rate: u32,
     apply_normalization: bool,
     norm_gain: f32,
+    norm_glide: f32,
     limiter_gain: f32,
     limiter_release: f32,
 }
@@ -217,6 +218,7 @@ impl ProcessingChain {
             } else {
                 1.0
             },
+            norm_glide: 0.0,
             limiter_gain: 1.0,
             limiter_release: 0.0,
         }
@@ -229,8 +231,10 @@ impl ProcessingChain {
                 self.eq.configure(&snap, sample_rate);
                 self.eq_gen = gen;
                 if sample_rate != self.sample_rate {
-                    // ~300 ms release time constant
-                    self.limiter_release = 1.0 - (-1.0 / (0.3 * sample_rate.max(1) as f32)).exp();
+                    let sr = sample_rate.max(1) as f32;
+                    // ~300 ms release time constant, ~50 ms normalization glide
+                    self.limiter_release = 1.0 - (-1.0 / (0.3 * sr)).exp();
+                    self.norm_glide = 1.0 - (-1.0 / (0.05 * sr)).exp();
                 }
                 self.sample_rate = sample_rate;
             }
@@ -252,25 +256,37 @@ impl ProcessingChain {
             self.limiter_gain = 1.0;
             return; // bit-transparent bypass
         }
-        // ~50 ms one-pole glide toward a new track gain.
-        let glide = 1.0 - (-1.0 / (0.05 * sample_rate.max(1) as f32)).exp();
-        for frame in buf.chunks_exact_mut(2) {
-            let (mut l, mut r) = if eq_on {
-                self.eq.process_frame(frame[0], frame[1])
-            } else {
-                (frame[0], frame[1])
-            };
-            self.norm_gain += (target_norm - self.norm_gain) * glide;
-            l *= self.norm_gain;
-            r *= self.norm_gain;
-            let peak = l.abs().max(r.abs()) * self.limiter_gain;
-            if peak > LIMIT_CEILING {
-                self.limiter_gain = LIMIT_CEILING / l.abs().max(r.abs());
-            } else {
-                self.limiter_gain += (1.0 - self.limiter_gain) * self.limiter_release;
+        let glide = self.norm_glide;
+        let release = self.limiter_release;
+        if eq_on {
+            for frame in buf.chunks_exact_mut(2) {
+                let (mut l, mut r) = self.eq.process_frame(frame[0], frame[1]);
+                self.norm_gain += (target_norm - self.norm_gain) * glide;
+                l *= self.norm_gain;
+                r *= self.norm_gain;
+                let max_abs = l.abs().max(r.abs());
+                if max_abs * self.limiter_gain > LIMIT_CEILING {
+                    self.limiter_gain = LIMIT_CEILING / max_abs;
+                } else {
+                    self.limiter_gain += (1.0 - self.limiter_gain) * release;
+                }
+                frame[0] = l * self.limiter_gain;
+                frame[1] = r * self.limiter_gain;
             }
-            frame[0] = l * self.limiter_gain;
-            frame[1] = r * self.limiter_gain;
+        } else {
+            for frame in buf.chunks_exact_mut(2) {
+                self.norm_gain += (target_norm - self.norm_gain) * glide;
+                let l = frame[0] * self.norm_gain;
+                let r = frame[1] * self.norm_gain;
+                let max_abs = l.abs().max(r.abs());
+                if max_abs * self.limiter_gain > LIMIT_CEILING {
+                    self.limiter_gain = LIMIT_CEILING / max_abs;
+                } else {
+                    self.limiter_gain += (1.0 - self.limiter_gain) * release;
+                }
+                frame[0] = l * self.limiter_gain;
+                frame[1] = r * self.limiter_gain;
+            }
         }
     }
 }
@@ -373,6 +389,7 @@ mod tests {
         chain.sample_rate = sr;
         chain.eq_gen = live().eq_generation();
         chain.limiter_release = 1.0 - (-1.0 / (0.3 * sr as f32)).exp();
+        chain.norm_glide = 1.0 - (-1.0 / (0.05 * sr as f32)).exp();
         let mut buf: Vec<f32> = (0..sr as usize)
             .flat_map(|i| {
                 let s = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / sr as f32).sin() * 0.9;

@@ -344,8 +344,8 @@ pub struct LiveAudio {
     eq_gen: AtomicU64,
     output_gen: AtomicU64,
     resampler: AtomicU8,
-    /// Decoder track gain in dB (f32 bits) and whether normalization is on at all.
-    track_gain_db: AtomicU32,
+    /// Precomputed linear decoder track gain (f32 bits) and whether normalization is on at all.
+    track_gain_lin: AtomicU32,
     track_gain_active: AtomicBool,
     /// Bumped per local track start so late loudness analysis can't apply to the wrong track.
     track_token: AtomicU64,
@@ -366,7 +366,7 @@ impl LiveAudio {
             settings: RwLock::new(s),
             eq_gen: AtomicU64::new(1),
             output_gen: AtomicU64::new(1),
-            track_gain_db: AtomicU32::new(0f32.to_bits()),
+            track_gain_lin: AtomicU32::new(1.0f32.to_bits()),
             track_gain_active: AtomicBool::new(false),
             track_token: AtomicU64::new(0),
             norm_status: Mutex::new(NormalizationStatus {
@@ -430,11 +430,13 @@ impl LiveAudio {
     }
 
     /// Linear gain the local decoder applies for loudness normalization (1.0 when off).
+    /// Lock-free and `powf`-free: linear gain is precomputed once on track change.
+    #[inline]
     pub fn track_gain_linear(&self) -> f32 {
         if !self.track_gain_active.load(Ordering::Acquire) {
             return 1.0;
         }
-        db_to_linear(f32::from_bits(self.track_gain_db.load(Ordering::Acquire)))
+        f32::from_bits(self.track_gain_lin.load(Ordering::Acquire))
     }
 
     pub fn begin_track(&self) -> u64 {
@@ -449,8 +451,8 @@ impl LiveAudio {
         if token != self.current_track_token() {
             return false;
         }
-        self.track_gain_db
-            .store(status.gain_db.to_bits(), Ordering::Release);
+        let lin = db_to_linear(status.gain_db);
+        self.track_gain_lin.store(lin.to_bits(), Ordering::Release);
         self.track_gain_active.store(active, Ordering::Release);
         if let Ok(mut s) = self.norm_status.lock() {
             *s = status;

@@ -27,7 +27,7 @@ const ART_MEM_CACHE_MAX_SINGLE_BYTES: usize = 4 * 1024 * 1024;
 
 struct ArtMemEntry {
     mime: String,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     last_used: u64,
 }
 
@@ -50,15 +50,15 @@ impl ArtMemCache {
         }
     }
 
-    fn get(&mut self, key: &str) -> Option<(String, Vec<u8>)> {
+    fn get(&mut self, key: &str) -> Option<(String, Arc<[u8]>)> {
         self.clock = self.clock.wrapping_add(1);
         let tick = self.clock;
         let entry = self.entries.get_mut(key)?;
         entry.last_used = tick;
-        Some((entry.mime.clone(), entry.bytes.clone()))
+        Some((entry.mime.clone(), Arc::clone(&entry.bytes)))
     }
 
-    fn insert(&mut self, key: String, mime: String, bytes: Vec<u8>) {
+    fn insert(&mut self, key: String, mime: String, bytes: Arc<[u8]>) {
         if bytes.is_empty()
             || bytes.len() > self.max_bytes
             || bytes.len() > ART_MEM_CACHE_MAX_SINGLE_BYTES
@@ -253,14 +253,15 @@ pub fn run() {
                         if let Some((mime, bytes)) =
                             mem_cache.lock().ok().and_then(|mut c| c.get(&mem_key))
                         {
-                            responder.respond(make_resp(StatusCode::OK, &mime, bytes));
+                            responder.respond(make_resp(StatusCode::OK, &mime, bytes.to_vec()));
                             return;
                         }
                         let file_path = cache_dir.join(&clean);
                         if let Ok(bytes) = tokio::fs::read(&file_path).await {
                             let mime = mime_for_ext(&clean);
+                            let shared: Arc<[u8]> = Arc::from(bytes.as_slice());
                             if let Ok(mut c) = mem_cache.lock() {
-                                c.insert(mem_key, mime.to_string(), bytes.clone());
+                                c.insert(mem_key, mime.to_string(), shared);
                             }
                             responder.respond(make_resp(StatusCode::OK, mime, bytes));
                             return;
@@ -294,7 +295,7 @@ pub fn run() {
                         if let Some((mime, bytes)) =
                             mem_cache.lock().ok().and_then(|mut c| c.get(&mem_key))
                         {
-                            responder.respond(make_resp(StatusCode::OK, &mime, bytes));
+                            responder.respond(make_resp(StatusCode::OK, &mime, bytes.to_vec()));
                             return;
                         }
 
@@ -312,8 +313,9 @@ pub fn run() {
                                 } else {
                                     "image/jpeg"
                                 };
+                                let shared: Arc<[u8]> = Arc::from(bytes.as_slice());
                                 if let Ok(mut c) = mem_cache.lock() {
-                                    c.insert(mem_key, mime.to_string(), bytes.clone());
+                                    c.insert(mem_key, mime.to_string(), shared);
                                 }
                                 responder.respond(make_resp(StatusCode::OK, mime, bytes));
                                 return;
@@ -390,13 +392,13 @@ pub fn run() {
                                     return;
                                 }
                                 if read_ok && !vec.is_empty() {
+                                    let shared: Arc<[u8]> = Arc::from(vec.as_slice());
                                     if let Ok(mut c) = mem_cache.lock() {
-                                        c.insert(mem_key, mime.clone(), vec.clone());
+                                        c.insert(mem_key, mime.clone(), Arc::clone(&shared));
                                     }
-                                    let to_cache = vec.clone();
                                     let cache_path = cached_path;
                                     tauri::async_runtime::spawn(async move {
-                                        let _ = tokio::fs::write(&cache_path, &to_cache).await;
+                                        let _ = tokio::fs::write(&cache_path, &*shared).await;
                                     });
                                     responder.respond(make_resp(StatusCode::OK, &mime, vec));
                                     return;
@@ -446,10 +448,12 @@ pub fn run() {
             }
 
             // Automatically sync registered local music folders in the background on startup
+            // (deferred 2.5s so cold-start first paint & initial IPCs never contend with WalkDir/SQLite).
             if !app_state_setup.db.get_local_folders().is_empty() {
                 let state_bg = Arc::clone(&app_state_setup);
                 let db_bg = Arc::clone(&app_state_setup.db);
                 tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
                     match tokio::task::spawn_blocking(move || {
                         providers::local::rescan_library(&db_bg, None)
                     })
@@ -631,13 +635,13 @@ mod tests {
     #[test]
     fn test_art_mem_cache_lru_eviction_and_byte_budget() {
         let mut cache = ArtMemCache::new(2, 10);
-        cache.insert("a".into(), "image/jpeg".into(), vec![1, 2, 3, 4]);
-        cache.insert("b".into(), "image/png".into(), vec![5, 6, 7, 8]);
+        cache.insert("a".into(), "image/jpeg".into(), Arc::from([1u8, 2, 3, 4].as_slice()));
+        cache.insert("b".into(), "image/png".into(), Arc::from([5u8, 6, 7, 8].as_slice()));
         assert_eq!(cache.total_bytes, 8);
 
         // Touch 'a' so 'b' becomes LRU
         assert!(cache.get("a").is_some());
-        cache.insert("c".into(), "image/webp".into(), vec![9, 10, 11, 12]);
+        cache.insert("c".into(), "image/webp".into(), Arc::from([9u8, 10, 11, 12].as_slice()));
 
         assert!(cache.get("b").is_none(), "LRU entry 'b' should be evicted");
         assert!(cache.get("a").is_some());

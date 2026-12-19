@@ -9,6 +9,8 @@ use lofty::tag::{Accessor, ItemKey};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Instant, UNIX_EPOCH};
 use tracing::{debug, warn};
 use walkdir::WalkDir;
@@ -90,7 +92,12 @@ fn sniff_image_ext(bytes: &[u8], mime: Option<&MimeType>) -> &'static str {
     }
 }
 
-fn cache_art_bytes(art_cache_dir: &Path, bytes: &[u8], ext: &str) -> Option<String> {
+fn cache_art_bytes(
+    art_cache_dir: &Path,
+    bytes: &[u8],
+    ext: &str,
+    seen_art: Option<&Mutex<HashSet<String>>>,
+) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
@@ -98,11 +105,22 @@ fn cache_art_bytes(art_cache_dir: &Path, bytes: &[u8], ext: &str) -> Option<Stri
     hasher.update(bytes);
     let hash = hex::encode(hasher.finalize());
     let filename = format!("{}.{ext}", &hash[..32]);
-    let target = art_cache_dir.join(&filename);
-    if !target.exists() {
-        if let Err(e) = std::fs::write(&target, bytes) {
-            warn!("Failed to write cached album art {}: {e}", target.display());
-            return None;
+
+    let already_known = seen_art
+        .and_then(|m| m.lock().ok().map(|s| s.contains(&filename)))
+        .unwrap_or(false);
+    if !already_known {
+        let target = art_cache_dir.join(&filename);
+        if !target.exists() {
+            if let Err(e) = std::fs::write(&target, bytes) {
+                warn!("Failed to write cached album art {}: {e}", target.display());
+                return None;
+            }
+        }
+        if let Some(m) = seen_art {
+            if let Ok(mut s) = m.lock() {
+                s.insert(filename.clone());
+            }
         }
     }
     #[cfg(target_os = "windows")]
@@ -118,6 +136,7 @@ fn cache_art_bytes(art_cache_dir: &Path, bytes: &[u8], ext: &str) -> Option<Stri
 fn extract_embedded_art(
     tagged_file: &lofty::file::TaggedFile,
     art_cache_dir: &Path,
+    seen_art: Option<&Mutex<HashSet<String>>>,
 ) -> Option<String> {
     let mut best_pic: Option<&Picture> = None;
 
@@ -141,13 +160,14 @@ fn extract_embedded_art(
     let pic = best_pic?;
     let bytes = pic.data();
     let ext = sniff_image_ext(bytes, pic.mime_type());
-    cache_art_bytes(art_cache_dir, bytes, ext)
+    cache_art_bytes(art_cache_dir, bytes, ext, seen_art)
 }
 
 fn find_folder_art(
     dir: &Path,
     art_cache_dir: &Path,
     folder_art_cache: &mut HashMap<PathBuf, Option<String>>,
+    seen_art: Option<&Mutex<HashSet<String>>>,
 ) -> Option<String> {
     if let Some(cached) = folder_art_cache.get(dir) {
         return cached.clone();
@@ -184,7 +204,7 @@ fn find_folder_art(
                 _ => "jpg",
             })
             .unwrap_or_else(|| sniff_image_ext(&bytes, None));
-        cache_art_bytes(art_cache_dir, &bytes, ext)
+        cache_art_bytes(art_cache_dir, &bytes, ext, seen_art)
     });
 
     folder_art_cache.insert(dir.to_path_buf(), result.clone());
@@ -193,8 +213,10 @@ fn find_folder_art(
 
 fn read_audio_track(
     path: &Path,
+    known_mtime: Option<i64>,
     art_cache_dir: &Path,
     folder_art_cache: &mut HashMap<PathBuf, Option<String>>,
+    seen_art: Option<&Mutex<HashSet<String>>>,
 ) -> Option<(Track, String, i64)> {
     let tagged_file = Probe::open(path)
         .ok()
@@ -252,9 +274,9 @@ fn read_audio_track(
         .and_then(|t| t.get_string(&ItemKey::Isrc).map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty());
 
-    let artwork_url = extract_embedded_art(&tagged_file, art_cache_dir).or_else(|| {
+    let artwork_url = extract_embedded_art(&tagged_file, art_cache_dir, seen_art).or_else(|| {
         path.parent()
-            .and_then(|dir| find_folder_art(dir, art_cache_dir, folder_art_cache))
+            .and_then(|dir| find_folder_art(dir, art_cache_dir, folder_art_cache, seen_art))
     });
 
     let format = path
@@ -266,12 +288,14 @@ fn read_audio_track(
     let album_id = canonical_album_id(&album_artist, &album_title);
     let path_str = path.to_string_lossy().to_string();
 
-    let mtime = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let mtime = known_mtime.unwrap_or_else(|| {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    });
 
     let track = Track {
         id: id.clone(),
@@ -320,7 +344,7 @@ pub fn scan_folder_with_tracks(
     on_progress: Option<&(dyn Fn(usize, usize, &str) + Send + Sync)>,
 ) -> Result<(ScanReport, Vec<Track>), String> {
     let folder_str = folder.to_string_lossy().to_string();
-    scan_folders_internal(db, &[folder_str], on_progress)
+    scan_folders_internal(db, &[folder_str], on_progress, true)
 }
 
 /// Scans multiple folders recursively, persists all indexed local tracks, and returns a `ScanReport`.
@@ -329,17 +353,33 @@ pub fn scan_folders(
     folders: &[String],
     on_progress: Option<&(dyn Fn(usize, usize, &str) + Send + Sync)>,
 ) -> Result<ScanReport, String> {
-    let (report, _) = scan_folders_internal(db, folders, on_progress)?;
+    let (report, _) = scan_folders_internal(db, folders, on_progress, false)?;
     Ok(report)
+}
+
+fn path_is_inside_folder(file_path: &str, folder: &str) -> bool {
+    let trimmed = folder.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return false;
+    }
+    if file_path == trimmed {
+        return true;
+    }
+    if let Some(rest) = file_path.strip_prefix(trimmed) {
+        return rest.starts_with('/') || rest.starts_with('\\');
+    }
+    false
 }
 
 fn scan_folders_internal(
     db: &Database,
     folders: &[String],
     on_progress: Option<&(dyn Fn(usize, usize, &str) + Send + Sync)>,
+    collect_tracks: bool,
 ) -> Result<(ScanReport, Vec<Track>), String> {
     let started = Instant::now();
-    let mut audio_files: Vec<PathBuf> = Vec::new();
+    let mut discovered: Vec<(PathBuf, String, i64)> = Vec::new();
+    let mut scanned_roots: Vec<String> = Vec::new();
     let mut folders_scanned = 0usize;
 
     for folder in folders {
@@ -349,73 +389,199 @@ fn scan_folders_internal(
             continue;
         }
         folders_scanned += 1;
+        scanned_roots.push(folder.clone());
         for entry in WalkDir::new(root)
             .follow_links(true)
             .into_iter()
             .filter_map(Result::ok)
         {
+            if !entry.file_type().is_file() {
+                continue;
+            }
             let p = entry.path();
-            if p.is_file() && is_supported_audio_file(p) {
-                audio_files.push(p.to_path_buf());
+            if !is_supported_audio_file(p) {
+                continue;
             }
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let path_str = p.to_string_lossy().to_string();
+            discovered.push((p.to_path_buf(), path_str, mtime));
         }
     }
 
-    let total = audio_files.len();
-    let mut folder_art_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
-    let mut indexed: Vec<(Track, String, i64)> = Vec::with_capacity(total);
-    let mut album_ids: HashSet<String> = HashSet::new();
+    // Incremental diff against previously indexed (file_path, mtime) in SQLite.
+    // Unchanged files skip lofty probing, disk reads, and SQLite upserts entirely.
+    let existing_mtimes: HashMap<String, i64> = db.local_track_file_mtimes().into_iter().collect();
+    let mut seen_paths: HashSet<String> = HashSet::with_capacity(discovered.len());
+    let mut to_parse: Vec<(PathBuf, i64)> = Vec::new();
+    let mut unchanged_count = 0usize;
 
-    for (idx, path) in audio_files.iter().enumerate() {
+    for (path, path_str, mtime) in discovered {
+        seen_paths.insert(path_str.clone());
+        if existing_mtimes
+            .get(&path_str)
+            .copied()
+            .is_some_and(|prev| prev == mtime && mtime != 0)
+        {
+            unchanged_count += 1;
+        } else {
+            to_parse.push((path, mtime));
+        }
+    }
+
+    // Prune tracks that were deleted from disk inside the scanned folders.
+    if !existing_mtimes.is_empty() && !scanned_roots.is_empty() {
+        let deleted_paths: Vec<String> = existing_mtimes
+            .keys()
+            .filter(|existing_path| {
+                !seen_paths.contains(*existing_path)
+                    && scanned_roots
+                        .iter()
+                        .any(|root| path_is_inside_folder(existing_path, root))
+            })
+            .cloned()
+            .collect();
+        if !deleted_paths.is_empty() {
+            let _ = db.delete_local_tracks_by_paths(&deleted_paths);
+        }
+    }
+
+    let total_parse = to_parse.len();
+    let seen_art = Mutex::new(HashSet::<String>::new());
+    let art_cache_dir = &db.art_cache_dir;
+
+    let indexed: Vec<(Track, String, i64)> = if total_parse == 0 {
         if let Some(cb) = on_progress {
-            let display = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-            cb(idx + 1, total, display);
+            cb(unchanged_count, unchanged_count, "");
         }
+        Vec::new()
+    } else if total_parse <= 16 {
+        let mut folder_art_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
+        let mut out = Vec::with_capacity(total_parse);
+        for (idx, (path, mtime)) in to_parse.iter().enumerate() {
+            if let Some(cb) = on_progress {
+                let display = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                cb(unchanged_count + idx + 1, unchanged_count + total_parse, display);
+            }
+            match read_audio_track(path, Some(*mtime), art_cache_dir, &mut folder_art_cache, Some(&seen_art)) {
+                Some(row) => out.push(row),
+                None => debug!("Skipped unreadable audio file: {}", path.display()),
+            }
+        }
+        out
+    } else {
+        // Parallel metadata parsing across CPU workers; WalkDir yields files grouped by directory
+        // so contiguous chunks keep per-thread folder_art_cache hit rates near 100%.
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8)
+            .min(total_parse);
+        let chunk_size = total_parse.div_ceil(workers);
+        let progress = AtomicUsize::new(unchanged_count);
+        let total_files = unchanged_count + total_parse;
+        let seen_art_ref = &seen_art;
 
-        match read_audio_track(path, &db.art_cache_dir, &mut folder_art_cache) {
-            Some((track, path_str, mtime)) => {
-                if let Some(ref aid) = track.album_id {
-                    album_ids.insert(aid.clone());
+        let mut merged = Vec::with_capacity(total_parse);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for chunk in to_parse.chunks(chunk_size) {
+                let progress_ref = &progress;
+                handles.push(scope.spawn(move || {
+                    let mut folder_art_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
+                    let mut local_out = Vec::with_capacity(chunk.len());
+                    for (path, mtime) in chunk {
+                        let done = progress_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                        if let Some(cb) = on_progress {
+                            let display = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                            cb(done, total_files, display);
+                        }
+                        match read_audio_track(
+                            path,
+                            Some(*mtime),
+                            art_cache_dir,
+                            &mut folder_art_cache,
+                            Some(seen_art_ref),
+                        ) {
+                            Some(row) => local_out.push(row),
+                            None => debug!("Skipped unreadable audio file: {}", path.display()),
+                        }
+                    }
+                    local_out
+                }));
+            }
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    merged.extend(part);
                 }
-                indexed.push((track, path_str, mtime));
             }
-            None => {
-                debug!("Skipped unreadable audio file: {}", path.display());
-            }
-        }
-    }
+        });
+        merged
+    };
 
     if !indexed.is_empty() {
         db.upsert_local_tracks(&indexed)?;
     }
 
-    let mut tracks: Vec<Track> = indexed.into_iter().map(|(t, _, _)| t).collect();
-    tracks.sort_by(|a, b| {
-        let disc_a = a.disc_number.unwrap_or(1);
-        let disc_b = b.disc_number.unwrap_or(1);
-        let trk_a = a.track_number.unwrap_or(u32::MAX);
-        let trk_b = b.track_number.unwrap_or(u32::MAX);
-        (
-            a.album_title.to_lowercase(),
-            disc_a,
-            trk_a,
-            a.title.to_lowercase(),
-        )
-            .cmp(&(
-                b.album_title.to_lowercase(),
-                disc_b,
-                trk_b,
-                b.title.to_lowercase(),
-            ))
-    });
+    let newly_parsed_count = indexed.len();
+    let tracks_indexed = unchanged_count + newly_parsed_count;
+    let albums_indexed = if unchanged_count == 0 {
+        let mut album_ids: HashSet<&str> = HashSet::new();
+        for (t, _, _) in &indexed {
+            if let Some(ref aid) = t.album_id {
+                album_ids.insert(aid.as_str());
+            }
+        }
+        album_ids.len()
+    } else {
+        db.local_counts().1
+    };
+
+    let tracks: Vec<Track> = if collect_tracks {
+        let mut list: Vec<Track> = if unchanged_count == 0 {
+            indexed.into_iter().map(|(t, _, _)| t).collect()
+        } else {
+            db.get_local_tracks()
+                .into_iter()
+                .filter(|t| {
+                    t.stream_uri
+                        .as_deref()
+                        .is_some_and(|p| seen_paths.contains(p))
+                })
+                .collect()
+        };
+        list.sort_by(|a, b| {
+            let disc_a = a.disc_number.unwrap_or(1);
+            let disc_b = b.disc_number.unwrap_or(1);
+            let trk_a = a.track_number.unwrap_or(u32::MAX);
+            let trk_b = b.track_number.unwrap_or(u32::MAX);
+            (
+                a.album_title.to_lowercase(),
+                disc_a,
+                trk_a,
+                a.title.to_lowercase(),
+            )
+                .cmp(&(
+                    b.album_title.to_lowercase(),
+                    disc_b,
+                    trk_b,
+                    b.title.to_lowercase(),
+                ))
+        });
+        list
+    } else {
+        Vec::new()
+    };
 
     let report = ScanReport {
         folders_scanned,
-        tracks_indexed: tracks.len(),
-        albums_indexed: album_ids.len(),
+        tracks_indexed,
+        albums_indexed,
         duration_ms: started.elapsed().as_millis() as u64,
     };
 
@@ -426,6 +592,7 @@ fn scan_folders_internal(
 /// and returns `(imported_tracks, albums_count)`.
 pub fn import_files(db: &Database, paths: &[PathBuf]) -> Result<(Vec<Track>, usize), String> {
     let mut folder_art_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let seen_art = Mutex::new(HashSet::<String>::new());
     let mut indexed: Vec<(Track, String, i64)> = Vec::new();
     let mut album_ids: HashSet<String> = HashSet::new();
 
@@ -433,7 +600,7 @@ pub fn import_files(db: &Database, paths: &[PathBuf]) -> Result<(Vec<Track>, usi
         if !path.is_file() || !is_supported_audio_file(path) {
             continue;
         }
-        match read_audio_track(path, &db.art_cache_dir, &mut folder_art_cache) {
+        match read_audio_track(path, None, &db.art_cache_dir, &mut folder_art_cache, Some(&seen_art)) {
             Some((track, path_str, mtime)) => {
                 if let Some(ref aid) = track.album_id {
                     album_ids.insert(aid.clone());
@@ -589,8 +756,9 @@ pub fn get_local_album_detail(db: &Database, album_id: &str) -> Result<AlbumDeta
         (disc_a, trk_a, a.title.to_lowercase()).cmp(&(disc_b, trk_b, b.title.to_lowercase()))
     });
 
+    let favorite_ids = db.favorite_track_id_set();
     for t in &mut tracks {
-        t.is_favorite = db.is_track_favorite(&t.id);
+        t.is_favorite = favorite_ids.contains(&t.id);
     }
 
     let first = &tracks[0];
@@ -636,14 +804,7 @@ pub fn get_local_album_detail(db: &Database, album_id: &str) -> Result<AlbumDeta
         is_saved: true,
     };
 
-    let more_by_artist: Vec<AlbumSummary> = db
-        .get_local_albums()
-        .into_iter()
-        .filter(|a| {
-            a.id != album_id && a.artist_name.eq_ignore_ascii_case(&artist_name)
-        })
-        .take(12)
-        .collect();
+    let more_by_artist = db.get_local_albums_by_artist(&artist_name, album_id, 12);
 
     Ok(AlbumDetail {
         summary,
@@ -679,7 +840,7 @@ mod tests {
     fn test_cache_art_bytes_emits_platform_protocol_url() {
         let dir = std::env::temp_dir().join(format!("synapse_local_art_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let url = cache_art_bytes(&dir, b"\x89PNG\r\n\x1a\ntest", "png").unwrap();
+        let url = cache_art_bytes(&dir, b"\x89PNG\r\n\x1a\ntest", "png", None).unwrap();
         #[cfg(target_os = "windows")]
         assert!(url.starts_with("http://synapse.localhost/art/local/"));
         #[cfg(not(target_os = "windows"))]

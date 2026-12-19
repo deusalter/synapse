@@ -14,7 +14,15 @@ const ProgressBar: React.FC<{ height: number; rail: string; fill: string }> = ({
   const { progressPct } = useStageTime();
   return (
     <div className="fs-monet-progress" style={{ height, background: rail }}>
-      <div style={{ width: `${progressPct}%`, height: '100%', background: fill }} />
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          background: fill,
+          transformOrigin: '0 50%',
+          transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})`,
+        }}
+      />
     </div>
   );
 };

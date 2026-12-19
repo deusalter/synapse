@@ -449,8 +449,28 @@ fn cached_track(key: &str) -> Option<TrackLoudness> {
 fn store_track(key: &str, v: &TrackLoudness) {
     kv_set(&format!("{KV_TRACK_PREFIX}{key}"), v);
     if let Ok(mut m) = mem_cache().lock() {
+        if m.len() >= 512 {
+            m.clear();
+        }
         m.insert(key.to_string(), v.clone());
     }
+}
+
+fn add_album_members(album_key: &str, track_keys: &[String], expected: Option<u32>) {
+    let k = format!("{KV_ALBUM_PREFIX}{album_key}");
+    let mut rec: AlbumRecord = kv_get(&k).unwrap_or_default();
+    if let Some(e) = expected {
+        rec.expected = e;
+    }
+    for track_key in track_keys {
+        if !rec.members.iter().any(|m| m == track_key) {
+            rec.members.push(track_key.clone());
+            if rec.members.len() > 200 {
+                rec.members.remove(0);
+            }
+        }
+    }
+    kv_set(&k, &rec);
 }
 
 fn album_measurement(album_key: &str, min_members: u32) -> Option<(f32, f32, u32)> {
@@ -488,6 +508,8 @@ fn add_album_member(album_key: &str, track_key: &str, expected: Option<u32>) {
 enum Job {
     File { path: PathBuf, key: String },
     Bytes { bytes: Arc<Vec<u8>>, hint_ext: Option<String>, key: String },
+    /// Deferred off-thread album sibling discovery so track start never blocks on up to 120 file reads.
+    DiscoverAlbum { path: PathBuf, album: String, album_key: String, self_key: String },
 }
 
 struct Request {
@@ -518,8 +540,39 @@ fn enqueue(req: Request) {
 }
 
 fn run_job(req: Request) {
+    if let Job::DiscoverAlbum { path, album, album_key, self_key } = req.job {
+        let siblings = album_siblings(&path, &album);
+        let expected = siblings.len().max(1) as u32;
+        let mut member_keys = Vec::with_capacity(siblings.len() + 1);
+        let mut to_measure = Vec::with_capacity(siblings.len());
+        for sib in siblings {
+            let sk = file_key(&sib);
+            member_keys.push(sk.clone());
+            if sib != path {
+                to_measure.push((sib, sk));
+            }
+        }
+        member_keys.push(self_key);
+        add_album_members(&album_key, &member_keys, Some(expected));
+        for (sib, sk) in to_measure {
+            if cached_track(&sk).is_none() {
+                enqueue(Request { job: Job::File { path: sib, key: sk }, apply_to: None });
+            }
+        }
+        return;
+    }
+
+    // If a streamed track was already skipped before its worker job began, release its Arc<Vec<u8>>
+    // immediately instead of burning CPU decoding a superseded buffer.
+    if let (Job::Bytes { .. }, Some((token, _, _))) = (&req.job, &req.apply_to) {
+        if *token != live().current_track_token() {
+            return;
+        }
+    }
+
     let key = match &req.job {
         Job::File { key, .. } | Job::Bytes { key, .. } => key.clone(),
+        Job::DiscoverAlbum { .. } => unreachable!(),
     };
     let measured = cached_track(&key).map(Ok).unwrap_or_else(|| {
         let res = match &req.job {
@@ -539,6 +592,7 @@ fn run_job(req: Request) {
                 }
                 analyze_source(Box::new(Cursor::new(SharedBytes(Arc::clone(bytes)))), hint)
             }
+            Job::DiscoverAlbum { .. } => unreachable!(),
         };
         if let Ok(v) = &res {
             store_track(&key, v);
@@ -706,6 +760,7 @@ pub fn prepare_local_file(path: &str) {
     let tags = tags_for_path(&path);
     let rg = tags.as_ref().map(|t| t.rg.clone()).unwrap_or_default();
     let mut album_key = None;
+    let mut deferred_discover: Option<(PathBuf, String, String, String)> = None;
     if settings.mode == NormalizationMode::Album && rg.album_gain.is_none() {
         if let Some(album) = tags.as_ref().and_then(|t| t.album.clone()).filter(|a| !a.trim().is_empty()) {
             let dir = path.parent().map(|d| d.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -714,19 +769,11 @@ pub fn prepare_local_file(path: &str) {
                 "dir:{}",
                 hash_key(&[dir.as_bytes(), album.trim().to_lowercase().as_bytes(), artist.to_lowercase().as_bytes()])
             );
-            // Queue the whole album once; members register as they are measured.
+            // Defer sibling discovery to the background worker AFTER queuing the active track
+            // so playback starts immediately without scanning up to 120 files on the caller thread.
             let rec: Option<AlbumRecord> = kv_get(&format!("{KV_ALBUM_PREFIX}{ak}"));
             if rec.as_ref().is_none_or(|r| r.expected == 0 || (r.members.len() as u32) < r.expected) {
-                let siblings = album_siblings(&path, &album);
-                let expected = siblings.len().max(1) as u32;
-                for sib in siblings {
-                    let sk = file_key(&sib);
-                    add_album_member(&ak, &sk, Some(expected));
-                    if sib != path {
-                        enqueue(Request { job: Job::File { path: sib, key: sk }, apply_to: None });
-                    }
-                }
-                add_album_member(&ak, &key, Some(expected));
+                deferred_discover = Some((path.clone(), album, ak.clone(), key.clone()));
             }
             album_key = Some(ak);
         }
@@ -737,6 +784,12 @@ pub fn prepare_local_file(path: &str) {
         album: album_key.as_deref().and_then(|ak| album_measurement(ak, 1)),
     };
     apply_now_or_measure(token, inputs, &settings, Job::File { path, key }, album_key);
+    if let Some((path, album, album_key, self_key)) = deferred_discover {
+        enqueue(Request {
+            job: Job::DiscoverAlbum { path, album, album_key, self_key },
+            apply_to: None,
+        });
+    }
 }
 
 /// Sets the normalization gain for an in-memory stream that is about to play.

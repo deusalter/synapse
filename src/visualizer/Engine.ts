@@ -236,7 +236,10 @@ class StreamClock {
  * iterative toroidal high-pass subtraction + exact rank equalization
  * (Georgiev & Fajardo / Ulichney blue-noise mask method).
  */
+let cachedBlueNoise64: Uint8Array | null = null;
+
 function generateBlueNoise64(): Uint8Array {
+  if (cachedBlueNoise64) return cachedBlueNoise64;
   const N = 64;
   const total = N * N;
   const field = new Float32Array(total);
@@ -294,6 +297,7 @@ function generateBlueNoise64(): Uint8Array {
   for (let i = 0; i < total; i++) {
     bytes[i] = clamp(Math.floor(field[i] * 256.0), 0, 255);
   }
+  cachedBlueNoise64 = bytes;
   return bytes;
 }
 
@@ -305,9 +309,12 @@ export class SynapseVisualizerEngine {
   // Non-blocking (KHR_parallel_shader_compile) program compilation state
   private parallelCompileExt: { COMPLETION_STATUS_KHR: number } | null = null;
   private pendingPrograms: PendingProgram[] = [];
+  private queuedProgramIds = new Set<ProgramId>();
+  private idlePrewarmTimer: ReturnType<typeof setTimeout> | null = null;
   private sharedVertShader: WebGLShader | null = null;
   private readonly readyListeners = new Set<() => void>();
   private hasSignaledReady = false;
+  private audioSampler: ((dtSec: number) => Float32Array) | null = null;
 
   private config: VisualizerConfig;
   private readonly albumPaletteStops: FiveStopPalette;
@@ -465,9 +472,15 @@ export class SynapseVisualizerEngine {
       c.family = partial.family;
       this.isTransitioning = true;
       this.transitionElapsed = 0;
+      this.ensureFamilyProgramsQueued(partial.family);
       this.ensurePrevSceneFbo();
       this.ensureFamilyTargets(partial.family);
     }
+  }
+
+  /** Registers an audio frame sampler pulled directly inside Engine.tick() (eliminates a second rAF loop). */
+  public setAudioSampler(sampler: ((dtSec: number) => Float32Array) | null): void {
+    this.audioSampler = sampler;
   }
 
   public setAlbumPalette(rgb5: FiveStopPalette): void {
@@ -549,6 +562,11 @@ export class SynapseVisualizerEngine {
     if (this.isDisposed) return;
     this.stop();
     this.isDisposed = true;
+    if (this.idlePrewarmTimer !== null) {
+      clearTimeout(this.idlePrewarmTimer);
+      this.idlePrewarmTimer = null;
+    }
+    this.audioSampler = null;
     this.readyListeners.clear();
     this.unsubscribePerf();
 
@@ -741,42 +759,64 @@ export class SynapseVisualizerEngine {
     this.uploadedArtMix = -1;
   }
 
+  private queueProgram(gl: WebGL2RenderingContext, id: ProgramId): void {
+    if (this.progs[id] || this.queuedProgramIds.has(id)) return;
+    if (!this.sharedVertShader) {
+      const vert = gl.createShader(gl.VERTEX_SHADER);
+      if (!vert) return;
+      gl.shaderSource(vert, FULLSCREEN_VERT);
+      gl.compileShader(vert);
+      this.sharedVertShader = vert;
+    }
+    const frag = gl.createShader(gl.FRAGMENT_SHADER);
+    const program = frag ? gl.createProgram() : null;
+    if (!frag || !program) {
+      if (frag) gl.deleteShader(frag);
+      return;
+    }
+    gl.shaderSource(frag, PROGRAMS[id][0]);
+    gl.compileShader(frag);
+    gl.attachShader(program, this.sharedVertShader);
+    gl.attachShader(program, frag);
+    gl.linkProgram(program);
+    this.queuedProgramIds.add(id);
+    this.pendingPrograms.push({ id, program, frag });
+  }
+
+  private ensureFamilyProgramsQueued(family: VisualizerFamily): void {
+    const gl = this.gl;
+    if (!gl || this.contextLost) return;
+    for (const id of FAMILY_PROGRAMS[family]) {
+      this.queueProgram(gl, id);
+    }
+  }
+
   /**
-   * Queues every shader program for compilation without blocking (never querying COMPILE_STATUS,
-   * which would force a synchronous driver compile). The active family and the post pass go first so
-   * the first frame needs only those; the rest finish in the background before the user switches.
+   * Queues ONLY the active family + opticalPrint for immediate non-blocking compilation so
+   * opening FullscreenStage finishes 4-5x faster; remaining families compile lazily on switch
+   * or during idle time after first frame ready.
    */
   private compileAllPrograms(gl: WebGL2RenderingContext): void {
     this.parallelCompileExt = gl.getExtension('KHR_parallel_shader_compile') as
       | { COMPLETION_STATUS_KHR: number }
       | null;
-
-    const compile = (type: number, src: string): WebGLShader | null => {
-      const shader = gl.createShader(type);
-      if (!shader) return null;
-      gl.shaderSource(shader, src);
-      gl.compileShader(shader);
-      return shader;
-    };
-
-    const vert = compile(gl.VERTEX_SHADER, FULLSCREEN_VERT);
-    if (!vert) return;
-    this.sharedVertShader = vert;
-
-    const first: ProgramId[] = ['opticalPrint', ...FAMILY_PROGRAMS[this.config.family]];
-    const order = [...first, ...(Object.keys(PROGRAMS) as ProgramId[]).filter((id) => !first.includes(id))];
-    for (const id of order) {
-      const frag = compile(gl.FRAGMENT_SHADER, PROGRAMS[id][0]);
-      const program = frag ? gl.createProgram() : null;
-      if (!frag || !program) {
-        if (frag) gl.deleteShader(frag);
-        continue;
-      }
-      gl.attachShader(program, vert);
-      gl.attachShader(program, frag);
-      gl.linkProgram(program);
-      this.pendingPrograms.push({ id, program, frag });
+    this.queuedProgramIds.clear();
+    this.queueProgram(gl, 'opticalPrint');
+    for (const id of FAMILY_PROGRAMS[this.config.family]) {
+      this.queueProgram(gl, id);
     }
+  }
+
+  private scheduleIdleProgramPrewarm(): void {
+    if (this.idlePrewarmTimer !== null || this.isDisposed) return;
+    this.idlePrewarmTimer = setTimeout(() => {
+      this.idlePrewarmTimer = null;
+      const gl = this.gl;
+      if (!gl || this.isDisposed || this.contextLost) return;
+      for (const id of Object.keys(PROGRAMS) as ProgramId[]) {
+        this.queueProgram(gl, id);
+      }
+    }, 900);
   }
 
   /**
@@ -795,7 +835,7 @@ export class SynapseVisualizerEngine {
       this.pendingPrograms.splice(i, 1);
       this.finalizeProgram(gl, pending);
     }
-    if (this.pendingPrograms.length === 0 && this.sharedVertShader) {
+    if (this.pendingPrograms.length === 0 && this.queuedProgramIds.size >= Object.keys(PROGRAMS).length && this.sharedVertShader) {
       gl.deleteShader(this.sharedVertShader);
       this.sharedVertShader = null;
     }
@@ -847,6 +887,7 @@ export class SynapseVisualizerEngine {
       if (this.sharedVertShader) gl.deleteShader(this.sharedVertShader);
     }
     this.pendingPrograms.length = 0;
+    this.queuedProgramIds.clear();
     this.sharedVertShader = null;
   }
 
@@ -1057,6 +1098,10 @@ export class SynapseVisualizerEngine {
     e.preventDefault();
     this.contextLost = true;
     this.pauseLoop();
+    if (this.idlePrewarmTimer !== null) {
+      clearTimeout(this.idlePrewarmTimer);
+      this.idlePrewarmTimer = null;
+    }
     this.invalidateGlStateCache();
     // Never call gl.delete* on a lost context; restoring re-runs initWebGL() from scratch
     this.discardPendingPrograms(null);
@@ -1067,6 +1112,7 @@ export class SynapseVisualizerEngine {
     if (this.isDisposed) return;
     this.contextLost = false;
     this.initWebGL();
+    this.scheduleIdleProgramPrewarm();
     this.resumeLoopIfVisible();
   }
 
@@ -1094,6 +1140,9 @@ export class SynapseVisualizerEngine {
     const dt = clamp(rawDt > 0 ? rawDt : 0.01667, 0.001, 0.05);
 
     this.updateGovernor(rawDt, dt);
+    if (this.audioSampler) {
+      this.pushAudioFrame(this.audioSampler(dt));
+    }
     this.updateAudioAndState(nowMs, dt);
     this.renderFrame(gl);
 
@@ -1102,6 +1151,7 @@ export class SynapseVisualizerEngine {
       const listeners = Array.from(this.readyListeners);
       this.readyListeners.clear();
       for (const fn of listeners) fn();
+      this.scheduleIdleProgramPrewarm();
     }
   }
 
@@ -1222,6 +1272,16 @@ export class SynapseVisualizerEngine {
         this.isTransitioning = false;
         this.previousFamily = null;
         this.transitionElapsed = TRANSITION_DURATION_SEC;
+        // Reclaim ~16 MB RGBA16F transition FBO VRAM once the 700ms crossfade finishes
+        if (this.prevSceneFbo && this.gl) {
+          for (let unit = 0; unit < this.boundTextures.length; unit++) {
+            if (this.boundTextures[unit] === this.prevSceneFbo.tex) {
+              this.boundTextures[unit] = null;
+            }
+          }
+          disposeTarget(this.gl, this.prevSceneFbo);
+          this.prevSceneFbo = null;
+        }
       }
     }
 

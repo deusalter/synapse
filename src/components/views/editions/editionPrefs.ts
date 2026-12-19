@@ -119,12 +119,17 @@ export const editionPrefs: EditionPrefs = createEditionPrefs();
 // ---------------------------------------------------------------------------
 
 const registry = new Map<string, Map<string, AlbumSummary>>();
+const MAX_REGISTRY_GROUPS = 2500;
 
 export function registerEditions(albums: AlbumSummary[]): void {
   for (const a of albums) {
     const key = groupKeyFor(a);
     let bucket = registry.get(key);
     if (!bucket) {
+      if (registry.size >= MAX_REGISTRY_GROUPS) {
+        const oldest = registry.keys().next().value;
+        if (oldest !== undefined) registry.delete(oldest);
+      }
       bucket = new Map();
       registry.set(key, bucket);
     }

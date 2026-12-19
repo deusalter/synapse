@@ -1,5 +1,5 @@
 use std::f32::consts::PI;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -148,6 +148,7 @@ pub struct DspEngine {
     tap: PcmTapHandle,
     track_meta: Arc<DspTrackMeta>,
     subscribers: Arc<Mutex<Vec<Channel<Response>>>>,
+    subscriber_count: Arc<AtomicUsize>,
     stop_flag: Arc<AtomicBool>,
     latest_frame: Arc<Mutex<AudioAnalysisFrame>>,
     _worker: Mutex<Option<JoinHandle<()>>>,
@@ -171,12 +172,14 @@ impl DspEngine {
 
         let track_meta = Arc::new(DspTrackMeta::new());
         let subscribers: Arc<Mutex<Vec<Channel<Response>>>> = Arc::new(Mutex::new(Vec::new()));
+        let subscriber_count = Arc::new(AtomicUsize::new(0));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let latest_frame = Arc::new(Mutex::new(AudioAnalysisFrame::zeroed_default()));
 
         let worker_sr = Arc::clone(&sample_rate);
         let worker_meta = Arc::clone(&track_meta);
         let worker_subs = Arc::clone(&subscribers);
+        let worker_sub_count = Arc::clone(&subscriber_count);
         let worker_stop = Arc::clone(&stop_flag);
         let worker_latest = Arc::clone(&latest_frame);
 
@@ -188,6 +191,7 @@ impl DspEngine {
                     worker_sr,
                     worker_meta,
                     worker_subs,
+                    worker_sub_count,
                     worker_stop,
                     worker_latest,
                 );
@@ -198,6 +202,7 @@ impl DspEngine {
             tap,
             track_meta,
             subscribers,
+            subscriber_count,
             stop_flag,
             latest_frame,
             _worker: Mutex::new(Some(handle)),
@@ -227,6 +232,7 @@ impl DspEngine {
                 subs.remove(0);
             }
             subs.push(channel);
+            self.subscriber_count.store(subs.len(), Ordering::Release);
         }
     }
 
@@ -435,19 +441,22 @@ impl OnsetTracker {
             return self.value;
         }
 
-        // Compute median
+        // Compute median via O(N) quickselect instead of O(N log N) full sort
         self.scratch.copy_from_slice(&self.history);
-        self.scratch
-            .sort_unstable_by(|a, b| a.total_cmp(b));
-        let median = self.scratch[ONSET_MEDIAN_WIN / 2];
+        let mid = ONSET_MEDIAN_WIN / 2;
+        let (_, median_ref, _) = self
+            .scratch
+            .select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        let median = *median_ref;
 
         // Compute MAD
         for i in 0..ONSET_MEDIAN_WIN {
             self.scratch[i] = (self.history[i] - median).abs();
         }
-        self.scratch
-            .sort_unstable_by(|a, b| a.total_cmp(b));
-        let mad = self.scratch[ONSET_MEDIAN_WIN / 2];
+        let (_, mad_ref, _) = self
+            .scratch
+            .select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        let mad = *mad_ref;
 
         let threshold = median + k_mad * mad + 0.04;
         if raw_flux > threshold {
@@ -588,12 +597,14 @@ fn exp_smooth(current: f32, target: f32, dt: f32, attack_tau: f32, release_tau: 
     current + (target - current) * alpha
 }
 
+#[inline]
 fn median_slice(buf: &mut [f32]) -> f32 {
     if buf.is_empty() {
         return 0.0;
     }
-    buf.sort_unstable_by(|a, b| a.total_cmp(b));
-    buf[buf.len() / 2]
+    let mid = buf.len() / 2;
+    let (_, val, _) = buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    *val
 }
 
 fn sanitize(v: f32) -> f32 {
@@ -613,6 +624,7 @@ fn dsp_thread_main(
     sample_rate_atomic: Arc<AtomicU32>,
     track_meta: Arc<DspTrackMeta>,
     subscribers: Arc<Mutex<Vec<Channel<Response>>>>,
+    subscriber_count: Arc<AtomicUsize>,
     stop_flag: Arc<AtomicBool>,
     latest_frame: Arc<Mutex<AudioAnalysisFrame>>,
 ) {
@@ -712,6 +724,22 @@ fn dsp_thread_main(
     let mut silent_ticks: u32 = 0;
 
     while !stop_flag.load(Ordering::Relaxed) {
+        // Fast dormancy when nobody is subscribed: drain ring buffer so producers never back up,
+        // skip all FFT/HPSS/SuperFlux math, and sleep at IDLE_TICK (~0% CPU).
+        let has_subs = subscriber_count.load(Ordering::Acquire) > 0;
+        if !has_subs {
+            let avail_floats = consumer.slots() & !1;
+            if avail_floats >= 2 {
+                if let Ok(chunk) = consumer.read_chunk(avail_floats) {
+                    chunk.commit_all();
+                }
+            }
+            thread::sleep(IDLE_TICK);
+            last_tick = Instant::now();
+            next_tick = last_tick + tick_dur;
+            continue;
+        }
+
         let now = Instant::now();
         let dt = (now.duration_since(last_tick).as_secs_f32()).clamp(0.004, 0.05);
         last_tick = now;
@@ -730,7 +758,6 @@ fn dsp_thread_main(
         let mut tick_sum_sq_m = 0.0_f32;
         let mut tick_peak = 0.0_f32;
 
-        silent_ticks = if avail_floats >= 2 { 0 } else { silent_ticks.saturating_add(1) };
         if avail_floats >= 2 {
             if let Ok(chunk) = consumer.read_chunk(avail_floats) {
                 let (s1, s2) = chunk.as_slices();
@@ -771,7 +798,7 @@ fn dsp_thread_main(
                 }
                 chunk.commit_all();
             }
-        } else {
+        } else if silent_ticks <= IDLE_AFTER_TICKS {
             // No new samples arrived during this tick: push silence so windows flush & decay cleanly.
             let silent_frames = ((current_sr as f32 / TARGET_FPS).round() as usize).clamp(256, 1024);
             for _ in 0..silent_frames {
@@ -779,6 +806,22 @@ fn dsp_thread_main(
                 side_ring[ring_pos] = 0.0;
                 ring_pos = (ring_pos + 1) & (FFT_LONG - 1);
             }
+        }
+
+        // True silence detection: checks actual signal energy, not just `avail_floats >= 2`,
+        // so WASAPI loopback silence streams enter zero-CPU dormancy once envelopes decay.
+        if tick_peak > NOISE_GATE_LINEAR * 0.25 {
+            silent_ticks = 0;
+        } else {
+            silent_ticks = silent_ticks.saturating_add(1);
+        }
+
+        if silent_ticks > IDLE_AFTER_TICKS {
+            // Fully settled silence: skip both FFTs, 1020 ln()s, 64 HPSS medians, SuperFlux, and IPC.
+            thread::sleep(IDLE_TICK);
+            last_tick = Instant::now();
+            next_tick = last_tick + tick_dur;
+            continue;
         }
 
         // Compute recent 1024-sample RMS & Side energy for stable envelopes and stereo width
@@ -839,102 +882,104 @@ fn dsp_thread_main(
         };
         stereo_width_smooth = exp_smooth(stereo_width_smooth, raw_width, dt, 0.04, 0.25);
 
-        // --- 1) 4096-pt Blackman-Harris High-Resolution FFT ---
-        for i in 0..FFT_LONG {
-            let idx = (ring_pos + i) & (FFT_LONG - 1);
-            in_long[i] = mono_ring[idx] * win_long[i];
-        }
-        let _ = fft_long.process_with_scratch(&mut in_long, &mut out_long, &mut scratch_long);
-
-        let agc_inv = 1.0 / agc_peak.max(AGC_FLOOR);
-        for k in 0..BINS_LONG {
-            let c = out_long[k];
-            mag_long[k] = (c.re * c.re + c.im * c.im).sqrt() * long_norm;
-        }
-
-        // 6 perceptual pink-tilt-compensated bands
-        for b in 0..6 {
-            let (k0, k1) = filterbank.band_ranges[b];
-            let mut energy_sum = 0.0_f32;
-            let count = (k1.saturating_sub(k0) + 1) as f32;
-            for k in k0..=k1 {
-                let m = mag_long[k] * filterbank.pink_weights_long[k];
-                energy_sum += m * m;
-            }
-            let band_rms = (energy_sum / count.sqrt()).sqrt();
-            let target = if above_gate {
-                ((1.0 + 4.5 * band_rms * agc_inv).ln() / 2.2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            bands_smooth[b] = exp_smooth(bands_smooth[b], target, dt, 0.014, 0.105);
-        }
-
-        // 32-band triangular Bark/Mel profile (raw + smoothed)
+        // --- 1) 4096-pt Blackman-Harris High-Resolution FFT (skipped when below noise gate) ---
         let mut bark_cur = [0.0_f32; 32];
-        for b in 0..32 {
-            let mut val = 0.0_f32;
-            for &(k, w) in &filterbank.filters[b] {
-                val += mag_long[k] * filterbank.pink_weights_long[k] * w;
+        let (raw_centroid, raw_rolloff, raw_flatness) = if above_gate {
+            for i in 0..FFT_LONG {
+                let idx = (ring_pos + i) & (FFT_LONG - 1);
+                in_long[i] = mono_ring[idx] * win_long[i];
             }
-            bark_cur[b] = if above_gate { val * agc_inv } else { 0.0 };
-            let compressed = if above_gate {
-                ((1.0 + 6.5 * bark_cur[b]).ln() / 2.3).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            bark32_smooth[b] = exp_smooth(bark32_smooth[b], compressed, dt, 0.015, 0.11);
-        }
+            let _ = fft_long.process_with_scratch(&mut in_long, &mut out_long, &mut scratch_long);
 
-        // Spectral Centroid, 85% Rolloff, Wiener Flatness
-        let (k_start, k_end) = (filterbank.band_ranges[0].0, filterbank.band_ranges[5].1);
-        let mut total_power = 0.0_f32;
-        let mut weighted_freq = 0.0_f32;
-        let mut log_power_sum = 0.0_f32;
-        let mut flat_power_sum = 0.0_f32;
-        let mut flat_count = 0_usize;
-
-        for k in k_start..=k_end {
-            let m = mag_long[k];
-            let p = m * m;
-            let f = filterbank.bin_freqs_long[k];
-            total_power += p;
-            weighted_freq += p * f;
-            if (60.0..=12_000.0).contains(&f) {
-                log_power_sum += (p + 1e-12).ln();
-                flat_power_sum += p;
-                flat_count += 1;
+            let agc_inv = 1.0 / agc_peak.max(AGC_FLOOR);
+            for k in 0..BINS_LONG {
+                let c = out_long[k];
+                mag_long[k] = (c.re * c.re + c.im * c.im).sqrt() * long_norm;
             }
-        }
 
-        let (raw_centroid, raw_rolloff, raw_flatness) = if above_gate && total_power > 1e-10 {
-            let centroid_hz = (weighted_freq / total_power).clamp(80.0, 12_000.0);
-            let norm_c = ((centroid_hz / 80.0).log2() / (12_000.0_f32 / 80.0).log2()).clamp(0.0, 1.0);
+            // 6 perceptual pink-tilt-compensated bands
+            for b in 0..6 {
+                let (k0, k1) = filterbank.band_ranges[b];
+                let mut energy_sum = 0.0_f32;
+                let count = (k1.saturating_sub(k0) + 1) as f32;
+                for k in k0..=k1 {
+                    let m = mag_long[k] * filterbank.pink_weights_long[k];
+                    energy_sum += m * m;
+                }
+                let band_rms = (energy_sum / count.sqrt()).sqrt();
+                let target = ((1.0 + 4.5 * band_rms * agc_inv).ln() / 2.2).clamp(0.0, 1.0);
+                bands_smooth[b] = exp_smooth(bands_smooth[b], target, dt, 0.014, 0.105);
+            }
 
-            let rolloff_target = 0.85 * total_power;
-            let mut acc = 0.0_f32;
-            let mut rolloff_hz = 80.0_f32;
+            // 32-band triangular Bark/Mel profile (raw + smoothed)
+            for b in 0..32 {
+                let mut val = 0.0_f32;
+                for &(k, w) in &filterbank.filters[b] {
+                    val += mag_long[k] * filterbank.pink_weights_long[k] * w;
+                }
+                bark_cur[b] = val * agc_inv;
+                let compressed = ((1.0 + 6.5 * bark_cur[b]).ln() / 2.3).clamp(0.0, 1.0);
+                bark32_smooth[b] = exp_smooth(bark32_smooth[b], compressed, dt, 0.015, 0.11);
+            }
+
+            // Spectral Centroid, 85% Rolloff, Wiener Flatness
+            let (k_start, k_end) = (filterbank.band_ranges[0].0, filterbank.band_ranges[5].1);
+            let mut total_power = 0.0_f32;
+            let mut weighted_freq = 0.0_f32;
+            let mut log_power_sum = 0.0_f32;
+            let mut flat_power_sum = 0.0_f32;
+            let mut flat_count = 0_usize;
+
             for k in k_start..=k_end {
                 let m = mag_long[k];
-                acc += m * m;
-                if acc >= rolloff_target {
-                    rolloff_hz = filterbank.bin_freqs_long[k];
-                    break;
+                let p = m * m;
+                let f = filterbank.bin_freqs_long[k];
+                total_power += p;
+                weighted_freq += p * f;
+                if (60.0..=12_000.0).contains(&f) {
+                    log_power_sum += (p + 1e-12).ln();
+                    flat_power_sum += p;
+                    flat_count += 1;
                 }
             }
-            let norm_r = ((rolloff_hz.clamp(80.0, 14_000.0) / 80.0).log2()
-                / (14_000.0_f32 / 80.0).log2())
-                .clamp(0.0, 1.0);
 
-            let flatness = if flat_count > 0 {
-                let geo = (log_power_sum / flat_count as f32).exp();
-                let arith = flat_power_sum / flat_count as f32 + 1e-12;
-                (geo / arith).powf(0.5).clamp(0.0, 1.0)
+            if total_power > 1e-10 {
+                let centroid_hz = (weighted_freq / total_power).clamp(80.0, 12_000.0);
+                let norm_c = ((centroid_hz / 80.0).log2() / (12_000.0_f32 / 80.0).log2()).clamp(0.0, 1.0);
+
+                let rolloff_target = 0.85 * total_power;
+                let mut acc = 0.0_f32;
+                let mut rolloff_hz = 80.0_f32;
+                for k in k_start..=k_end {
+                    let m = mag_long[k];
+                    acc += m * m;
+                    if acc >= rolloff_target {
+                        rolloff_hz = filterbank.bin_freqs_long[k];
+                        break;
+                    }
+                }
+                let norm_r = ((rolloff_hz.clamp(80.0, 14_000.0) / 80.0).log2()
+                    / (14_000.0_f32 / 80.0).log2())
+                    .clamp(0.0, 1.0);
+
+                let flatness = if flat_count > 0 {
+                    let geo = (log_power_sum / flat_count as f32).exp();
+                    let arith = flat_power_sum / flat_count as f32 + 1e-12;
+                    (geo / arith).powf(0.5).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (norm_c, norm_r, flatness)
             } else {
-                0.0
-            };
-            (norm_c, norm_r, flatness)
+                (0.0, 0.0, 0.0)
+            }
         } else {
+            for b in 0..6 {
+                bands_smooth[b] = exp_smooth(bands_smooth[b], 0.0, dt, 0.014, 0.105);
+            }
+            for b in 0..32 {
+                bark32_smooth[b] = exp_smooth(bark32_smooth[b], 0.0, dt, 0.015, 0.11);
+            }
             (0.0, 0.0, 0.0)
         };
 
@@ -946,97 +991,103 @@ fn dsp_thread_main(
         hpss_hist[hpss_cursor] = bark_cur;
         hpss_cursor = (hpss_cursor + 1) % HPSS_TIME_FRAMES;
 
-        let mut h_energy = 0.0_f32;
-        let mut p_energy = 0.0_f32;
-        for b in 0..32 {
-            for t in 0..HPSS_TIME_FRAMES {
-                hpss_t_scratch[t] = hpss_hist[t][b];
-            }
-            let h_med = median_slice(&mut hpss_t_scratch);
+        let (target_h, target_p) = if above_gate {
+            let mut h_energy = 0.0_f32;
+            let mut p_energy = 0.0_f32;
+            for b in 0..32 {
+                for t in 0..HPSS_TIME_FRAMES {
+                    hpss_t_scratch[t] = hpss_hist[t][b];
+                }
+                let h_med = median_slice(&mut hpss_t_scratch);
 
-            let half_f = HPSS_FREQ_WIN / 2;
-            for df in 0..HPSS_FREQ_WIN {
-                let idx = (b + df).saturating_sub(half_f).min(31);
-                hpss_f_scratch[df] = bark_cur[idx];
-            }
-            let p_med = median_slice(&mut hpss_f_scratch);
+                let half_f = HPSS_FREQ_WIN / 2;
+                for df in 0..HPSS_FREQ_WIN {
+                    let idx = (b + df).saturating_sub(half_f).min(31);
+                    hpss_f_scratch[df] = bark_cur[idx];
+                }
+                let p_med = median_slice(&mut hpss_f_scratch);
 
-            let h2 = h_med * h_med;
-            let p2 = p_med * p_med;
-            let denom = h2 + p2 + 1e-9;
-            let m_h = h2 / denom;
-            let m_p = p2 / denom;
-            let e = bark_cur[b];
-            h_energy += m_h * e;
-            p_energy += m_p * e;
-        }
-        let target_h = if above_gate {
-            ((1.0 + 0.55 * h_energy).ln() / 2.0).clamp(0.0, 1.0)
+                let h2 = h_med * h_med;
+                let p2 = p_med * p_med;
+                let denom = h2 + p2 + 1e-9;
+                let m_h = h2 / denom;
+                let m_p = p2 / denom;
+                let e = bark_cur[b];
+                h_energy += m_h * e;
+                p_energy += m_p * e;
+            }
+            (
+                ((1.0 + 0.55 * h_energy).ln() / 2.0).clamp(0.0, 1.0),
+                ((1.0 + 0.75 * p_energy).ln() / 1.9).clamp(0.0, 1.0),
+            )
         } else {
-            0.0
-        };
-        let target_p = if above_gate {
-            ((1.0 + 0.75 * p_energy).ln() / 1.9).clamp(0.0, 1.0)
-        } else {
-            0.0
+            (0.0, 0.0)
         };
         harmonic_sustain = exp_smooth(harmonic_sustain, target_h, dt, 0.05, 0.25);
         percussive_energy = exp_smooth(percussive_energy, target_p, dt, 0.012, 0.11);
 
         // --- 3) 1024-pt Hann SuperFlux Onset Detection (lag mu=2, 3-band max filter) ---
-        for i in 0..FFT_SHORT {
-            let idx = (ring_pos + FFT_LONG - FFT_SHORT + i) & (FFT_LONG - 1);
-            in_short[i] = mono_ring[idx] * win_short[i];
-        }
-        let _ = fft_short.process_with_scratch(&mut in_short, &mut out_short, &mut scratch_short);
-
-        for k in 0..BINS_SHORT {
-            let c = out_short[k];
-            let mag = (c.re * c.re + c.im * c.im).sqrt() * short_norm * agc_inv;
-            log_mag_short[k] = (1.0 + 40.0 * mag).ln();
-        }
-
-        // Lag mu=2 in a 3-slot ring buffer is `(sf_cursor + 1) % 3` before overwriting `sf_cursor`
-        let lag2_idx = (sf_cursor + 1) % 3;
-        let prev_lag2 = &sf_hist[lag2_idx];
-
-        let mut flux_low = 0.0_f32;
-        let mut flux_mid = 0.0_f32;
-        let mut flux_high = 0.0_f32;
-        let mut flux_global = 0.0_f32;
-
-        let (g0, g1) = filterbank.short_global;
-        let (l0, l1) = filterbank.short_low;
-        let (m0, m1) = filterbank.short_mid;
-        let (h0, h1) = filterbank.short_high;
-
-        for k in g0..=g1 {
-            let k_prev = k.saturating_sub(1);
-            let k_next = (k + 1).min(BINS_SHORT - 1);
-            let ref_max = prev_lag2[k_prev]
-                .max(prev_lag2[k])
-                .max(prev_lag2[k_next]);
-            let diff = (log_mag_short[k] - ref_max).max(0.0);
-            flux_global += diff;
-            if k >= l0 && k <= l1 {
-                flux_low += diff;
+        let (flux_global, flux_low, flux_mid, flux_high) = if above_gate {
+            let agc_inv = 1.0 / agc_peak.max(AGC_FLOOR);
+            for i in 0..FFT_SHORT {
+                let idx = (ring_pos + FFT_LONG - FFT_SHORT + i) & (FFT_LONG - 1);
+                in_short[i] = mono_ring[idx] * win_short[i];
             }
-            if k >= m0 && k <= m1 {
-                flux_mid += diff;
-            }
-            if k >= h0 && k <= h1 {
-                flux_high += diff;
-            }
-        }
+            let _ = fft_short.process_with_scratch(&mut in_short, &mut out_short, &mut scratch_short);
 
-        sf_hist[sf_cursor].copy_from_slice(&log_mag_short);
-        sf_cursor = (sf_cursor + 1) % 3;
+            for k in 0..BINS_SHORT {
+                let c = out_short[k];
+                let mag = (c.re * c.re + c.im * c.im).sqrt() * short_norm * agc_inv;
+                log_mag_short[k] = (1.0 + 40.0 * mag).ln();
+            }
 
-        // Normalize by bin counts
-        flux_global /= (g1.saturating_sub(g0) + 1) as f32;
-        flux_low /= (l1.saturating_sub(l0) + 1) as f32;
-        flux_mid /= (m1.saturating_sub(m0) + 1) as f32;
-        flux_high /= (h1.saturating_sub(h0) + 1) as f32;
+            // Lag mu=2 in a 3-slot ring buffer is `(sf_cursor + 1) % 3` before overwriting `sf_cursor`
+            let lag2_idx = (sf_cursor + 1) % 3;
+            let prev_lag2 = &sf_hist[lag2_idx];
+
+            let mut fl_low = 0.0_f32;
+            let mut fl_mid = 0.0_f32;
+            let mut fl_high = 0.0_f32;
+            let mut fl_global = 0.0_f32;
+
+            let (g0, g1) = filterbank.short_global;
+            let (l0, l1) = filterbank.short_low;
+            let (m0, m1) = filterbank.short_mid;
+            let (h0, h1) = filterbank.short_high;
+
+            for k in g0..=g1 {
+                let k_prev = k.saturating_sub(1);
+                let k_next = (k + 1).min(BINS_SHORT - 1);
+                let ref_max = prev_lag2[k_prev]
+                    .max(prev_lag2[k])
+                    .max(prev_lag2[k_next]);
+                let diff = (log_mag_short[k] - ref_max).max(0.0);
+                fl_global += diff;
+                if k >= l0 && k <= l1 {
+                    fl_low += diff;
+                }
+                if k >= m0 && k <= m1 {
+                    fl_mid += diff;
+                }
+                if k >= h0 && k <= h1 {
+                    fl_high += diff;
+                }
+            }
+
+            sf_hist[sf_cursor].copy_from_slice(&log_mag_short);
+            sf_cursor = (sf_cursor + 1) % 3;
+
+            (
+                fl_global / (g1.saturating_sub(g0) + 1) as f32,
+                fl_low / (l1.saturating_sub(l0) + 1) as f32,
+                fl_mid / (m1.saturating_sub(m0) + 1) as f32,
+                fl_high / (h1.saturating_sub(h0) + 1) as f32,
+            )
+        } else {
+            sf_hist[sf_cursor].fill(0.0);
+            sf_cursor = (sf_cursor + 1) % 3;
+            (0.0, 0.0, 0.0, 0.0)
+        };
 
         let onset_global = onset_global_t.update(flux_global, above_gate, dt, 1.75, 0.11);
         let onset_low = onset_low_t.update(flux_low, above_gate, dt, 1.65, 0.12);
@@ -1120,13 +1171,8 @@ fn dsp_thread_main(
         if let Ok(mut subs) = subscribers.lock() {
             if !subs.is_empty() {
                 subs.retain(|ch| ch.send(Response::new(bytes.to_vec())).is_ok());
+                subscriber_count.store(subs.len(), Ordering::Release);
             }
-        }
-
-        if silent_ticks > IDLE_AFTER_TICKS {
-            thread::sleep(IDLE_TICK);
-            next_tick = Instant::now() + tick_dur;
-            continue;
         }
 
         // Drift-free 60Hz pacing

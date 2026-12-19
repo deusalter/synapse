@@ -31,18 +31,33 @@ export const AudioPulse: React.FC<{ className?: string; hostRef: React.RefObject
     let quietFrames = 0;
     let color = '';
     let colorAt = 0;
+    let cachedW = Math.max(1, Math.round(canvas.clientWidth * Math.min(2, window.devicePixelRatio || 1)));
+    let cachedH = Math.max(1, Math.round(canvas.clientHeight * Math.min(2, window.devicePixelRatio || 1)));
+    canvas.width = cachedW;
+    canvas.height = cachedH;
+
+    // Cache dimensions via ResizeObserver instead of reading clientWidth/clientHeight
+    // after --pulse style mutation inside rAF (eliminates forced synchronous layout/frame).
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      cachedW = Math.max(1, Math.round(rect.width * dpr));
+      cachedH = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== cachedW || canvas.height !== cachedH) {
+        canvas.width = cachedW;
+        canvas.height = cachedH;
+      }
+    });
+    ro.observe(canvas);
 
     const draw = (now: number) => {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       const frame = audioStreamBridge.sampleFrame(dt);
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
-      const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
+      const w = cachedW;
+      const h = cachedH;
       if (now - colorAt > 1000 || !color) {
         color = getComputedStyle(canvas).color || '#fff';
         colorAt = now;
@@ -86,6 +101,7 @@ export const AudioPulse: React.FC<{ className?: string; hostRef: React.RefObject
     start();
     document.addEventListener('visibilitychange', start);
     return () => {
+      ro.disconnect();
       document.removeEventListener('visibilitychange', start);
       if (raf) cancelAnimationFrame(raf);
     };

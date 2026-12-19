@@ -16,6 +16,7 @@ use crate::models::{PlaybackSnapshot, RepeatMode, ShuffleMode, Track};
 use rand::seq::SliceRandom;
 use rand::Rng;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::State;
 
@@ -124,19 +125,27 @@ fn shuffled<R: Rng + ?Sized>(mut entries: Vec<Entry>, mode: ShuffleMode, rng: &m
             entries
         }
         ShuffleMode::Albums => {
-            let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
+            let mut group_idx: HashMap<String, usize> = HashMap::new();
+            let mut groups: Vec<Vec<Entry>> = Vec::new();
             for e in entries {
                 let k = album_key(&e.track);
-                match groups.iter_mut().find(|(gk, _)| *gk == k) {
-                    Some((_, g)) => g.push(e),
-                    None => groups.push((k, vec![e])),
+                if let Some(&idx) = group_idx.get(&k) {
+                    groups[idx].push(e);
+                } else {
+                    let idx = groups.len();
+                    group_idx.insert(k, idx);
+                    groups.push(vec![e]);
                 }
             }
-            for (_, g) in groups.iter_mut() {
+            for g in groups.iter_mut() {
                 g.sort_by(cmp_key);
             }
             groups.shuffle(rng);
-            groups.into_iter().flat_map(|(_, g)| g).collect()
+            let mut out = Vec::with_capacity(groups.iter().map(Vec::len).sum());
+            for g in groups {
+                out.extend(g);
+            }
+            out
         }
     }
 }
@@ -201,10 +210,7 @@ pub fn set_shuffle<R: Rng + ?Sized>(s: &mut PlaybackSnapshot, on: bool, rng: &mu
         rest.sort_by(cmp_key);
         let at = rest.iter().take_while(|e| e.key < cur.key).count();
         let mut out = rest;
-        out.insert(at, cur);
-        for (i, p) in prio.into_iter().enumerate() {
-            out.insert(at + 1 + i, p);
-        }
+        out.splice(at..at, std::iter::once(cur).chain(prio));
         m.entries = out;
         m.index = at;
     }
@@ -450,20 +456,38 @@ pub fn add_next(s: &mut PlaybackSnapshot, tracks: Vec<Track>) {
         add_end(s, tracks);
         return;
     }
-    let mut at = m.index + 1 + s.play_next_count.min(m.entries.len() - m.index - 1);
-    for track in tracks {
-        let key = key_after(&m.entries, at - 1);
-        m.entries.insert(at, Entry { track, key, next: true });
-        at += 1;
-    }
+    let at = m.index + 1 + s.play_next_count.min(m.entries.len() - m.index - 1);
+    let count = tracks.len();
+    let base = m.entries[at - 1].key;
+    let upper = m
+        .entries
+        .iter()
+        .map(|e| e.key)
+        .filter(|&k| k > base)
+        .min_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let step = match upper {
+        Some(u) => (u - base) / (count + 1) as f64,
+        None => 1.0,
+    };
+    let inserted = tracks.into_iter().enumerate().map(|(i, track)| Entry {
+        track,
+        key: base + step * (i + 1) as f64,
+        next: true,
+    });
+    m.entries.splice(at..at, inserted);
     implode(s, m);
 }
 
 pub fn add_end(s: &mut PlaybackSnapshot, tracks: Vec<Track>) {
+    if tracks.is_empty() {
+        return;
+    }
     let mut m = explode(s);
+    let mut next_key = max_key(&m.entries) + 1.0;
+    m.entries.reserve(tracks.len());
     for track in tracks {
-        let key = max_key(&m.entries) + 1.0;
-        m.entries.push(Entry { track, key, next: false });
+        m.entries.push(Entry { track, key: next_key, next: false });
+        next_key += 1.0;
     }
     implode(s, m);
 }

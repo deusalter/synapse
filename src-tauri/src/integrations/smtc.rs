@@ -1,9 +1,13 @@
 use crate::models::PlaybackSnapshot;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use tracing::{debug, info, warn};
+
+const SMTC_STATE_INIT: u8 = 0;
+const SMTC_STATE_ACTIVE: u8 = 1;
+const SMTC_STATE_FAILED: u8 = 2;
 
 /// Media transport commands forwarded from Windows SMTC hardware/flyout controls
 /// (keyboard media keys, taskbar/lockscreen flyout, Bluetooth headsets) to the playback engine.
@@ -39,7 +43,7 @@ enum SmtcMsg {
 /// and degrades gracefully without panicking if WinRT/COM initialization fails.
 pub struct WindowsSmtc {
     tx: Sender<SmtcMsg>,
-    active: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
 }
 
 impl WindowsSmtc {
@@ -49,17 +53,57 @@ impl WindowsSmtc {
     where
         F: Fn(SmtcCommand) + Send + Sync + 'static,
     {
+        Self::new_with_ready(hwnd, art_cache_dir, on_command, |_| {})
+    }
+
+    pub fn new_with_ready<F, R>(
+        hwnd: isize,
+        art_cache_dir: Option<PathBuf>,
+        on_command: F,
+        on_ready: R,
+    ) -> Self
+    where
+        F: Fn(SmtcCommand) + Send + Sync + 'static,
+        R: FnOnce(bool) + Send + 'static,
+    {
+        let (instance, failed_cb) =
+            Self::new_with_deferred_failure(hwnd, art_cache_dir, on_command, on_ready);
+        if let Some(cb) = failed_cb {
+            cb(false);
+        }
+        instance
+    }
+
+    /// Creates `WindowsSmtc` without running `on_ready(false)` synchronously on failure; instead
+    /// returns the callback so callers holding an `RwLock` can invoke it after dropping the guard.
+    pub fn new_with_deferred_failure<F, R>(
+        hwnd: isize,
+        art_cache_dir: Option<PathBuf>,
+        on_command: F,
+        on_ready: R,
+    ) -> (Self, Option<Box<dyn FnOnce(bool) + Send>>)
+    where
+        F: Fn(SmtcCommand) + Send + Sync + 'static,
+        R: FnOnce(bool) + Send + 'static,
+    {
         let (tx, rx) = mpsc::channel::<SmtcMsg>();
-        let active = Arc::new(AtomicBool::new(false));
+        #[cfg(target_os = "windows")]
+        let state = Arc::new(AtomicU8::new(SMTC_STATE_INIT));
+        #[cfg(not(target_os = "windows"))]
+        let state = Arc::new(AtomicU8::new(SMTC_STATE_FAILED));
         let callback: Arc<dyn Fn(SmtcCommand) + Send + Sync> = Arc::new(on_command);
+        let mut deferred_failure: Option<Box<dyn FnOnce(bool) + Send>> = None;
 
         #[cfg(target_os = "windows")]
         {
             let worker_tx = tx.clone();
-            let worker_active = Arc::clone(&active);
-            let (ready_tx, ready_rx) = mpsc::channel::<bool>();
+            let worker_state = Arc::clone(&state);
+            let on_ready = Arc::new(std::sync::Mutex::new(Some(
+                Box::new(on_ready) as Box<dyn FnOnce(bool) + Send>
+            )));
+            let on_ready_worker = Arc::clone(&on_ready);
 
-            let spawn_res = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("synapse-smtc".to_string())
                 .spawn(move || {
                     win_impl::worker_main(
@@ -68,24 +112,33 @@ impl WindowsSmtc {
                         rx,
                         worker_tx,
                         callback,
-                        worker_active,
-                        ready_tx,
+                        worker_state,
+                        Box::new(move |ok| {
+                            if let Ok(mut slot) = on_ready_worker.lock() {
+                                if let Some(cb) = slot.take() {
+                                    cb(ok);
+                                }
+                            }
+                        }),
                     );
-                });
-
-            if spawn_res.is_ok() {
-                // Wait briefly for WinRT SMTC init result so `is_active()` reflects reality immediately
-                let _ = ready_rx.recv_timeout(std::time::Duration::from_millis(800));
+                })
+                .is_err()
+            {
+                state.store(SMTC_STATE_FAILED, Ordering::Release);
+                if let Ok(mut slot) = on_ready.lock() {
+                    deferred_failure = slot.take();
+                }
             }
         }
 
         #[cfg(not(target_os = "windows"))]
         {
             let _ = (hwnd, art_cache_dir, rx, callback);
+            deferred_failure = Some(Box::new(on_ready));
             debug!("Windows SMTC is unavailable on non-Windows targets");
         }
 
-        Self { tx, active }
+        (Self { tx, state }, deferred_failure)
     }
 
     /// Convenience constructor returning `(WindowsSmtc, Receiver<SmtcCommand>)`.
@@ -101,19 +154,23 @@ impl WindowsSmtc {
     }
 
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
+        self.state.load(Ordering::Acquire) == SMTC_STATE_ACTIVE
+    }
+
+    fn can_accept_messages(&self) -> bool {
+        self.state.load(Ordering::Acquire) != SMTC_STATE_FAILED
     }
 
     pub fn update_playback(&self, snapshot: &PlaybackSnapshot) {
-        if !self.is_active() {
+        if !self.can_accept_messages() {
             return;
         }
-        let _ = self.tx.send(SmtcMsg::UpdatePlayback(snapshot.clone()));
+        let _ = self.tx.send(SmtcMsg::UpdatePlayback(snapshot.shallow_without_queue()));
     }
 
     /// Pushes raw image bytes (JPEG/PNG/WebP) directly as the active SMTC thumbnail.
     pub fn set_thumbnail_bytes(&self, track_id: String, bytes: Vec<u8>) {
-        if !self.is_active() || bytes.is_empty() {
+        if !self.can_accept_messages() || bytes.is_empty() {
             return;
         }
         let _ = self
@@ -122,7 +179,7 @@ impl WindowsSmtc {
     }
 
     pub fn clear(&self) {
-        if !self.is_active() {
+        if !self.can_accept_messages() {
             return;
         }
         let _ = self.tx.send(SmtcMsg::Clear);
@@ -243,22 +300,22 @@ mod win_impl {
         rx: Receiver<SmtcMsg>,
         self_tx: Sender<SmtcMsg>,
         on_command: Arc<dyn Fn(SmtcCommand) + Send + Sync>,
-        active: Arc<AtomicBool>,
-        ready_tx: Sender<bool>,
+        state: Arc<AtomicU8>,
+        on_ready: Box<dyn FnOnce(bool) + Send>,
     ) {
         let ro_init_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
 
         let (smtc, btn_token, seek_token) = match init_smtc(hwnd, &on_command) {
             Ok(tuple) => {
-                active.store(true, Ordering::Relaxed);
-                let _ = ready_tx.send(true);
+                state.store(SMTC_STATE_ACTIVE, Ordering::Release);
+                on_ready(true);
                 info!("Windows WinRT SMTC initialized for HWND 0x{:X}", hwnd);
                 tuple
             }
             Err(e) => {
                 warn!("Windows WinRT SMTC initialization degraded gracefully: {}", e);
-                active.store(false, Ordering::Relaxed);
-                let _ = ready_tx.send(false);
+                state.store(SMTC_STATE_FAILED, Ordering::Release);
+                on_ready(false);
                 if ro_init_ok {
                     unsafe { RoUninitialize() };
                 }
@@ -271,7 +328,31 @@ mod win_impl {
         let mut last_timeline_push: Option<Instant> = None;
         let mut last_pushed_pos_ms: u64 = 0;
 
-        while let Ok(msg) = rx.recv() {
+        let mut pending_msg: Option<SmtcMsg> = None;
+        loop {
+            let msg = match pending_msg.take() {
+                Some(m) => m,
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                },
+            };
+            let msg = match msg {
+                SmtcMsg::UpdatePlayback(mut latest) => {
+                    // Coalesce bursty 10Hz playback updates so slow WinRT COM calls never build a backlog
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            SmtcMsg::UpdatePlayback(newer) => latest = newer,
+                            other => {
+                                pending_msg = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    SmtcMsg::UpdatePlayback(latest)
+                }
+                other => other,
+            };
             match msg {
                 SmtcMsg::Shutdown => break,
                 SmtcMsg::Clear => {
@@ -387,7 +468,7 @@ mod win_impl {
         let _ = smtc.RemoveButtonPressed(btn_token);
         let _ = smtc.RemovePlaybackPositionChangeRequested(seek_token);
         let _ = smtc.SetIsEnabled(false);
-        active.store(false, Ordering::Relaxed);
+        state.store(SMTC_STATE_FAILED, Ordering::Release);
 
         if ro_init_ok {
             unsafe { RoUninitialize() };

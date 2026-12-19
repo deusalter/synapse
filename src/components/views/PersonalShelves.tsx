@@ -76,8 +76,10 @@ export function sameHandsFor(seed: AlbumSummary): Promise<AlbumSummary[]> {
     })
     .catch((err: unknown) => {
       console.warn('[personal] shared credits failed', err);
-      sameHandsInflight.delete(seed.id); // a failure may be transient: allow a later retry
       return [];
+    })
+    .finally(() => {
+      sameHandsInflight.delete(seed.id);
     });
   sameHandsInflight.set(seed.id, p);
   return p;

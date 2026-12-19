@@ -4,6 +4,9 @@
 //! filters (32 / 64 taps, 512 phases with linear phase interpolation). The cutoff follows
 //! the lower of the two rates, so downsampling is properly band-limited.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
 use super::settings::ResamplerQuality;
 
 const PHASES: usize = 512;
@@ -13,6 +16,33 @@ struct SincTable {
     half: usize,
     /// (PHASES + 1) rows of `2 * half` taps.
     coeffs: Vec<f32>,
+}
+
+fn sinc_table_cache() -> &'static Mutex<HashMap<(u32, u32, u8), Arc<SincTable>>> {
+    static CACHE: OnceLock<Mutex<HashMap<(u32, u32, u8), Arc<SincTable>>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn get_or_build_sinc_table(quality: ResamplerQuality, in_sr: u32, out_sr: u32) -> Arc<SincTable> {
+    let key = (in_sr, out_sr, quality.as_u8());
+    if let Ok(cache) = sinc_table_cache().lock() {
+        if let Some(tbl) = cache.get(&key) {
+            return Arc::clone(tbl);
+        }
+    }
+    let (half, beta, pass) = match quality {
+        ResamplerQuality::Balanced => (16, 7.0, 0.92),
+        _ => (32, 9.0, 0.955),
+    };
+    let ratio = (out_sr as f64 / in_sr as f64).min(1.0);
+    let tbl = Arc::new(SincTable::new(half, ratio * pass, beta));
+    if let Ok(mut cache) = sinc_table_cache().lock() {
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&tbl));
+    }
+    tbl
 }
 
 fn bessel_i0(x: f64) -> f64 {
@@ -34,11 +64,11 @@ impl SincTable {
         let taps = 2 * half;
         let mut coeffs = vec![0f32; (PHASES + 1) * taps];
         let i0_beta = bessel_i0(beta);
+        let mut tmp = vec![0f64; taps];
         for p in 0..=PHASES {
             let frac = p as f64 / PHASES as f64;
             let row = &mut coeffs[p * taps..(p + 1) * taps];
             let mut sum = 0.0f64;
-            let mut tmp = vec![0f64; taps];
             for (k, slot) in tmp.iter_mut().enumerate() {
                 // Tap k sits at input offset d = k - (half - 1) relative to floor(t).
                 let x = (k as f64 - (half as f64 - 1.0)) - frac;
@@ -59,7 +89,7 @@ impl SincTable {
             }
             // Unity DC gain on every phase removes phase-dependent ripple.
             let norm = if sum.abs() > 1e-12 { 1.0 / sum } else { 1.0 };
-            for (dst, v) in row.iter_mut().zip(tmp) {
+            for (dst, &v) in row.iter_mut().zip(tmp.iter()) {
                 *dst = (v * norm) as f32;
             }
         }
@@ -68,7 +98,7 @@ impl SincTable {
 }
 
 struct SincState {
-    table: SincTable,
+    table: Arc<SincTable>,
     /// Interleaved stereo history; `pos` indexes frames in it.
     hist: Vec<f32>,
     pos: f64,
@@ -76,12 +106,7 @@ struct SincState {
 
 impl SincState {
     fn new(quality: ResamplerQuality, in_sr: u32, out_sr: u32) -> Self {
-        let (half, beta, pass) = match quality {
-            ResamplerQuality::Balanced => (16, 7.0, 0.92),
-            _ => (32, 9.0, 0.955),
-        };
-        let ratio = (out_sr as f64 / in_sr as f64).min(1.0);
-        let table = SincTable::new(half, ratio * pass, beta);
+        let table = get_or_build_sinc_table(quality, in_sr, out_sr);
         let mut s = Self {
             table,
             hist: Vec::with_capacity(16_384),
@@ -103,6 +128,10 @@ impl SincState {
         let frames = self.hist.len() / 2;
         let half = self.table.half;
         let taps = 2 * half;
+        if frames > half {
+            let est_frames = (((frames - half) as f64 - self.pos) / step).ceil().max(0.0) as usize + 2;
+            out.reserve(est_frames * 2);
+        }
         // Need frames floor(pos) - (half-1) ..= floor(pos) + half.
         while (self.pos.floor() as usize) + half < frames {
             let base = self.pos.floor() as usize;
@@ -239,7 +268,16 @@ impl Resampler {
     }
 
     pub fn reset(&mut self) {
-        self.rebuild();
+        match &mut self.kernel {
+            None => {}
+            Some(Kernel::Linear(s)) => {
+                s.pos = 0.0;
+                s.prev_l = 0.0;
+                s.prev_r = 0.0;
+                s.has_prev = false;
+            }
+            Some(Kernel::Sinc(s)) => s.reset(),
+        }
     }
 
     /// Appends resampled interleaved stereo for `input` to `out` (which is cleared first).

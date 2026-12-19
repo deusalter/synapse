@@ -61,17 +61,42 @@ impl IntegrationsHub {
     }
 
     /// Attaches native Windows SMTC to the main application HWND during Tauri setup.
-    /// Returns `true` if WinRT SMTC initialized successfully, or `false` on graceful degradation.
+    /// WinRT COM binding completes asynchronously on a dedicated MTA thread; `smtc_active()`
+    /// flips to `true` once bound.
     #[cfg(not(target_os = "macos"))]
     pub fn attach_smtc<F>(&self, hwnd: isize, on_command: F) -> bool
     where
         F: Fn(SmtcCommand) + Send + Sync + 'static,
     {
-        let instance =
-            smtc::WindowsSmtc::new(hwnd, Some(self.db.art_cache_dir.clone()), on_command);
-        let active = instance.is_active();
-        if let Ok(mut guard) = self.smtc.write() {
+        self.attach_smtc_with_ready(hwnd, on_command, |_| {})
+    }
+
+    /// Attaches native Windows SMTC asynchronously and invokes `on_ready` once WinRT binding
+    /// succeeds or degrades. Holds the write lock while storing `instance` so `on_ready` can
+    /// never observe `self.smtc` as `None`.
+    #[cfg(not(target_os = "macos"))]
+    pub fn attach_smtc_with_ready<F, R>(&self, hwnd: isize, on_command: F, on_ready: R) -> bool
+    where
+        F: Fn(SmtcCommand) + Send + Sync + 'static,
+        R: FnOnce(bool) + Send + 'static,
+    {
+        let (active, sync_failed_cb) = {
+            let Ok(mut guard) = self.smtc.write() else {
+                return false;
+            };
+            let (instance, failed_cb) = smtc::WindowsSmtc::new_with_deferred_failure(
+                hwnd,
+                Some(self.db.art_cache_dir.clone()),
+                on_command,
+                on_ready,
+            );
+            let active = instance.is_active();
             *guard = Some(instance);
+            (active, failed_cb)
+        };
+        // Invoke synchronous failure callback strictly AFTER releasing `self.smtc` write lock.
+        if let Some(cb) = sync_failed_cb {
+            cb(false);
         }
         active
     }

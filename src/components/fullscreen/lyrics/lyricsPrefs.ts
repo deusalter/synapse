@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { fontById, fontsFor, type FontOption } from '../../../services/fontCatalog';
+import { ensureCatalogFont, fontById, fontsFor, type FontOption } from '../../../services/fontCatalog';
 
 /* ============================================================================
    LYRICS PREFERENCES
@@ -154,6 +154,7 @@ export function resolveLyricFont(
       axes: null,
     };
   }
+  ensureCatalogFont(opt.id);
   const tune = FONT_TUNING[opt.id] ?? { weight: 400, sizeScale: 1, tracking: '-0.015em', lineHeight: 1.18 };
   return { family: opt.stack, axes: opt.axes ?? null, ...tune };
 }

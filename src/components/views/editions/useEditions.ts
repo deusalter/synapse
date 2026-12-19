@@ -34,11 +34,16 @@ export function useAlbumGroups(albums: AlbumSummary[], extras: AlbumSummary[] = 
 // ---------------------------------------------------------------------------
 
 const discoveryCache = new Map<string, Promise<AlbumSummary[]>>();
+const MAX_DISCOVERY_CACHE = 128;
 
 function discover(album: AlbumSummary): Promise<AlbumSummary[]> {
   const key = groupKeyFor(album);
   const hit = discoveryCache.get(key);
   if (hit) return hit;
+  if (discoveryCache.size >= MAX_DISCOVERY_CACHE) {
+    const oldest = discoveryCache.keys().next().value;
+    if (oldest !== undefined) discoveryCache.delete(oldest);
+  }
   const query = `${album.artistName} ${parseAlbumTitle(album.title).base}`;
   const p = Promise.allSettled([bridge.searchCatalog(query, null), bridge.getLocalAlbums()]).then(
     ([search, local]) => {

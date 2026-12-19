@@ -2,7 +2,7 @@ import { prefersReducedMotion } from '../../hooks/usePresence';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Disc3, Play } from 'lucide-react';
 import type { ArtworkMode } from '../../types/synapse';
-import { renderDitheredArtwork } from '../../services/artPipeline';
+import { releaseDitherUrl, renderDitheredArtwork, retainDitherUrl } from '../../services/artPipeline';
 import { isSynapseProtocolUrl, synapseUrl } from '../../services/platform';
 import { useThemeStore } from '../../stores/themeStore';
 
@@ -49,6 +49,15 @@ function markArtUrlLoaded(url: string): void {
     if (oldest !== undefined) {
       loadedArtUrls.delete(oldest);
     }
+  }
+}
+
+function markArtUrlPrewarmed(url: string): void {
+  if (!url) return;
+  prewarmedArtUrls.add(url);
+  if (prewarmedArtUrls.size > MAX_LOADED_ART_URLS) {
+    const oldest = prewarmedArtUrls.values().next().value;
+    if (oldest !== undefined) prewarmedArtUrls.delete(oldest);
   }
 }
 
@@ -144,7 +153,7 @@ export function prewarmArtworkUrls(
     if (!resolved || prewarmedArtUrls.has(resolved) || loadedArtUrls.has(resolved)) {
       continue;
     }
-    prewarmedArtUrls.add(resolved);
+    markArtUrlPrewarmed(resolved);
     prewarmQueue.push(resolved);
     enqueued += 1;
   }
@@ -235,13 +244,6 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
 
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);
-  const handleImgError = useCallback(() => {
-    if (optimizedUrl && url && optimizedUrl !== url && failedOptimizedUrl !== optimizedUrl) {
-      setFailedOptimizedUrl(optimizedUrl);
-      return;
-    }
-    setImgError(true);
-  }, [optimizedUrl, url, failedOptimizedUrl]);
 
   // Synchronously guarantee stale art from a previous `url` is never painted
   const displaySrc = !activeSourceUrl
@@ -249,6 +251,20 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
     : rendered && rendered.sourceUrl === activeSourceUrl
       ? rendered.src
       : activeSourceUrl;
+
+  const handleImgError = useCallback(() => {
+    // If a cached dithered blob: URL failed (e.g. browser purge), fall back to the source URL
+    // rather than permanently latching broken-image state.
+    if (displaySrc && displaySrc.startsWith('blob:') && activeSourceUrl) {
+      setRendered({ sourceUrl: activeSourceUrl, src: activeSourceUrl });
+      return;
+    }
+    if (optimizedUrl && url && optimizedUrl !== url && failedOptimizedUrl !== optimizedUrl) {
+      setFailedOptimizedUrl(optimizedUrl);
+      return;
+    }
+    setImgError(true);
+  }, [displaySrc, activeSourceUrl, optimizedUrl, url, failedOptimizedUrl]);
 
   const isAlreadyLoaded = Boolean(displaySrc && loadedArtUrls.has(displaySrc));
 
@@ -262,6 +278,43 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
   const [underSrc, setUnderSrc] = useState<string | null>(null);
   const fadeArt = !prefersReducedMotion();
 
+  // Retain active blob: URLs in a single layout effect so a crossfade underlay retains
+  // its URL BEFORE the outgoing displaySrc releases it (never revoking mid-crossfade).
+  const retainedBlobsRef = useRef<Set<string>>(new Set());
+  useLayoutEffect(() => {
+    const next = new Set<string>();
+    if (displaySrc && displaySrc.startsWith('blob:')) next.add(displaySrc);
+    if (underSrc && underSrc.startsWith('blob:')) next.add(underSrc);
+    // Keep the outgoing revealed blob retained across the commit that schedules
+    // setUnderSrc(lastRevealedRef.current) so it is never revoked mid-handoff.
+    if (
+      fadeArt &&
+      displaySrc &&
+      lastRevealedRef.current &&
+      displaySrc !== lastRevealedRef.current &&
+      lastRevealedRef.current.startsWith('blob:')
+    ) {
+      next.add(lastRevealedRef.current);
+    }
+    const prev = retainedBlobsRef.current;
+    for (const url of next) {
+      if (!prev.has(url)) retainDitherUrl(url);
+    }
+    for (const url of prev) {
+      if (!next.has(url)) releaseDitherUrl(url);
+    }
+    retainedBlobsRef.current = next;
+  }, [displaySrc, underSrc, fadeArt]);
+
+  useEffect(() => {
+    return () => {
+      for (const url of retainedBlobsRef.current) {
+        releaseDitherUrl(url);
+      }
+      retainedBlobsRef.current.clear();
+    };
+  }, []);
+
   useLayoutEffect(() => {
     if (!displaySrc || displaySrc === lastRevealedRef.current) return;
     if (!fadeArt) {
@@ -270,16 +323,30 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
     }
     setUnderSrc(lastRevealedRef.current);
     // Never let the old art outstay a slow load.
-    const timer = setTimeout(() => setUnderSrc(null), 900);
+    const timer = setTimeout(() => {
+      lastRevealedRef.current = null;
+      setUnderSrc(null);
+    }, 900);
     return () => clearTimeout(timer);
   }, [displaySrc, fadeArt]);
+
+  const fadeClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (fadeClearTimerRef.current) clearTimeout(fadeClearTimerRef.current);
+    };
+  }, []);
 
   const handleImgLoad = useCallback(() => {
     if (displaySrc) {
       markArtUrlLoaded(displaySrc);
       lastRevealedRef.current = displaySrc;
       setRevealedSrc(displaySrc);
-      setTimeout(() => setUnderSrc(null), ART_FADE_MS + 40);
+      if (fadeClearTimerRef.current) clearTimeout(fadeClearTimerRef.current);
+      fadeClearTimerRef.current = setTimeout(() => {
+        fadeClearTimerRef.current = null;
+        setUnderSrc(null);
+      }, ART_FADE_MS + 40);
     }
   }, [displaySrc]);
 
@@ -325,6 +392,10 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
           src={underSrc}
           alt=""
           draggable={false}
+          onError={() => {
+            lastRevealedRef.current = null;
+            setUnderSrc(null);
+          }}
           className={effectiveMode !== 'raw' ? 'pixelated' : undefined}
           style={{
             position: 'absolute',
@@ -341,7 +412,7 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
           src={displaySrc!}
           alt={alt}
           draggable={false}
-          decoding={isAlreadyLoaded ? 'sync' : 'async'}
+          decoding="async"
           loading={eager || isLocalProxied || isAlreadyLoaded ? 'eager' : 'lazy'}
           onLoad={handleImgLoad}
           onError={handleImgError}

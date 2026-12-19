@@ -19,6 +19,15 @@ let loadSeq = 0;
 let lastUrl: string | null = null;
 
 function syncArtwork(url: string | null | undefined): void {
+  const mode = usePlayerStore.getState().settings?.albumBackdrop ?? 'subtle';
+  if (mode === 'off') {
+    if (lastUrl !== null) {
+      lastUrl = null;
+      ++loadSeq;
+      useAlbumBackdropStore.setState((s) => (s.art ? { art: null, version: s.version + 1 } : s));
+    }
+    return;
+  }
   const next = url || null;
   if (next === lastUrl) return;
   lastUrl = next;
@@ -50,10 +59,11 @@ export function startAlbumBackdrop(): void {
   };
   syncModeAttr();
   usePlayerStore.subscribe((state, prev) => {
-    if (state.currentTrack?.artworkUrl !== prev.currentTrack?.artworkUrl) {
+    const modeChanged = state.settings?.albumBackdrop !== prev.settings?.albumBackdrop;
+    if (modeChanged) syncModeAttr();
+    if (state.currentTrack?.artworkUrl !== prev.currentTrack?.artworkUrl || modeChanged) {
       syncArtwork(state.currentTrack?.artworkUrl);
     }
-    if (state.settings?.albumBackdrop !== prev.settings?.albumBackdrop) syncModeAttr();
   });
 }
 

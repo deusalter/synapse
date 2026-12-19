@@ -25,9 +25,11 @@ export interface DitherOptions {
 class LRUCache<K, V> {
   private readonly maxEntries: number;
   private readonly map = new Map<K, V>();
+  private readonly onEvict?: (key: K, value: V) => void;
 
-  constructor(maxEntries: number) {
+  constructor(maxEntries: number, onEvict?: (key: K, value: V) => void) {
     this.maxEntries = maxEntries;
+    this.onEvict = onEvict;
   }
 
   get(key: K): V | undefined {
@@ -40,18 +42,31 @@ class LRUCache<K, V> {
   }
 
   set(key: K, value: V): void {
-    if (this.map.has(key)) {
+    const existing = this.map.get(key);
+    if (existing !== undefined) {
       this.map.delete(key);
+      if (existing !== value) {
+        this.onEvict?.(key, existing);
+      }
     } else if (this.map.size >= this.maxEntries) {
       const oldestKey = this.map.keys().next().value;
       if (oldestKey !== undefined) {
+        const oldestVal = this.map.get(oldestKey);
         this.map.delete(oldestKey);
+        if (oldestVal !== undefined) {
+          this.onEvict?.(oldestKey, oldestVal);
+        }
       }
     }
     this.map.set(key, value);
   }
 
   clear(): void {
+    if (this.onEvict) {
+      for (const [k, v] of this.map.entries()) {
+        this.onEvict(k, v);
+      }
+    }
     this.map.clear();
   }
 
@@ -67,12 +82,117 @@ class LRUCache<K, V> {
 const MAX_CACHE_ENTRIES = 120;
 const PALETTE_STORAGE_KEY = 'synapse_oklab_palette_cache_v1';
 
+// Consumer ref-counting for blob: URLs so LRU eviction never revokes a blob URL
+// that is still mounted in persistent chrome (TransportChassis, SpatialSidebar, hidden views).
+const ditherBlobRefCounts = new Map<string, number>();
+const ditherBlobPendingRevoke = new Set<string>();
+
+function revokeBlobUrlSafe(url: string): void {
+  if (!url.startsWith('blob:')) return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // ignore
+  }
+}
+
+function scheduleBlobRevoke(url: string): void {
+  if (!url.startsWith('blob:')) return;
+  if ((ditherBlobRefCounts.get(url) ?? 0) > 0) {
+    ditherBlobPendingRevoke.add(url);
+    return;
+  }
+  ditherBlobPendingRevoke.delete(url);
+  revokeBlobUrlSafe(url);
+}
+
+/** Retains a dithered blob: URL while a component renders it so LRU eviction defers revocation. */
+export function retainDitherUrl(url: string | null | undefined): void {
+  if (!url || !url.startsWith('blob:')) return;
+  ditherBlobRefCounts.set(url, (ditherBlobRefCounts.get(url) ?? 0) + 1);
+}
+
+/** Releases a previously retained dithered blob: URL, revoking it if already evicted from LRU. */
+export function releaseDitherUrl(url: string | null | undefined): void {
+  if (!url || !url.startsWith('blob:')) return;
+  const next = (ditherBlobRefCounts.get(url) ?? 0) - 1;
+  if (next <= 0) {
+    ditherBlobRefCounts.delete(url);
+    if (ditherBlobPendingRevoke.delete(url)) {
+      revokeBlobUrlSafe(url);
+    }
+  } else {
+    ditherBlobRefCounts.set(url, next);
+  }
+}
+
 const paletteCache = new LRUCache<string, AlbumPalette>(MAX_CACHE_ENTRIES);
-const ditherCache = new LRUCache<string, string>(MAX_CACHE_ENTRIES);
+const ditherCache = new LRUCache<string, string>(MAX_CACHE_ENTRIES, (_k, url) => scheduleBlobRevoke(url));
 const inflightImages = new Map<string, Promise<HTMLImageElement>>();
 const inflightPalettes = new Map<string, Promise<AlbumPalette>>();
 const inflightDithers = new Map<string, Promise<string>>();
 const persistentPaletteKeys = new Set<string>();
+
+// Precomputed 256-entry sRGB -> linear LUT (eliminates ~307,000 Math.pow calls per dithered card!)
+const SRGB_TO_LINEAR_LUT = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const c = i / 255;
+  SRGB_TO_LINEAR_LUT[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+// Budgeted concurrency queue + exclusive per-slot canvas pool so 32-60 dithered cards
+// never freeze the main thread AND two concurrent toBlob() calls never share one canvas.
+const MAX_CONCURRENT_DITHERS = 2;
+interface DitherCanvasSlot {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+}
+let activeDithers = 0;
+const ditherWaiters: Array<() => void> = [];
+const freeDitherSlots: DitherCanvasSlot[] = [];
+
+function acquireDitherSlot(): Promise<void> {
+  if (activeDithers < MAX_CONCURRENT_DITHERS) {
+    activeDithers++;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => ditherWaiters.push(resolve));
+}
+
+function releaseDitherSlot(): void {
+  const next = ditherWaiters.shift();
+  if (next) {
+    // Yield one animation frame between queued cards so scrolling/animations stay 60fps+
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => next());
+    } else {
+      setTimeout(next, 0);
+    }
+  } else {
+    activeDithers = Math.max(0, activeDithers - 1);
+  }
+}
+
+function checkoutDitherCanvas(size: number): DitherCanvasSlot | null {
+  let slot = freeDitherSlots.pop();
+  if (!slot) {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    slot = { canvas, ctx };
+  }
+  if (slot.canvas.width !== size || slot.canvas.height !== size) {
+    slot.canvas.width = size;
+    slot.canvas.height = size;
+  }
+  return slot;
+}
+
+function returnDitherCanvas(slot: DitherCanvasSlot): void {
+  if (freeDitherSlots.length < MAX_CONCURRENT_DITHERS) {
+    freeDitherSlots.push(slot);
+  }
+}
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -868,75 +988,107 @@ function applyRiso2Pass(
 
   const labA = rgb01ToOklab(inkA[0] / 255, inkA[1] / 255, inkA[2] / 255);
   const labB = rgb01ToOklab(inkB[0] / 255, inkB[1] / 255, inkB[2] / 255);
+  const aL = labA[0], aA = labA[1], aB = labA[2];
+  const bL = labB[0], bA = labB[1], bB = labB[2];
 
   const plateA = new Uint8Array(w * h);
   const plateB = new Uint8Array(w * h);
 
-  // Separate image into two Risograph ink drums and apply dual-angle ordered halftoning
+  // Separate image into two Risograph ink drums using precomputed sRGB->linear LUT + zero-alloc scalar OKLab
   for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    const bayerRow = (y & 3) << 2;
     for (let x = 0; x < w; x++) {
-      const idx = (y * w + x) * 4;
-      const r = src[idx] / 255;
-      const g = src[idx + 1] / 255;
-      const b = src[idx + 2] / 255;
+      const pIdx = rowOff + x;
+      const idx = pIdx << 2;
+      const r8 = src[idx];
+      const g8 = src[idx + 1];
+      const b8 = src[idx + 2];
 
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const darkness = clamp01(1 - lum);
+      const lum = (0.299 * r8 + 0.587 * g8 + 0.114 * b8) * (1 / 255);
+      const darkness = lum >= 1 ? 0 : lum <= 0 ? 1 : 1 - lum;
 
-      // Compute affinity toward ink A vs ink B in OKLab chroma plane
-      const pxLab = rgb01ToOklab(r, g, b);
-      const dA = Math.sqrt(oklabDistSq(pxLab, labA));
-      const dB = Math.sqrt(oklabDistSq(pxLab, labB));
-      const affinityA = clamp01(dB / (dA + dB + 1e-4));
+      // Inline scalar OKLab conversion (no Math.pow, no tuple allocation)
+      const rl = SRGB_TO_LINEAR_LUT[r8];
+      const gl = SRGB_TO_LINEAR_LUT[g8];
+      const bl = SRGB_TO_LINEAR_LUT[b8];
+      const l_ = Math.cbrt(0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl);
+      const m_ = Math.cbrt(0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl);
+      const s_ = Math.cbrt(0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl);
+      const L = 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_;
+      const A = 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_;
+      const B = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_;
+
+      const dAL = L - aL, dAA = A - aA, dAB = B - aB;
+      const dBL = L - bL, dBA = A - bA, dBB = B - bB;
+      const dA = Math.sqrt(dAL * dAL + dAA * dAA + dAB * dAB);
+      const dB = Math.sqrt(dBL * dBL + dBA * dBA + dBB * dBB);
+      let affinityA = dB / (dA + dB + 1e-4);
+      if (affinityA < 0) affinityA = 0;
+      else if (affinityA > 1) affinityA = 1;
       const affinityB = 1 - affinityA;
 
-      // Drum A carries primary spot tone + dark anchors; Drum B carries secondary spot + shadows
-      const densityA = clamp01(darkness * (0.45 + 0.95 * affinityA) * 1.15);
-      const densityB = clamp01(darkness * (0.45 + 0.95 * affinityB) * 1.15);
+      let densityA = darkness * (0.45 + 0.95 * affinityA) * 1.15;
+      if (densityA > 1) densityA = 1;
+      let densityB = darkness * (0.45 + 0.95 * affinityB) * 1.15;
+      if (densityB > 1) densityB = 1;
 
-      const tA = (BAYER_4X4[((y & 3) << 2) | (x & 3)] + 0.5) / 16;
-      // Rotate screen lattice for Drum B to prevent moiré lock
+      const tA = (BAYER_4X4[bayerRow | (x & 3)] + 0.5) * 0.0625;
       const rx = (x + y) & 3;
       const ry = (x - y + 4096) & 3;
-      const tB = (BAYER_4X4[(ry << 2) | rx] + 0.5) / 16;
+      const tB = (BAYER_4X4[(ry << 2) | rx] + 0.5) * 0.0625;
 
-      plateA[y * w + x] = densityA > tA ? 1 : 0;
-      plateB[y * w + x] = densityB > tB ? 1 : 0;
+      plateA[pIdx] = densityA > tA ? 1 : 0;
+      plateB[pIdx] = densityB > tB ? 1 : 0;
     }
   }
 
-  // Composite drums onto paper stock with physical multiply overprint & +2px X / +1px Y plate misregistration
+  // Precompute the 4 possible overprint combinations (paper, paper+A, paper+B, paper+A+B)
+  const pR = paper[0] / 255, pG = paper[1] / 255, pB = paper[2] / 255;
+  const mAR = 0.12 + 0.88 * (inkA[0] / 255);
+  const mAG = 0.12 + 0.88 * (inkA[1] / 255);
+  const mAB = 0.12 + 0.88 * (inkA[2] / 255);
+  const mBR = 0.12 + 0.88 * (inkB[0] / 255);
+  const mBG = 0.12 + 0.88 * (inkB[1] / 255);
+  const mBB = 0.12 + 0.88 * (inkB[2] / 255);
+
+  const lutR = [
+    Math.round(clamp01(pR) * 255),
+    Math.round(clamp01(pR * mAR) * 255),
+    Math.round(clamp01(pR * mBR) * 255),
+    Math.round(clamp01(pR * mAR * mBR) * 255),
+  ];
+  const lutG = [
+    Math.round(clamp01(pG) * 255),
+    Math.round(clamp01(pG * mAG) * 255),
+    Math.round(clamp01(pG * mBG) * 255),
+    Math.round(clamp01(pG * mAG * mBG) * 255),
+  ];
+  const lutB = [
+    Math.round(clamp01(pB) * 255),
+    Math.round(clamp01(pB * mAB) * 255),
+    Math.round(clamp01(pB * mBB) * 255),
+    Math.round(clamp01(pB * mAB * mBB) * 255),
+  ];
+
   const misregX = 2;
   const misregY = 1;
 
   for (let y = 0; y < h; y++) {
     const syB = y - misregY;
+    const rowOff = y * w;
+    const rowOffB = syB * w;
+    const validY = syB >= 0 && syB < h;
     for (let x = 0; x < w; x++) {
-      const hasA = plateA[y * w + x] === 1;
+      const pIdx = rowOff + x;
+      const hasA = plateA[pIdx];
       const sxB = x - misregX;
-      const hasB =
-        sxB >= 0 && sxB < w && syB >= 0 && syB < h ? plateB[syB * w + sxB] === 1 : false;
-
-      let outR = paper[0] / 255;
-      let outG = paper[1] / 255;
-      let outB = paper[2] / 255;
-
-      if (hasA) {
-        // Translucent Risograph soy-ink multiply (88% coverage)
-        outR *= 0.12 + 0.88 * (inkA[0] / 255);
-        outG *= 0.12 + 0.88 * (inkA[1] / 255);
-        outB *= 0.12 + 0.88 * (inkA[2] / 255);
-      }
-      if (hasB) {
-        outR *= 0.12 + 0.88 * (inkB[0] / 255);
-        outG *= 0.12 + 0.88 * (inkB[1] / 255);
-        outB *= 0.12 + 0.88 * (inkB[2] / 255);
-      }
-
-      const outIdx = (y * w + x) * 4;
-      dst[outIdx] = Math.round(clamp01(outR) * 255);
-      dst[outIdx + 1] = Math.round(clamp01(outG) * 255);
-      dst[outIdx + 2] = Math.round(clamp01(outB) * 255);
+      const hasB = validY && sxB >= 0 && sxB < w ? plateB[rowOffB + sxB] : 0;
+      const combo = hasA | (hasB << 1);
+      const outIdx = pIdx << 2;
+      dst[outIdx] = lutR[combo];
+      dst[outIdx + 1] = lutG[combo];
+      dst[outIdx + 2] = lutB[combo];
       dst[outIdx + 3] = 255;
     }
   }
@@ -968,32 +1120,59 @@ export async function renderDitheredArtwork(
         options.palette ? Promise.resolve(options.palette) : extractAlbumPalette(imageUrl),
       ]);
 
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return imageUrl;
+      await acquireDitherSlot();
+      const slot = checkoutDitherCanvas(size);
+      try {
+        if (!slot) return imageUrl;
+        const { canvas, ctx } = slot;
 
-      drawCover(ctx, img, size, size);
-      const srcImg = ctx.getImageData(0, 0, size, size);
-      const outImg = ctx.createImageData(size, size);
+        drawCover(ctx, img, size, size);
+        const srcImg = ctx.getImageData(0, 0, size, size);
+        const outImg = ctx.createImageData(size, size);
 
-      if (mode === 'bayer') {
-        applyBayer4x4(srcImg.data, outImg.data, size, size, palette, theme);
-      } else if (mode === 'xerox') {
-        applyAtkinsonXerox(srcImg.data, outImg.data, size, size, theme);
-      } else if (mode === 'riso_2p') {
-        const spotA = options.spotA ?? palette.spotA;
-        const spotB = options.spotB ?? palette.spotB;
-        applyRiso2Pass(srcImg.data, outImg.data, size, size, spotA, spotB, theme);
-      } else {
-        return imageUrl;
+        if (mode === 'bayer') {
+          applyBayer4x4(srcImg.data, outImg.data, size, size, palette, theme);
+        } else if (mode === 'xerox') {
+          applyAtkinsonXerox(srcImg.data, outImg.data, size, size, theme);
+        } else if (mode === 'riso_2p') {
+          const spotA = options.spotA ?? palette.spotA;
+          const spotB = options.spotB ?? palette.spotB;
+          applyRiso2Pass(srcImg.data, outImg.data, size, size, spotA, spotB, theme);
+        } else {
+          return imageUrl;
+        }
+
+        ctx.putImageData(outImg, 0, 0);
+
+        // Async off-main-thread PNG encoding + Blob URL (avoids sync toDataURL stall & base64 heap bloat)
+        const resultUrl = await new Promise<string>((resolve) => {
+          try {
+            if (typeof canvas.toBlob === 'function') {
+              canvas.toBlob((blob) => {
+                try {
+                  if (blob) {
+                    resolve(URL.createObjectURL(blob));
+                  } else {
+                    resolve(canvas.toDataURL('image/png'));
+                  }
+                } catch {
+                  resolve(imageUrl);
+                }
+              }, 'image/png');
+            } else {
+              resolve(canvas.toDataURL('image/png'));
+            }
+          } catch {
+            resolve(imageUrl);
+          }
+        });
+
+        ditherCache.set(cacheKey, resultUrl);
+        return resultUrl;
+      } finally {
+        if (slot) returnDitherCanvas(slot);
+        releaseDitherSlot();
       }
-
-      ctx.putImageData(outImg, 0, 0);
-      const dataUrl = canvas.toDataURL('image/png');
-      ditherCache.set(cacheKey, dataUrl);
-      return dataUrl;
     } catch {
       return imageUrl;
     }
@@ -1046,7 +1225,12 @@ const BACKDROP_CACHE_MAX = 6;
 export async function loadArtworkCanvas(imageUrl: string, size = 512): Promise<HTMLCanvasElement> {
   const key = `${size}|${imageUrl}`;
   const cached = backdropCanvasCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU recency so actively displayed artwork stays hot
+    backdropCanvasCache.delete(key);
+    backdropCanvasCache.set(key, cached);
+    return cached;
+  }
   const img = await loadImage(imageUrl);
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -1058,7 +1242,10 @@ export async function loadArtworkCanvas(imageUrl: string, size = 512): Promise<H
   backdropCanvasCache.set(key, canvas);
   if (backdropCanvasCache.size > BACKDROP_CACHE_MAX) {
     const oldest = backdropCanvasCache.keys().next().value;
-    if (oldest !== undefined) backdropCanvasCache.delete(oldest);
+    if (oldest !== undefined) {
+      // Remove from cache without mutating width/height in case the store still references it
+      backdropCanvasCache.delete(oldest);
+    }
   }
   return canvas;
 }

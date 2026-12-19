@@ -12,26 +12,27 @@ import { TitleBar } from './components/chrome/TitleBar';
 import { SpatialSidebar } from './components/chrome/SpatialSidebar';
 import { NavRail } from './components/chrome/NavRail';
 import { TransportChassis } from './components/chrome/TransportChassis';
-import { DiscoverView } from './components/views/DiscoverView';
-import type { LibraryTab } from './components/views/LibraryView';
+import { LibraryView, type LibraryTab } from './components/views/LibraryView';
 import { SeekHoverBubble } from './components/chrome/SeekAssist';
 import { useCompactMode } from './components/compact/compactMode';
 import { isLowPerf } from './services/perfTier';
 import { hasPrimaryModifier, isMac, shortcutLabel } from './services/platform';
 
-// Only the shell and Discover are needed for first paint; everything else loads on first use.
+// Only the shell and Library (the initial route) are needed for first paint; everything else loads on first use.
 const loadStage = () => import('./components/fullscreen/FullscreenStage');
 const FullscreenStage = lazy(() => loadStage().then((m) => ({ default: m.FullscreenStage })));
 const QueueDrawer = lazy(() => import('./components/chrome/QueueDrawer').then((m) => ({ default: m.QueueDrawer })));
 const CommandPalette = lazy(() =>
   import('./components/chrome/CommandPalette').then((m) => ({ default: m.CommandPalette })),
 );
+const DiscoverView = lazy(() =>
+  import('./components/views/DiscoverView').then((m) => ({ default: m.DiscoverView })),
+);
 const SearchView = lazy(() => import('./components/views/SearchView').then((m) => ({ default: m.SearchView })));
 const AlbumDetailView = lazy(() =>
   import('./components/views/AlbumDetailView').then((m) => ({ default: m.AlbumDetailView })),
 );
 const ArtistView = lazy(() => import('./components/views/ArtistView').then((m) => ({ default: m.ArtistView })));
-const LibraryView = lazy(() => import('./components/views/LibraryView').then((m) => ({ default: m.LibraryView })));
 const PlaylistDetailView = lazy(() =>
   import('./components/views/PlaylistDetailView').then((m) => ({ default: m.PlaylistDetailView })),
 );
@@ -170,16 +171,98 @@ const TOAST_ACCENT_COLOR: Record<ToastItem['level'], string> = {
   error: 'var(--accent-danger)',
 };
 
+/** Isolated toast host so toast push/exit/dismiss never re-renders the root App shell. */
+const ToastHost: React.FC<{ isCompact: boolean }> = React.memo(({ isCompact }) => {
+  const theme = useThemeStore((s) => s.theme);
+  const toasts = usePlayerStore((s) => s.toasts);
+  const dismissToast = usePlayerStore((s) => s.dismissToast);
+  if (toasts.length === 0 || isCompact) return null;
+  return (
+    <div
+      aria-live="polite"
+      style={{
+        position: 'fixed',
+        right: 20,
+        bottom: theme === 'nous_os' ? 18 : 'calc(var(--transport-h) + 16px)',
+        zIndex: 9500,
+        display: 'flex',
+        flexDirection: 'column',
+        maxWidth: 360,
+        pointerEvents: 'none',
+      }}
+    >
+      {toasts.map((toast) => {
+        const accentColor = TOAST_ACCENT_COLOR[toast.level] ?? TOAST_ACCENT_COLOR.info;
+        return (
+          <div
+            key={toast.id}
+            style={{
+              display: 'grid',
+              gridTemplateRows: toast.leaving ? '0fr' : '1fr',
+              paddingTop: toast.leaving ? 0 : 8,
+              transition:
+                'grid-template-rows 200ms cubic-bezier(0.4, 0, 0.2, 1) 60ms, padding-top 200ms cubic-bezier(0.4, 0, 0.2, 1) 60ms',
+            }}
+          >
+            <div style={{ minHeight: 0, overflowY: toast.leaving ? 'clip' : 'visible' }}>
+              <div
+                className={`print-plate ${toast.leaving ? 'synapse-toast-exit' : 'synapse-toast-enter'}`}
+                style={{
+                  pointerEvents: 'auto',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: '10px 14px',
+                  borderLeft: `4px solid ${accentColor}`,
+                  color: 'var(--ink-primary)',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 500,
+                    lineHeight: 1.4,
+                    flex: 1,
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {toast.message}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(toast.id)}
+                  aria-label="Dismiss notification"
+                  style={{
+                    color: 'var(--ink-muted)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                    width: 24,
+                    height: 24,
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
 export default function App() {
   const theme = useThemeStore((s) => s.theme);
   const currentRoute = useNavigationStore((s) => s.currentRoute);
   const backCount = useNavigationStore((s) => s.backStack.length);
   const goBack = useNavigationStore((s) => s.goBack);
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
-  const toasts = usePlayerStore((s) => s.toasts);
+  const queueDrawerOpen = useNavigationStore((s) => s.queueDrawerOpen);
+  const commandPaletteOpen = useNavigationStore((s) => s.commandPaletteOpen);
   const compactMode = useCompactMode((s) => s.mode);
   const isCompact = compactMode !== 'normal';
-  const dismissToast = usePlayerStore((s) => s.dismissToast);
   const mainRef = useRef<HTMLElement | null>(null);
   const didMountRouteRef = useRef(false);
   const [dragOver, setDragOver] = useState(false);
@@ -194,9 +277,12 @@ export default function App() {
   const isLibrary = currentRoute.view === 'library';
   const libraryVisited = useRef(false);
   if (isLibrary) libraryVisited.current = true;
-  const stageOpen = useNavigationStore((s) => s.fullscreenOpen);
   const stageWanted = useRef(false);
-  if (stageOpen) stageWanted.current = true;
+  if (fullscreenOpen) stageWanted.current = true;
+  const queueWanted = useRef(false);
+  if (queueDrawerOpen) queueWanted.current = true;
+  const paletteWanted = useRef(false);
+  if (commandPaletteOpen) paletteWanted.current = true;
   if (!isLibrary) {
     isLibraryActiveRef.current = false;
   }
@@ -731,10 +817,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Overlays */}
+      {/* Overlays: lazy-mount on first open so startup never fetches unused overlay chunks */}
       <Suspense fallback={null}>
-        <QueueDrawer />
-        <CommandPalette />
+        {queueWanted.current && <QueueDrawer />}
+        {paletteWanted.current && <CommandPalette />}
       </Suspense>
       <ViewErrorBoundary resetKey="fullscreen-stage">
         <Suspense fallback={null}>{stageWanted.current && <FullscreenStage />}</Suspense>
@@ -816,85 +902,11 @@ export default function App() {
       )}
 
       {/* Toast Notifications */}
-      {toasts.length > 0 && !isCompact && (
-        <div
-          aria-live="polite"
-          style={{
-            position: 'fixed',
-            right: 20,
-            bottom: theme === 'nous_os' ? 18 : 'calc(var(--transport-h) + 16px)',
-            zIndex: 9500,
-            display: 'flex',
-            flexDirection: 'column',
-            maxWidth: 360,
-            pointerEvents: 'none',
-          }}
-        >
-          {toasts.map((toast) => {
-            const accentColor = TOAST_ACCENT_COLOR[toast.level] ?? TOAST_ACCENT_COLOR.info;
-            return (
-              // Grid row collapse lets the toasts above glide down when one leaves.
-              <div
-                key={toast.id}
-                style={{
-                  display: 'grid',
-                  gridTemplateRows: toast.leaving ? '0fr' : '1fr',
-                  paddingTop: toast.leaving ? 0 : 8,
-                  transition:
-                    'grid-template-rows 200ms cubic-bezier(0.4, 0, 0.2, 1) 60ms, padding-top 200ms cubic-bezier(0.4, 0, 0.2, 1) 60ms',
-                }}
-              >
-              <div style={{ minHeight: 0, overflowY: toast.leaving ? 'clip' : 'visible' }}>
-              <div
-                className={`print-plate ${toast.leaving ? 'synapse-toast-exit' : 'synapse-toast-enter'}`}
-                style={{
-                  pointerEvents: 'auto',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  padding: '10px 14px',
-                  borderLeft: `4px solid ${accentColor}`,
-                  color: 'var(--ink-primary)',
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: 13,
-                    fontWeight: 500,
-                    lineHeight: 1.4,
-                    flex: 1,
-                    wordBreak: 'break-word',
-                  }}
-                >
-                  {toast.message}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => dismissToast(toast.id)}
-                  aria-label="Dismiss notification"
-                  style={{
-                    color: 'var(--ink-muted)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                    width: 24,
-                    height: 24,
-                  }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-              </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <ToastHost isCompact={isCompact} />
 
-      {/* Tactile Paper Grain & Vivid Print Weave Overlays */}
-      {!isCompact && <div className="synapse-grain-overlay" aria-hidden="true" />}
-      {!isCompact && <div className="synapse-scanlines" aria-hidden="true" />}
+      {/* Tactile Paper Grain & Vivid Print Weave Overlays (skipped during fullscreen where GLSL opticalPrint renders grain/scanlines directly) */}
+      {!isCompact && !fullscreenOpen && <div className="synapse-grain-overlay" aria-hidden="true" />}
+      {!isCompact && !fullscreenOpen && <div className="synapse-scanlines" aria-hidden="true" />}
     </>
   );
 }

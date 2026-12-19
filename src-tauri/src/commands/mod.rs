@@ -419,7 +419,7 @@ impl AppState {
 
     pub fn spawn_spotify_library_sync(self: &Arc<Self>, force: bool) {
         if !force {
-            let has_saved_albums = !self.db.get_saved_albums().is_empty();
+            let has_saved_albums = self.db.has_saved_albums();
             let last_sync_ts = self
                 .db
                 .get_kv(KV_SPOTIFY_LAST_SYNC_KEY)
@@ -790,8 +790,21 @@ impl AppState {
             }
         }
         if !self.is_private() {
-            self.observe_pass(snap);
-            self.integrations.on_playback_snapshot(snap);
+            let shallow = snap.shallow_without_queue();
+            self.observe_pass(&shallow);
+            self.integrations.on_playback_snapshot(&shallow);
+        }
+    }
+
+    fn broadcast_tick(&self, tick: &crate::models::PlaybackTick, shallow: &PlaybackSnapshot) {
+        if let Ok(guard) = self.app_handle.lock() {
+            if let Some(app) = guard.as_ref() {
+                let _ = app.emit("synapse://playback-tick", tick);
+            }
+        }
+        if !self.is_private() {
+            self.observe_pass(shallow);
+            self.integrations.on_playback_snapshot(shallow);
         }
     }
 
@@ -832,18 +845,26 @@ impl AppState {
     }
 
     fn tick_playback(&self) {
-        let mut maybe_snap = None;
-        let mut save_due = false;
+        let mut maybe_tick: Option<(crate::models::PlaybackTick, PlaybackSnapshot)> = None;
+        let mut maybe_save_snap: Option<PlaybackSnapshot> = None;
 
         if let Ok(mut rt) = self.runtime.lock() {
-            rt.snapshot.audio_capture_active = self.audio.active_capture_label();
-            if let Some(path) = rt.snapshot.playback_path.as_mut() {
-                use crate::audio::settings::{live, OutputRole};
-                let role = if path.source == PlaybackSource::Spotify { OutputRole::Spotify } else { OutputRole::Local };
-                let output = live().output_status(role);
-                if output.open {
-                    path.output_device = output.device;
-                    path.output_sample_rate = output.sample_rate;
+            // Skip polling capture/output labels when completely idle and paused
+            let active_backend = !matches!(rt.backend, ActiveBackend::None);
+            if active_backend && (rt.snapshot.is_playing || rt.snapshot.is_buffering) {
+                rt.snapshot.audio_capture_active = self.audio.active_capture_label();
+                if let Some(path) = rt.snapshot.playback_path.as_mut() {
+                    use crate::audio::settings::{live, OutputRole};
+                    let role = if path.source == PlaybackSource::Spotify {
+                        OutputRole::Spotify
+                    } else {
+                        OutputRole::Local
+                    };
+                    let output = live().output_status(role);
+                    if output.open {
+                        path.output_device = output.device;
+                        path.output_sample_rate = output.sample_rate;
+                    }
                 }
             }
 
@@ -861,13 +882,13 @@ impl AppState {
                     rt.snapshot.output_latency_ms = out_lat;
                     rt.snapshot.clock_mono_ms = mono;
                     rt.snapshot.is_playing = playing;
-                    if let Some(ref tr) = rt.snapshot.current_track {
-                        let seed = Self::compute_track_seed(tr);
-                        self.audio
-                            .update_dsp_track_meta(seed, rt.snapshot.duration_ms, pos);
-                    }
                     if playing {
-                        maybe_snap = Some(rt.snapshot.clone());
+                        if let Some(ref tr) = rt.snapshot.current_track {
+                            let seed = Self::compute_track_seed(tr);
+                            self.audio
+                                .update_dsp_track_meta(seed, rt.snapshot.duration_ms, pos);
+                        }
+                        maybe_tick = Some((rt.snapshot.to_tick(), rt.snapshot.shallow_without_queue()));
                     }
                 }
                 ActiveBackend::Spotify => {
@@ -894,29 +915,35 @@ impl AppState {
                                 self.audio
                                     .update_dsp_track_meta(seed, rt.snapshot.duration_ms, pos);
                             }
-                            maybe_snap = Some(rt.snapshot.clone());
+                            maybe_tick =
+                                Some((rt.snapshot.to_tick(), rt.snapshot.shallow_without_queue()));
                         }
                     }
                 }
                 ActiveBackend::None => {}
             }
 
-            if rt.last_session_save.elapsed().as_secs() >= 5 {
+            // Only persist periodic session checkpoints while actively playing (eliminates 720 idle disk writes/hr)
+            if rt.snapshot.is_playing && rt.last_session_save.elapsed().as_secs() >= 5 {
                 rt.last_session_save = Instant::now();
-                save_due = true;
+                maybe_save_snap = Some(rt.snapshot.clone());
             }
         }
 
-        if let Some(ref snap) = maybe_snap {
-            self.broadcast_playback(snap);
+        if let Some((ref tick, ref shallow)) = maybe_tick {
+            self.broadcast_tick(tick, shallow);
         }
-        if save_due && !self.is_private() {
-            self.checkpoint_pass(false, false);
-            let db = Arc::clone(&self.db);
-            let snap_to_save = maybe_snap.unwrap_or_else(|| self.snapshot());
-            tokio::task::spawn_blocking(move || {
-                let _ = db.save_session(&snap_to_save);
-            });
+        if let Some(snap_to_save) = maybe_save_snap {
+            if !self.is_private() {
+                let db = Arc::clone(&self.db);
+                let pending_listen = self.activity.snapshot_pass();
+                tokio::task::spawn_blocking(move || {
+                    if let Some((id, listen)) = pending_listen {
+                        let _ = db.checkpoint_listen(&id, &listen);
+                    }
+                    let _ = db.save_session(&snap_to_save);
+                });
+            }
         }
     }
 
@@ -1747,6 +1774,40 @@ pub fn set_audio_capture_mode(
     label
 }
 
+fn make_throttled_scan_progress(
+    app: AppHandle,
+) -> impl Fn(usize, usize, &str) + Send + Sync {
+    let last_emit = std::sync::Mutex::new(None::<std::time::Instant>);
+    move |scanned: usize, total: usize, file: &str| {
+        let should_emit = scanned <= 1
+            || scanned >= total
+            || last_emit
+                .lock()
+                .ok()
+                .map(|mut guard| {
+                    let now = std::time::Instant::now();
+                    if guard.is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(60))
+                    {
+                        *guard = Some(now);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+        if should_emit {
+            let _ = app.emit(
+                "synapse://scan-progress",
+                serde_json::json!({
+                    "scanned": scanned,
+                    "total": total,
+                    "currentFile": file
+                }),
+            );
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn add_local_folder(
     app: AppHandle,
@@ -1756,16 +1817,7 @@ pub async fn add_local_folder(
     state.db.add_local_folder(&path)?;
     let db = Arc::clone(&state.db);
     let report = tokio::task::spawn_blocking(move || {
-        let cb = move |scanned: usize, total: usize, file: &str| {
-            let _ = app.emit(
-                "synapse://scan-progress",
-                serde_json::json!({
-                    "scanned": scanned,
-                    "total": total,
-                    "currentFile": file
-                }),
-            );
-        };
+        let cb = make_throttled_scan_progress(app);
         local::scan_folder(&db, std::path::Path::new(&path), Some(&cb))
     })
     .await
@@ -1791,16 +1843,7 @@ pub async fn rescan_local_library(
 ) -> Result<ScanReport, String> {
     let db = Arc::clone(&state.db);
     let report = tokio::task::spawn_blocking(move || {
-        let cb = move |scanned: usize, total: usize, file: &str| {
-            let _ = app.emit(
-                "synapse://scan-progress",
-                serde_json::json!({
-                    "scanned": scanned,
-                    "total": total,
-                    "currentFile": file
-                }),
-            );
-        };
+        let cb = make_throttled_scan_progress(app);
         local::rescan_library(&db, Some(&cb))
     })
     .await
@@ -1861,16 +1904,7 @@ pub async fn import_local_paths(
         let app_clone = app.clone();
         let dir_for_scan = dir_str.clone();
         let (_report, scanned_tracks) = tokio::task::spawn_blocking(move || {
-            let cb = move |scanned: usize, total: usize, file: &str| {
-                let _ = app_clone.emit(
-                    "synapse://scan-progress",
-                    serde_json::json!({
-                        "scanned": scanned,
-                        "total": total,
-                        "currentFile": file
-                    }),
-                );
-            };
+            let cb = make_throttled_scan_progress(app_clone);
             local::scan_folder_with_tracks(&db, std::path::Path::new(&dir_for_scan), Some(&cb))
         })
         .await
@@ -2027,9 +2061,7 @@ pub async fn toggle_save_album(
     if let Some(target_id) = db.album_aliases().get(&album.id).cloned() {
         if db.is_album_saved(&target_id) {
             let removed = db
-                .get_saved_albums()
-                .into_iter()
-                .find(|a| a.id == target_id)
+                .get_saved_album(&target_id)
                 .unwrap_or_else(|| AlbumSummary { id: target_id.clone(), ..album.clone() });
             db.toggle_save_album(&removed)?;
             return Ok(SaveAlbumOutcome { saved: false, album: removed });

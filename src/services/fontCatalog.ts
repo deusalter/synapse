@@ -1,7 +1,7 @@
 /**
  * Shared font catalog for theme typography and visualizer lyrics.
- * Every family listed here is bundled via @fontsource (imported in fontCatalog.css),
- * so it works offline. Add new fonts here, not ad hoc in components.
+ * Core theme fonts are bundled in main.tsx; optional catalog fonts are lazy-loaded on demand
+ * via `@fontsource/*` dynamic imports so every family works offline. Add new fonts here.
  */
 
 export type FontRole = 'display' | 'body' | 'lyrics';
@@ -41,4 +41,56 @@ export function fontById(id: string | null | undefined): FontOption | undefined 
 
 export function fontsFor(role: FontRole): FontOption[] {
   return FONT_CATALOG.filter((f) => f.roles.includes(role));
+}
+
+// Per-family dynamic CSS loaders for optional catalog fonts (keeps ~1.5+ MB out of critical startup CSS
+// while keeping every bundled @fontsource font 100% offline-ready on first use).
+const OPTIONAL_FONT_LOADERS: Record<string, () => Promise<unknown>> = {
+  fraunces: () =>
+    Promise.all([
+      import('@fontsource-variable/fraunces/full.css'),
+      import('@fontsource-variable/fraunces/full-italic.css'),
+    ]),
+  archivo: () =>
+    Promise.all([
+      import('@fontsource-variable/archivo/wdth.css'),
+      import('@fontsource-variable/archivo/wdth-italic.css'),
+    ]),
+  unbounded: () => import('@fontsource-variable/unbounded'),
+  'dm-serif-display': () =>
+    Promise.all([
+      import('@fontsource/dm-serif-display/400.css'),
+      import('@fontsource/dm-serif-display/400-italic.css'),
+    ]),
+  vt323: () => import('@fontsource/vt323/400.css'),
+  'space-mono': () =>
+    Promise.all([
+      import('@fontsource/space-mono/400.css'),
+      import('@fontsource/space-mono/700.css'),
+    ]),
+  caveat: () =>
+    Promise.all([
+      import('@fontsource/caveat/400.css'),
+      import('@fontsource/caveat/700.css'),
+    ]),
+};
+
+const loadedOptionalFonts = new Set<string>();
+
+/** Ensures the bundled CSS for an optional catalog font is loaded (no-op for core theme fonts). */
+export function ensureCatalogFont(id: string | null | undefined): void {
+  if (!id || loadedOptionalFonts.has(id)) return;
+  const loader = OPTIONAL_FONT_LOADERS[id];
+  if (!loader) return;
+  loadedOptionalFonts.add(id);
+  void loader().catch(() => {
+    loadedOptionalFonts.delete(id);
+  });
+}
+
+/** Loads all optional catalog fonts (called when opening a font picker UI). */
+export function ensureAllCatalogFonts(): void {
+  for (const id of Object.keys(OPTIONAL_FONT_LOADERS)) {
+    ensureCatalogFont(id);
+  }
 }

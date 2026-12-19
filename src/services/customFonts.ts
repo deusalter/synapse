@@ -1,5 +1,5 @@
 import type { ThemeFontOverride, ThemeId } from '../types/synapse';
-import { FONT_CATALOG, fontById, type FontOption } from './fontCatalog';
+import { FONT_CATALOG, ensureCatalogFont, fontById, type FontOption } from './fontCatalog';
 import { usePlayerStore } from '../stores/playerStore';
 import { useThemeStore } from '../stores/themeStore';
 
@@ -35,10 +35,13 @@ export function primaryFamily(stack: string): string {
 
 /** Captured before any override is applied, so it reflects the stylesheet. */
 let baseBodyStack = "'Space Grotesk', system-ui, sans-serif";
+const themeDefaultStackCache = new Map<string, string>();
 
-/** The theme's own stack for a slot (as written in index.css). */
+/** The theme's own stack for a slot (as written in index.css), memoized per theme. */
 export function themeDefaultStack(theme: ThemeId, slot: FontSlot): string {
   if (slot === 'body' || typeof document === 'undefined') return slot === 'body' ? baseBodyStack : '';
+  const hit = themeDefaultStackCache.get(theme);
+  if (hit !== undefined) return hit;
   // Every [data-theme] block defines --font-display itself, so a probe reads it
   // straight from the stylesheet even while <html> carries an override.
   const probe = document.createElement('div');
@@ -47,7 +50,9 @@ export function themeDefaultStack(theme: ThemeId, slot: FontSlot): string {
   document.body.appendChild(probe);
   const value = getComputedStyle(probe).getPropertyValue('--font-display').trim();
   probe.remove();
-  return value || "'Bricolage Grotesque', 'Space Grotesk', sans-serif";
+  const resolved = value || "'Bricolage Grotesque', 'Space Grotesk', sans-serif";
+  themeDefaultStackCache.set(theme, resolved);
+  return resolved;
 }
 
 /** Catalog entry matching the theme default, if the catalog has that family. */
@@ -62,6 +67,7 @@ function applyFonts(override: ThemeFontOverride | undefined): void {
   let any = false;
   for (const slot of slots) {
     const font = fontById(override?.[slot]);
+    if (font) ensureCatalogFont(font.id);
     for (const name of SLOT_VARS[slot]) {
       if (font) root.style.setProperty(name, font.stack);
       else root.style.removeProperty(name);
@@ -117,8 +123,6 @@ let started = false;
 export function startCustomFonts(): void {
   if (started || typeof document === 'undefined') return;
   started = true;
-  const base = getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim();
-  if (base) baseBodyStack = base;
   refreshCustomFonts();
   useThemeStore.subscribe((s, prev) => {
     if (s.theme !== prev.theme) refreshCustomFonts();

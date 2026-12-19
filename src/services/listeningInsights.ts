@@ -95,14 +95,21 @@ export function normalizeEvents(raw: unknown): ListenEvent[] {
 // Album identity
 // ---------------------------------------------------------------------------------------------
 
+const normCache = new Map<string, string>();
 function norm(s: string | null | undefined): string {
-  return (s ?? '')
+  const key = s ?? '';
+  const hit = normCache.get(key);
+  if (hit !== undefined) return hit;
+  const result = key
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .replace(/\s*[([][^)\]]*(remaster|deluxe|edition|expanded|anniversary|version)[^)\]]*[)\]]/g, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
+  if (normCache.size >= 4096) normCache.clear();
+  normCache.set(key, result);
+  return result;
 }
 
 /** Provider-independent key, so a Spotify and a local copy of one record count together. */
@@ -139,7 +146,11 @@ interface AlbumAggregate {
   hours: number[];
 }
 
+const aggregateAlbumsCache = new WeakMap<ListenEvent[], Map<string, AlbumAggregate>>();
+
 function aggregateAlbums(events: ListenEvent[]): Map<string, AlbumAggregate> {
+  const cached = aggregateAlbumsCache.get(events);
+  if (cached) return cached;
   const map = new Map<string, AlbumAggregate>();
   for (const e of events) {
     if (!e.track.albumTitle) continue;
@@ -171,7 +182,15 @@ function aggregateAlbums(events: ListenEvent[]): Map<string, AlbumAggregate> {
       agg.album.artworkUrl = e.track.artworkUrl ?? e.track.publicArtworkUrl ?? null;
     }
   }
+  aggregateAlbumsCache.set(events, map);
   return map;
+}
+
+function isSortedDesc(events: ListenEvent[]): boolean {
+  for (let i = 1; i < events.length; i++) {
+    if (events[i].startedAt > events[i - 1].startedAt) return false;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -200,7 +219,8 @@ export function continueListening(
   const since = now - (opts.windowDays ?? 30) * DAY_MS;
   const seen = new Set<string>();
   const out: ResumePoint[] = [];
-  for (const e of [...events].sort((a, b) => b.startedAt - a.startedAt)) {
+  const ordered = isSortedDesc(events) ? events : [...events].sort((a, b) => b.startedAt - a.startedAt);
+  for (const e of ordered) {
     if (e.startedAt < since) break;
     if (!e.track.albumTitle) continue;
     const kind = classifyListen(e);
@@ -324,10 +344,13 @@ export function heavyRotationSeed(events: ListenEvent[], now = Date.now(), windo
 
 /** The track "Sounds Like This" grows from: the newest deliberate local play. */
 export function acousticSeed(events: ListenEvent[]): Track | null {
-  for (const e of [...events].sort((a, b) => b.startedAt - a.startedAt)) {
-    if (e.track.provider === 'local' && isDeliberate(e)) return e.track;
+  let best: ListenEvent | null = null;
+  for (const e of events) {
+    if (e.track.provider === 'local' && isDeliberate(e)) {
+      if (!best || e.startedAt > best.startedAt) best = e;
+    }
   }
-  return null;
+  return best?.track ?? null;
 }
 
 export interface TonightPick {

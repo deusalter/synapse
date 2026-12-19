@@ -93,10 +93,23 @@ export const StageScrubber: React.FC<{ look: ScrubberLook }> = ({ look }) => {
       return <span key={i} aria-hidden="true" style={{ height: isHead ? 10 : 7, background: fill }} />;
     });
   } else {
+    const pct = Math.max(0, Math.min(100, progressPct));
     body = (
       <div className="fs-scrub-rail" aria-hidden="true">
-        <div className="fs-scrub-fill" style={{ width: `${progressPct}%` }} />
-        <div className="fs-scrub-head" style={{ left: `${progressPct}%` }} />
+        <div
+          className="fs-scrub-fill"
+          style={{ width: '100%', clipPath: `inset(0 ${(100 - pct).toFixed(2)}% 0 0)` }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            transform: `translate3d(${pct.toFixed(2)}%, 0, 0)`,
+          }}
+        >
+          <div className="fs-scrub-head" style={{ left: 0 }} />
+        </div>
       </div>
     );
   }
@@ -174,7 +187,13 @@ export const StageSeekStrip: React.FC<{ accent: string; awake: boolean; onActivi
       <div className="fs-seek-rail" style={{ opacity: active ? 1 : awake ? 0.7 : 0.35 }}>
         <div
           className="fs-seek-fill"
-          style={{ width: `${progressPct}%`, background: accent, boxShadow: active ? `0 0 10px ${accent}` : 'none' }}
+          style={{
+            width: '100%',
+            transformOrigin: '0 50%',
+            transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})`,
+            background: accent,
+            boxShadow: active ? `0 0 10px ${accent}` : 'none',
+          }}
         />
       </div>
     </div>

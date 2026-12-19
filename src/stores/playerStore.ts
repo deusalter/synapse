@@ -60,6 +60,7 @@ let providerStatusInFlight: Promise<void> | null = null;
 let pendingVolumeTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingVolumeValue: number | null = null;
 let volumeRequestSeq = 0;
+let lastSetVolumeSeq = 0;
 let volumeInFlightCount = 0;
 let libraryRefreshQueued = false;
 let providerStatusQueued = false;
@@ -369,7 +370,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     // Guard optimistic volume/mute against stale backend broadcasts while a drag is pending or in flight
     const volumeDragActive =
-      pendingVolumeTimer !== null || pendingVolumeValue !== null || volumeInFlightCount > 0;
+      pendingVolumeTimer !== null ||
+      pendingVolumeValue !== null ||
+      (volumeInFlightCount > 0 && lastSetVolumeSeq === volumeRequestSeq);
     const effectiveVolume = volumeDragActive ? prevState.volume : normalized.volume;
     const effectiveMuted = volumeDragActive ? prevState.muted : normalized.muted;
     normalized.volume = effectiveVolume;
@@ -608,6 +611,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
       pendingVolumeValue = null;
       volumeInFlightCount = 0;
+      lastSetVolumeSeq = 0;
       audioStreamBridge.stop();
       set({ initialized: false });
     },
@@ -729,7 +733,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     setVolume: async (volume) => {
       const clamped = Math.max(0, Math.min(1, volume));
-      ++volumeRequestSeq;
+      lastSetVolumeSeq = ++volumeRequestSeq;
       set((s) => ({
         volume: clamped,
         muted: clamped > 0 ? false : s.muted,
@@ -769,10 +773,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         pendingVolumeTimer = null;
       }
       pendingVolumeValue = null;
-      ++volumeRequestSeq;
+      const reqSeq = ++volumeRequestSeq;
       try {
         const snap = await bridge.toggleMute();
-        applySnapshot(snap);
+        if (reqSeq !== volumeRequestSeq || pendingVolumeValue !== null) {
+          const cur = get();
+          applySnapshot({ ...snap, volume: cur.volume, muted: cur.muted });
+        } else {
+          applySnapshot(snap);
+        }
       } catch {
         // ignore
       }

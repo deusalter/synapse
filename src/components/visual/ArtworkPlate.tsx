@@ -285,6 +285,17 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
     const next = new Set<string>();
     if (displaySrc && displaySrc.startsWith('blob:')) next.add(displaySrc);
     if (underSrc && underSrc.startsWith('blob:')) next.add(underSrc);
+    // Keep the outgoing revealed blob retained across the commit that schedules
+    // setUnderSrc(lastRevealedRef.current) so it is never revoked mid-handoff.
+    if (
+      fadeArt &&
+      displaySrc &&
+      lastRevealedRef.current &&
+      displaySrc !== lastRevealedRef.current &&
+      lastRevealedRef.current.startsWith('blob:')
+    ) {
+      next.add(lastRevealedRef.current);
+    }
     const prev = retainedBlobsRef.current;
     for (const url of next) {
       if (!prev.has(url)) retainDitherUrl(url);
@@ -293,7 +304,7 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
       if (!next.has(url)) releaseDitherUrl(url);
     }
     retainedBlobsRef.current = next;
-  }, [displaySrc, underSrc]);
+  }, [displaySrc, underSrc, fadeArt]);
 
   useEffect(() => {
     return () => {
@@ -312,7 +323,10 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
     }
     setUnderSrc(lastRevealedRef.current);
     // Never let the old art outstay a slow load.
-    const timer = setTimeout(() => setUnderSrc(null), 900);
+    const timer = setTimeout(() => {
+      lastRevealedRef.current = null;
+      setUnderSrc(null);
+    }, 900);
     return () => clearTimeout(timer);
   }, [displaySrc, fadeArt]);
 
@@ -378,7 +392,10 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
           src={underSrc}
           alt=""
           draggable={false}
-          onError={() => setUnderSrc(null)}
+          onError={() => {
+            lastRevealedRef.current = null;
+            setUnderSrc(null);
+          }}
           className={effectiveMode !== 'raw' ? 'pixelated' : undefined}
           style={{
             position: 'absolute',

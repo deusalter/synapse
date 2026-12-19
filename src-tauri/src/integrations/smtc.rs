@@ -66,18 +66,41 @@ impl WindowsSmtc {
         F: Fn(SmtcCommand) + Send + Sync + 'static,
         R: FnOnce(bool) + Send + 'static,
     {
+        let (instance, failed_cb) =
+            Self::new_with_deferred_failure(hwnd, art_cache_dir, on_command, on_ready);
+        if let Some(cb) = failed_cb {
+            cb(false);
+        }
+        instance
+    }
+
+    /// Creates `WindowsSmtc` without running `on_ready(false)` synchronously on failure; instead
+    /// returns the callback so callers holding an `RwLock` can invoke it after dropping the guard.
+    pub fn new_with_deferred_failure<F, R>(
+        hwnd: isize,
+        art_cache_dir: Option<PathBuf>,
+        on_command: F,
+        on_ready: R,
+    ) -> (Self, Option<Box<dyn FnOnce(bool) + Send>>)
+    where
+        F: Fn(SmtcCommand) + Send + Sync + 'static,
+        R: FnOnce(bool) + Send + 'static,
+    {
         let (tx, rx) = mpsc::channel::<SmtcMsg>();
         #[cfg(target_os = "windows")]
         let state = Arc::new(AtomicU8::new(SMTC_STATE_INIT));
         #[cfg(not(target_os = "windows"))]
         let state = Arc::new(AtomicU8::new(SMTC_STATE_FAILED));
         let callback: Arc<dyn Fn(SmtcCommand) + Send + Sync> = Arc::new(on_command);
+        let mut deferred_failure: Option<Box<dyn FnOnce(bool) + Send>> = None;
 
         #[cfg(target_os = "windows")]
         {
             let worker_tx = tx.clone();
             let worker_state = Arc::clone(&state);
-            let on_ready = Arc::new(std::sync::Mutex::new(Some(Box::new(on_ready) as Box<dyn FnOnce(bool) + Send>)));
+            let on_ready = Arc::new(std::sync::Mutex::new(Some(
+                Box::new(on_ready) as Box<dyn FnOnce(bool) + Send>
+            )));
             let on_ready_worker = Arc::clone(&on_ready);
 
             if std::thread::Builder::new()
@@ -103,9 +126,7 @@ impl WindowsSmtc {
             {
                 state.store(SMTC_STATE_FAILED, Ordering::Release);
                 if let Ok(mut slot) = on_ready.lock() {
-                    if let Some(cb) = slot.take() {
-                        cb(false);
-                    }
+                    deferred_failure = slot.take();
                 }
             }
         }
@@ -113,11 +134,11 @@ impl WindowsSmtc {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = (hwnd, art_cache_dir, rx, callback);
-            on_ready(false);
+            deferred_failure = Some(Box::new(on_ready));
             debug!("Windows SMTC is unavailable on non-Windows targets");
         }
 
-        Self { tx, state }
+        (Self { tx, state }, deferred_failure)
     }
 
     /// Convenience constructor returning `(WindowsSmtc, Receiver<SmtcCommand>)`.

@@ -80,8 +80,11 @@ impl IntegrationsHub {
         F: Fn(SmtcCommand) + Send + Sync + 'static,
         R: FnOnce(bool) + Send + 'static,
     {
-        if let Ok(mut guard) = self.smtc.write() {
-            let instance = smtc::WindowsSmtc::new_with_ready(
+        let (active, sync_failed_cb) = {
+            let Ok(mut guard) = self.smtc.write() else {
+                return false;
+            };
+            let (instance, failed_cb) = smtc::WindowsSmtc::new_with_deferred_failure(
                 hwnd,
                 Some(self.db.art_cache_dir.clone()),
                 on_command,
@@ -89,9 +92,13 @@ impl IntegrationsHub {
             );
             let active = instance.is_active();
             *guard = Some(instance);
-            return active;
+            (active, failed_cb)
+        };
+        // Invoke synchronous failure callback strictly AFTER releasing `self.smtc` write lock.
+        if let Some(cb) = sync_failed_cb {
+            cb(false);
         }
-        false
+        active
     }
 
     /// Attaches macOS Now Playing + remote commands (media keys, Control Center, AirPods).

@@ -99,9 +99,13 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     setQuery(initialQuery ?? '');
   }, [initialQuery]);
 
+  const hasQuery = query.trim().length > 0;
   // Only fetch idle browse data when query is empty and browseData isn't already loaded
   useEffect(() => {
-    if (query.trim() || browseData) return;
+    if (hasQuery || browseData) {
+      setBrowseLoading(false);
+      return;
+    }
     let active = true;
     setBrowseLoading(true);
     void bridge
@@ -116,7 +120,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     return () => {
       active = false;
     };
-  }, [query, browseData]);
+  }, [hasQuery, browseData]);
 
   const executeSearch = useCallback(async (q: string, prov: ProviderFilter) => {
     const trimmed = q.trim();

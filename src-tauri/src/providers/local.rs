@@ -611,19 +611,18 @@ fn scan_folders_internal(
         db.upsert_local_tracks(&indexed)?;
     }
 
-    // Persist updated folder-art mtimes only if anything changed (zero write on warm unchanged scan).
-    if folder_art_mtimes != prev_art_mtimes {
-        let mut merged_art = prev_art_mtimes;
-        // Remove entries under scanned folders that no longer have folder art
-        merged_art.retain(|dir_key, _| {
-            folder_art_mtimes.contains_key(dir_key)
-                || !prunable_roots
-                    .iter()
-                    .any(|root| path_is_inside_folder(dir_key, root))
-        });
-        for (dk, m) in folder_art_mtimes {
-            merged_art.insert(dk, m);
-        }
+    // Persist updated folder-art mtimes only if the merged map actually changed (zero write on warm scan).
+    let mut merged_art = prev_art_mtimes.clone();
+    merged_art.retain(|dir_key, _| {
+        folder_art_mtimes.contains_key(dir_key)
+            || !prunable_roots
+                .iter()
+                .any(|root| path_is_inside_folder(dir_key, root))
+    });
+    for (dk, m) in folder_art_mtimes {
+        merged_art.insert(dk, m);
+    }
+    if merged_art != prev_art_mtimes {
         if let Ok(raw) = serde_json::to_string(&merged_art) {
             let _ = db.set_kv(KV_FOLDER_ART_MTIMES, &raw);
         }

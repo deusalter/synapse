@@ -204,20 +204,22 @@ export function VirtualGrid<T>({
 
     let rafId = 0;
 
-    const update = () => {
+    const update = (fromResize = false) => {
       if (container.offsetParent === null) return; // hidden via display:none
       const width = container.clientWidth || 1120;
       const viewportH = scroller.clientHeight || 900;
       const scrollTop = scroller.scrollTop;
       // Always compute current offset so sibling header/banner growth above never drifts the window
       const offsetTop = getOffsetWithinScrollParent(container, scroller);
-      // If the grid mounted while hidden (display:none) and is now visible, capture first card height
-      if (measuredRowHeightRef.current === 0 && sampleCellRef.current) {
+      // Capture card height on initial reveal OR when ResizeObserver detects a theme/font/card resize
+      if ((measuredRowHeightRef.current === 0 || fromResize) && sampleCellRef.current) {
         const h = sampleCellRef.current.getBoundingClientRect().height;
         if (h > 40) {
           const nextH = Math.ceil(h);
-          measuredRowHeightRef.current = nextH;
-          setMeasuredRowHeight(nextH);
+          if (Math.abs(nextH - measuredRowHeightRef.current) >= 2) {
+            measuredRowHeightRef.current = nextH;
+            setMeasuredRowHeight(nextH);
+          }
         }
       }
       const columns = Math.max(1, Math.floor((width + gap) / (minColumnWidth + gap)));
@@ -251,11 +253,12 @@ export function VirtualGrid<T>({
       });
     };
 
-    update();
+    update(true);
     scroller.addEventListener('scroll', onScroll, { passive: true });
-    const ro = new ResizeObserver(() => update());
+    const ro = new ResizeObserver(() => update(true));
     ro.observe(scroller);
     ro.observe(container);
+    if (sampleCellRef.current) ro.observe(sampleCellRef.current);
     if (scroller.firstElementChild && scroller.firstElementChild !== container) {
       ro.observe(scroller.firstElementChild);
     }
@@ -343,12 +346,12 @@ export function VirtualGrid<T>({
       ref={containerRef}
       className={className}
       style={{
+        ...style,
         display: 'grid',
         gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
         gap,
         paddingTop: padTop,
         paddingBottom: padBottom,
-        ...style,
       }}
     >
       {slice}

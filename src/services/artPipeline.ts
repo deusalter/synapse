@@ -1146,16 +1146,24 @@ export async function renderDitheredArtwork(
 
         // Async off-main-thread PNG encoding + Blob URL (avoids sync toDataURL stall & base64 heap bloat)
         const resultUrl = await new Promise<string>((resolve) => {
-          if (typeof canvas.toBlob === 'function') {
-            canvas.toBlob((blob) => {
-              if (blob) {
-                resolve(URL.createObjectURL(blob));
-              } else {
-                resolve(canvas.toDataURL('image/png'));
-              }
-            }, 'image/png');
-          } else {
-            resolve(canvas.toDataURL('image/png'));
+          try {
+            if (typeof canvas.toBlob === 'function') {
+              canvas.toBlob((blob) => {
+                try {
+                  if (blob) {
+                    resolve(URL.createObjectURL(blob));
+                  } else {
+                    resolve(canvas.toDataURL('image/png'));
+                  }
+                } catch {
+                  resolve(imageUrl);
+                }
+              }, 'image/png');
+            } else {
+              resolve(canvas.toDataURL('image/png'));
+            }
+          } catch {
+            resolve(imageUrl);
           }
         });
 

@@ -278,16 +278,31 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
   const [underSrc, setUnderSrc] = useState<string | null>(null);
   const fadeArt = !prefersReducedMotion();
 
-  // Retain active blob: URLs while mounted so LRU eviction defers URL.revokeObjectURL
-  useEffect(() => {
-    retainDitherUrl(displaySrc);
-    return () => releaseDitherUrl(displaySrc);
-  }, [displaySrc]);
+  // Retain active blob: URLs in a single layout effect so a crossfade underlay retains
+  // its URL BEFORE the outgoing displaySrc releases it (never revoking mid-crossfade).
+  const retainedBlobsRef = useRef<Set<string>>(new Set());
+  useLayoutEffect(() => {
+    const next = new Set<string>();
+    if (displaySrc && displaySrc.startsWith('blob:')) next.add(displaySrc);
+    if (underSrc && underSrc.startsWith('blob:')) next.add(underSrc);
+    const prev = retainedBlobsRef.current;
+    for (const url of next) {
+      if (!prev.has(url)) retainDitherUrl(url);
+    }
+    for (const url of prev) {
+      if (!next.has(url)) releaseDitherUrl(url);
+    }
+    retainedBlobsRef.current = next;
+  }, [displaySrc, underSrc]);
 
   useEffect(() => {
-    retainDitherUrl(underSrc);
-    return () => releaseDitherUrl(underSrc);
-  }, [underSrc]);
+    return () => {
+      for (const url of retainedBlobsRef.current) {
+        releaseDitherUrl(url);
+      }
+      retainedBlobsRef.current.clear();
+    };
+  }, []);
 
   useLayoutEffect(() => {
     if (!displaySrc || displaySrc === lastRevealedRef.current) return;
@@ -363,6 +378,7 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
           src={underSrc}
           alt=""
           draggable={false}
+          onError={() => setUnderSrc(null)}
           className={effectiveMode !== 'raw' ? 'pixelated' : undefined}
           style={{
             position: 'absolute',

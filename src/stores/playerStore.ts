@@ -60,6 +60,7 @@ let providerStatusInFlight: Promise<void> | null = null;
 let pendingVolumeTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingVolumeValue: number | null = null;
 let volumeRequestSeq = 0;
+let volumeInFlightCount = 0;
 let libraryRefreshQueued = false;
 let providerStatusQueued = false;
 
@@ -366,6 +367,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     if (typeof normalized.playNextCount === 'number') nextPriority = normalized.playNextCount;
     nextPriority = Math.max(0, Math.min(nextPriority, maxRemaining));
 
+    // Guard optimistic volume/mute against stale backend broadcasts while a drag is pending or in flight
+    const volumeDragActive =
+      pendingVolumeTimer !== null || pendingVolumeValue !== null || volumeInFlightCount > 0;
+    const effectiveVolume = volumeDragActive ? prevState.volume : normalized.volume;
+    const effectiveMuted = volumeDragActive ? prevState.muted : normalized.muted;
+    normalized.volume = effectiveVolume;
+    normalized.muted = effectiveMuted;
+
     set({
       snapshot: normalized,
       isPlaying: normalized.isPlaying,
@@ -373,8 +382,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       currentTrack,
       positionMs: normalized.positionMs,
       durationMs: normalized.durationMs,
-      volume: normalized.volume,
-      muted: normalized.muted,
+      volume: effectiveVolume,
+      muted: effectiveMuted,
       shuffle: normalized.shuffle,
       repeatMode: normalized.repeatMode,
       queue,
@@ -593,6 +602,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         }
       }
       unsubscribers = [];
+      if (pendingVolumeTimer) {
+        clearTimeout(pendingVolumeTimer);
+        pendingVolumeTimer = null;
+      }
+      pendingVolumeValue = null;
+      volumeInFlightCount = 0;
       audioStreamBridge.stop();
       set({ initialized: false });
     },
@@ -714,7 +729,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     setVolume: async (volume) => {
       const clamped = Math.max(0, Math.min(1, volume));
-      const seq = ++volumeRequestSeq;
+      ++volumeRequestSeq;
       set((s) => ({
         volume: clamped,
         muted: clamped > 0 ? false : s.muted,
@@ -729,9 +744,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         pendingVolumeValue = null;
         if (v === null) return;
         const sentSeq = volumeRequestSeq;
+        volumeInFlightCount += 1;
         void bridge
           .setVolume(v)
           .then((snap) => {
+            volumeInFlightCount = Math.max(0, volumeInFlightCount - 1);
             if (sentSeq !== volumeRequestSeq || pendingVolumeValue !== null) {
               const cur = get();
               applySnapshot({ ...snap, volume: cur.volume, muted: cur.muted });
@@ -740,10 +757,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             }
           })
           .catch(() => {
+            volumeInFlightCount = Math.max(0, volumeInFlightCount - 1);
             // ignore transient errors while dragging volume slider
           });
       }, 45);
-      void seq;
     },
 
     toggleMute: async () => {

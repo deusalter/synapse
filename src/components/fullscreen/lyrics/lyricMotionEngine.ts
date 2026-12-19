@@ -192,20 +192,38 @@ export class LyricMotionEngine {
     now: number,
     rebuild: boolean
   ): void {
+    const nextLineEl = row?.querySelector<HTMLElement>('.lyr-text') ?? null;
+
     if (rebuild) {
       this.resetAll();
-    } else if (this.words.length > 0 || this.lineEl) {
-      this.exiting.push({
-        words: this.words,
-        t0: now,
-        lineEl: this.lineEl,
-        lineY: this.lineY,
-        lineS: this.lineS,
-        releaseMs: this.params.releaseMs * (this.line?.trailing ? 1.8 : 1),
-        stagger: this.params.releaseStagger * (this.line?.trailing ? 1.6 : 1),
-      });
-      // Never let a burst of fast lines pile up unbounded exit work.
-      if (this.exiting.length > 3) this.finishExit(this.exiting.shift()!);
+    } else {
+      // Evict any still-exiting group targeting the incoming DOM node BEFORE binding `this.words`,
+      // so a quick backward seek can never have its active sweep wiped by a finishing ExitGroup!
+      if (nextLineEl) {
+        for (let g = this.exiting.length - 1; g >= 0; g--) {
+          if (this.exiting[g].lineEl === nextLineEl) {
+            this.finishExit(this.exiting[g]);
+            this.exiting.splice(g, 1);
+          }
+        }
+      }
+      if ((this.words.length > 0 || this.lineEl) && this.lineEl !== nextLineEl) {
+        this.exiting.push({
+          words: this.words,
+          t0: now,
+          lineEl: this.lineEl,
+          lineY: this.lineY,
+          lineS: this.lineS,
+          releaseMs: this.params.releaseMs * (this.line?.trailing ? 1.8 : 1),
+          stagger: this.params.releaseStagger * (this.line?.trailing ? 1.6 : 1),
+        });
+        // Never let a burst of fast lines pile up unbounded exit work.
+        if (this.exiting.length > 3) this.finishExit(this.exiting.shift()!);
+      } else if (this.lineEl && this.lineEl === nextLineEl) {
+        for (const word of this.words) this.resetWord(word);
+        this.lineEl.style.transform = '';
+        this.lineEl.style.removeProperty('--mis');
+      }
     }
     this.words = [];
     this.lineEl = null;
@@ -214,10 +232,9 @@ export class LyricMotionEngine {
     this.lineS = 1;
     this.lineTf = '';
     this.lineMis = -1;
-    if (!row || !timed || !expr) return;
+    if (!row || !timed || !expr || !nextLineEl) return;
 
-    const lineEl = row.querySelector<HTMLElement>('.lyr-text');
-    if (!lineEl) return;
+    const lineEl = nextLineEl;
     this.lineEl = lineEl;
     this.lineT0 = rebuild ? now - 10000 : now;
     this.dir = expr.repeat % 2 === 1 ? -1 : 1;
@@ -554,10 +571,15 @@ export class LyricMotionEngine {
     word.w.style.fontVariationSettings = '';
     word.w.style.removeProperty('--gl');
     word.w.style.removeProperty('--grow');
+    // Reset clipPath & state so backward seeks never flash stale CLIP_FULL for a frame
+    word.lit.style.clipPath = CLIP_HIDDEN;
+    delete word.w.dataset.state;
     if (word.locked) {
       word.w.style.width = '';
       delete word.w.dataset.lock;
     }
+    word.p = -1;
+    word.state = '';
     word.tf = '';
     word.fvs = '';
     word.glW = -1;

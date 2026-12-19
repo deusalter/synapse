@@ -21,6 +21,7 @@ import {
 } from '../services/bridge';
 import { extractAlbumPalette } from '../services/artPipeline';
 import { audioStreamBridge } from '../services/audioStream';
+import { SeekReconciler } from '../services/seekReconcile';
 import { useThemeStore } from './themeStore';
 import { useVisualizerStore } from './visualizerStore';
 import { useNavigationStore } from './navigationStore';
@@ -58,6 +59,9 @@ let libraryRefreshInFlight: Promise<void> | null = null;
 let providerStatusInFlight: Promise<void> | null = null;
 let pendingVolumeTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingVolumeValue: number | null = null;
+let volumeRequestSeq = 0;
+let libraryRefreshQueued = false;
+let providerStatusQueued = false;
 
 function sameTrack(a: Track | null, b: Track | null): boolean {
   if (a === b) return true;
@@ -80,7 +84,15 @@ function sameTrackList(prev: Track[], next: Track[]): boolean {
   if (prev === next) return true;
   if (prev.length !== next.length) return false;
   for (let i = 0; i < prev.length; i++) {
-    if (prev[i].id !== next[i].id || prev[i].isFavorite !== next[i].isFavorite) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.isFavorite !== b.isFavorite ||
+      a.artworkUrl !== b.artworkUrl ||
+      a.title !== b.title ||
+      a.durationMs !== b.durationMs
+    ) {
       return false;
     }
   }
@@ -236,36 +248,12 @@ export interface PlayerStoreState {
   dismissToast: (id: string) => void;
 }
 
-/**
- * Seek guard: after a seek, playback ticks emitted before the backend applied it still carry
- * the OLD position, which made the progress bar snap back (and made repeated arrow-key seeks
- * fail to accumulate). Until a tick lands near the expected position, report the target instead.
- */
-const SEEK_GUARD_MAX_MS = 2500;
-const SEEK_SETTLE_TOLERANCE_MS = 1200;
 /** Rapid seeks (held arrow key, wheel) are coalesced into one backend call. */
-const SEEK_COALESCE_MS = 70;
+const SEEK_COALESCE_MS = 55;
 
-let seekGuard: { trackId: string | null; targetMs: number; atPerf: number } | null = null;
+const seekReconciler = new SeekReconciler();
 let pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSeekResolvers: (() => void)[] = [];
-
-function reconcileSeekPosition(snap: PlaybackSnapshot): number {
-  const guard = seekGuard;
-  if (!guard) return snap.positionMs;
-  const now = performance.now();
-  const trackId = snap.currentTrack?.id ?? null;
-  if (trackId !== guard.trackId || now - guard.atPerf > SEEK_GUARD_MAX_MS) {
-    seekGuard = null;
-    return snap.positionMs;
-  }
-  const expected = guard.targetMs + (snap.isPlaying ? now - guard.atPerf : 0);
-  if (Math.abs(snap.positionMs - expected) <= SEEK_SETTLE_TOLERANCE_MS) {
-    seekGuard = null;
-    return snap.positionMs;
-  }
-  return Math.round(expected);
-}
 
 export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   const handleTrackChanged = (track: Track | null) => {
@@ -344,7 +332,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       queueHistory,
       error: snap.error ?? null,
     };
-    normalized.positionMs = reconcileSeekPosition(normalized);
+    seekReconciler.reconcile(normalized, performance.now());
 
     // A path only ever describes the snapshot's own track: no track (or an omitted path) clears
     // it so a stale source never lingers. Structurally equal paths keep their reference, so
@@ -414,15 +402,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
   const applyTick = (tick: PlaybackTick) => {
     const prev = get();
-    const probe: PlaybackSnapshot = {
-      ...prev.snapshot,
-      isPlaying: tick.isPlaying,
-      isBuffering: tick.isBuffering,
-      positionMs: tick.positionMs,
-      durationMs: tick.durationMs > 0 ? tick.durationMs : prev.durationMs,
-    };
-    const nextPos = reconcileSeekPosition(probe);
-    const nextDur = probe.durationMs;
+    const nextDur = tick.durationMs > 0 ? tick.durationMs : prev.durationMs;
     const nextCapture = tick.audioCaptureActive ?? prev.audioCaptureActive;
     const incomingPath =
       tick.playbackPath !== undefined
@@ -434,29 +414,37 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       ? prev.playbackPath
       : incomingPath;
 
+    const probe: PlaybackSnapshot = {
+      ...prev.snapshot,
+      isPlaying: tick.isPlaying,
+      isBuffering: tick.isBuffering,
+      positionMs: tick.positionMs,
+      durationMs: nextDur,
+      outputLatencyMs: tick.outputLatencyMs ?? prev.snapshot.outputLatencyMs,
+      clockMonoMs: tick.clockMonoMs ?? prev.snapshot.clockMonoMs,
+      seekSeq: tick.seekSeq ?? prev.snapshot.seekSeq,
+      audioCaptureActive: nextCapture,
+      playbackPath,
+    };
+    seekReconciler.reconcile(probe, performance.now());
+    const nextPos = probe.positionMs;
+
     if (
       nextPos === prev.positionMs &&
       nextDur === prev.durationMs &&
       tick.isPlaying === prev.isPlaying &&
       tick.isBuffering === prev.isBuffering &&
       nextCapture === prev.audioCaptureActive &&
-      playbackPath === prev.playbackPath
+      playbackPath === prev.playbackPath &&
+      probe.clockMonoMs === prev.snapshot.clockMonoMs &&
+      probe.outputLatencyMs === prev.snapshot.outputLatencyMs &&
+      probe.seekSeq === prev.snapshot.seekSeq
     ) {
       return;
     }
 
-    const nextSnapshot: PlaybackSnapshot = {
-      ...prev.snapshot,
-      isPlaying: tick.isPlaying,
-      isBuffering: tick.isBuffering,
-      positionMs: nextPos,
-      durationMs: nextDur,
-      audioCaptureActive: nextCapture,
-      playbackPath,
-    };
-
     set({
-      snapshot: nextSnapshot,
+      snapshot: probe,
       isPlaying: tick.isPlaying,
       isBuffering: tick.isBuffering,
       positionMs: nextPos,
@@ -514,65 +502,78 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (initPromise) return initPromise;
 
       initPromise = (async () => {
+        const registeredUnsubs: Array<() => void> = [];
+        let receivedLiveSnapshot = false;
+        const trackUnsub = (p: Promise<() => void>) =>
+          p.then((fn) => {
+            registeredUnsubs.push(fn);
+            return fn;
+          });
         try {
-          // Parallelize independent boot IPCs instead of a 4-step serial waterfall.
+          // Parallelize independent boot IPCs instead of a serial waterfall.
           const unsubSettings = onSettingsChanged((nextSettings) => {
             set({ settings: nextSettings });
           });
+          registeredUnsubs.push(unsubSettings);
 
-          const [
-            settings,
-            unsubPlayback,
-            unsubTick,
-            unsubProvider,
-            unsubScan,
-            unsubToast,
-            unsubLibrary,
-            snapshot,
-          ] = await Promise.all([
+          await Promise.all([
             bridge.getSettings().then((s) => {
               set({ settings: s });
               useThemeStore.getState().hydrateFromSettings(s);
               useVisualizerStore.getState().hydrateFromSettings(s);
               return s;
             }),
-            bridge.onPlaybackState((snap) => applySnapshot(snap)),
-            bridge.onPlaybackTick((tick) => applyTick(tick)),
-            bridge.onProviderStatus((status) => set({ providerStatus: status })),
-            bridge.onScanProgress((progress) => {
-              set({ scanProgress: progress });
-              if (progress.total > 0 && progress.scanned >= progress.total) {
-                setTimeout(() => {
-                  const cur = get().scanProgress;
-                  if (cur && cur.scanned >= cur.total) {
-                    set({ scanProgress: null });
-                  }
-                }, 2200);
+            trackUnsub(
+              bridge.onPlaybackState((snap) => {
+                receivedLiveSnapshot = true;
+                applySnapshot(snap);
+              })
+            ),
+            trackUnsub(bridge.onPlaybackTick((tick) => applyTick(tick))),
+            trackUnsub(bridge.onProviderStatus((status) => set({ providerStatus: status }))),
+            trackUnsub(
+              bridge.onScanProgress((progress) => {
+                set({ scanProgress: progress });
+                if (progress.total > 0 && progress.scanned >= progress.total) {
+                  setTimeout(() => {
+                    const cur = get().scanProgress;
+                    if (cur && cur.scanned >= cur.total) {
+                      set({ scanProgress: null });
+                    }
+                  }, 2200);
+                }
+              })
+            ),
+            trackUnsub(bridge.onToast((toast) => get().pushToast(toast.level, toast.message))),
+            trackUnsub(bridge.onLibraryUpdated(() => void get().refreshLibrary())),
+            trackUnsub(
+              bridge.onLyricsUpdated((doc) => {
+                const activeId = get().snapshot.currentTrack?.id;
+                if (activeId && doc.trackId === activeId) {
+                  set({ lyrics: doc, lyricsLoading: false });
+                }
+              })
+            ),
+            bridge.getPlaybackState().then((snapshot) => {
+              if (!receivedLiveSnapshot) {
+                applySnapshot(snapshot);
               }
             }),
-            bridge.onToast((toast) => get().pushToast(toast.level, toast.message)),
-            bridge.onLibraryUpdated(() => void get().refreshLibrary()),
-            bridge.getPlaybackState(),
             audioStreamBridge.start(),
             get().refreshLibrary(),
             get().refreshProviderStatus(),
           ]);
 
-          void settings;
-
-          unsubscribers = [
-            unsubSettings,
-            unsubPlayback,
-            unsubTick,
-            unsubProvider,
-            unsubScan,
-            unsubToast,
-            unsubLibrary,
-          ];
-
-          applySnapshot(snapshot);
+          unsubscribers = registeredUnsubs;
           set({ initialized: true });
         } catch (err) {
+          for (const fn of registeredUnsubs) {
+            try {
+              fn();
+            } catch {
+              // ignore
+            }
+          }
           console.error('[SYNAPSE playerStore] Initialization error:', err);
           set({ initialized: true });
         } finally {
@@ -679,11 +680,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         Math.max(0, durationMs > 0 ? Math.min(durationMs, positionMs) : positionMs)
       );
 
-      // Optimistically update every position consumer immediately for zero-lag scrubbing
-      seekGuard = { trackId: state.currentTrack?.id ?? null, targetMs: target, atPerf: performance.now() };
+      // Optimistically update every position consumer immediately for zero-lag scrubbing.
+      // Clear `clockMonoMs` so PlaybackClock never adds old IPC transit delay onto `target`.
+      seekReconciler.arm(
+        state.currentTrack?.id ?? null,
+        target,
+        performance.now(),
+        state.snapshot.seekSeq
+      );
       set((s) => ({
         positionMs: target,
-        snapshot: { ...s.snapshot, positionMs: target },
+        snapshot: { ...s.snapshot, positionMs: target, clockMonoMs: undefined },
       }));
 
       if (pendingSeekTimer) clearTimeout(pendingSeekTimer);
@@ -698,7 +705,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             .then((snap) => applySnapshot(snap))
             .catch(() => {
               // a corrective snapshot arrives with the next playback tick
-              seekGuard = null;
+              seekReconciler.clear();
             })
             .finally(() => resolvers.forEach((fn) => fn()));
         }, SEEK_COALESCE_MS);
@@ -707,6 +714,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     setVolume: async (volume) => {
       const clamped = Math.max(0, Math.min(1, volume));
+      const seq = ++volumeRequestSeq;
       set((s) => ({
         volume: clamped,
         muted: clamped > 0 ? false : s.muted,
@@ -720,16 +728,31 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         const v = pendingVolumeValue;
         pendingVolumeValue = null;
         if (v === null) return;
+        const sentSeq = volumeRequestSeq;
         void bridge
           .setVolume(v)
-          .then((snap) => applySnapshot(snap))
+          .then((snap) => {
+            if (sentSeq !== volumeRequestSeq || pendingVolumeValue !== null) {
+              const cur = get();
+              applySnapshot({ ...snap, volume: cur.volume, muted: cur.muted });
+            } else {
+              applySnapshot(snap);
+            }
+          })
           .catch(() => {
             // ignore transient errors while dragging volume slider
           });
       }, 45);
+      void seq;
     },
 
     toggleMute: async () => {
+      if (pendingVolumeTimer) {
+        clearTimeout(pendingVolumeTimer);
+        pendingVolumeTimer = null;
+      }
+      pendingVolumeValue = null;
+      ++volumeRequestSeq;
       try {
         const snap = await bridge.toggleMute();
         applySnapshot(snap);
@@ -1048,33 +1071,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     refreshLibrary: async () => {
-      if (libraryRefreshInFlight) return libraryRefreshInFlight;
+      if (libraryRefreshInFlight) {
+        libraryRefreshQueued = true;
+        return libraryRefreshInFlight;
+      }
       libraryRefreshInFlight = (async () => {
         try {
-          const [savedAlbums, favoriteTracks, playlists, aliasIds] = await Promise.all([
-            bridge.getSavedAlbums(),
-            bridge.getFavoriteTracks(),
-            bridge.getPlaylists(),
-            bridge.getSavedAlbumAliasIds().catch(() => [] as string[]),
-          ]);
-          const current = get();
-          const patch: Partial<PlayerStoreState> = {};
+          do {
+            libraryRefreshQueued = false;
+            const [savedAlbums, favoriteTracks, playlists, aliasIds] = await Promise.all([
+              bridge.getSavedAlbums(),
+              bridge.getFavoriteTracks(),
+              bridge.getPlaylists(),
+              bridge.getSavedAlbumAliasIds().catch(() => [] as string[]),
+            ]);
+            const current = get();
+            const patch: Partial<PlayerStoreState> = {};
 
-          if (!sameIdSequence(current.savedAlbums, savedAlbums)) {
-            patch.savedAlbums = savedAlbums;
-            patch.savedAlbumIds = new Set([...savedAlbums.map((a) => a.id), ...aliasIds]);
-          }
-          if (!sameIdSequence(current.favoriteTracks, favoriteTracks)) {
-            patch.favoriteTracks = favoriteTracks;
-            patch.favoriteTrackIds = new Set(favoriteTracks.map((t) => t.id));
-          }
-          if (!samePlaylists(current.playlists, playlists)) {
-            patch.playlists = playlists;
-          }
+            if (!sameIdSequence(current.savedAlbums, savedAlbums)) {
+              patch.savedAlbums = savedAlbums;
+              patch.savedAlbumIds = new Set([...savedAlbums.map((a) => a.id), ...aliasIds]);
+            }
+            if (!sameIdSequence(current.favoriteTracks, favoriteTracks)) {
+              patch.favoriteTracks = favoriteTracks;
+              patch.favoriteTrackIds = new Set(favoriteTracks.map((t) => t.id));
+            }
+            if (!samePlaylists(current.playlists, playlists)) {
+              patch.playlists = playlists;
+            }
 
-          if (Object.keys(patch).length > 0) {
-            set(patch);
-          }
+            if (Object.keys(patch).length > 0) {
+              set(patch);
+            }
+          } while (libraryRefreshQueued);
         } catch (err) {
           console.warn('[SYNAPSE playerStore] Failed to refresh library:', err);
         } finally {
@@ -1085,11 +1114,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     refreshProviderStatus: async () => {
-      if (providerStatusInFlight) return providerStatusInFlight;
+      if (providerStatusInFlight) {
+        providerStatusQueued = true;
+        return providerStatusInFlight;
+      }
       providerStatusInFlight = (async () => {
         try {
-          const providerStatus = await bridge.getProviderStatus();
-          set({ providerStatus });
+          do {
+            providerStatusQueued = false;
+            const providerStatus = await bridge.getProviderStatus();
+            set({ providerStatus });
+          } while (providerStatusQueued);
         } catch (err) {
           console.warn('[SYNAPSE playerStore] Failed to refresh provider status:', err);
         } finally {

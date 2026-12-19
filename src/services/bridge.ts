@@ -781,6 +781,13 @@ export const bridge = {
     return (await loadPreview()).onLibraryUpdated(cb);
   },
 
+  async onLyricsUpdated(handler: (doc: LyricsDocument) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<LyricsDocument>('synapse://lyrics-updated', (ev) => handler(ev.payload));
+    }
+    return () => {};
+  },
+
   async onFileDrop(handlers: {
     onHover: (active: boolean) => void;
     onDrop: (paths: string[]) => void;

@@ -320,6 +320,8 @@ impl AppState {
                     rt.snapshot.is_buffering = false;
                     rt.snapshot.duration_ms = track.duration_ms;
                     rt.snapshot.position_ms = self.audio.position_ms();
+                    rt.snapshot.output_latency_ms = self.audio.output_latency_ms();
+                    rt.snapshot.clock_mono_ms = self.clock_mono_ms();
                     rt.snapshot.is_playing = self.audio.is_playing();
                     rt.snapshot.current_track = Some(track.clone());
                     Some((track, rt.snapshot.clone()))

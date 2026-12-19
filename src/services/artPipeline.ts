@@ -82,18 +82,52 @@ class LRUCache<K, V> {
 const MAX_CACHE_ENTRIES = 120;
 const PALETTE_STORAGE_KEY = 'synapse_oklab_palette_cache_v1';
 
+// Consumer ref-counting for blob: URLs so LRU eviction never revokes a blob URL
+// that is still mounted in persistent chrome (TransportChassis, SpatialSidebar, hidden views).
+const ditherBlobRefCounts = new Map<string, number>();
+const ditherBlobPendingRevoke = new Set<string>();
+
 function revokeBlobUrlSafe(url: string): void {
-  if (url.startsWith('blob:')) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {
-      // ignore
+  if (!url.startsWith('blob:')) return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // ignore
+  }
+}
+
+function scheduleBlobRevoke(url: string): void {
+  if (!url.startsWith('blob:')) return;
+  if ((ditherBlobRefCounts.get(url) ?? 0) > 0) {
+    ditherBlobPendingRevoke.add(url);
+    return;
+  }
+  ditherBlobPendingRevoke.delete(url);
+  revokeBlobUrlSafe(url);
+}
+
+/** Retains a dithered blob: URL while a component renders it so LRU eviction defers revocation. */
+export function retainDitherUrl(url: string | null | undefined): void {
+  if (!url || !url.startsWith('blob:')) return;
+  ditherBlobRefCounts.set(url, (ditherBlobRefCounts.get(url) ?? 0) + 1);
+}
+
+/** Releases a previously retained dithered blob: URL, revoking it if already evicted from LRU. */
+export function releaseDitherUrl(url: string | null | undefined): void {
+  if (!url || !url.startsWith('blob:')) return;
+  const next = (ditherBlobRefCounts.get(url) ?? 0) - 1;
+  if (next <= 0) {
+    ditherBlobRefCounts.delete(url);
+    if (ditherBlobPendingRevoke.delete(url)) {
+      revokeBlobUrlSafe(url);
     }
+  } else {
+    ditherBlobRefCounts.set(url, next);
   }
 }
 
 const paletteCache = new LRUCache<string, AlbumPalette>(MAX_CACHE_ENTRIES);
-const ditherCache = new LRUCache<string, string>(MAX_CACHE_ENTRIES, (_k, url) => revokeBlobUrlSafe(url));
+const ditherCache = new LRUCache<string, string>(MAX_CACHE_ENTRIES, (_k, url) => scheduleBlobRevoke(url));
 const inflightImages = new Map<string, Promise<HTMLImageElement>>();
 const inflightPalettes = new Map<string, Promise<AlbumPalette>>();
 const inflightDithers = new Map<string, Promise<string>>();

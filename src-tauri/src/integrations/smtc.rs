@@ -77,6 +77,8 @@ impl WindowsSmtc {
         {
             let worker_tx = tx.clone();
             let worker_state = Arc::clone(&state);
+            let on_ready = Arc::new(std::sync::Mutex::new(Some(Box::new(on_ready) as Box<dyn FnOnce(bool) + Send>)));
+            let on_ready_worker = Arc::clone(&on_ready);
 
             if std::thread::Builder::new()
                 .name("synapse-smtc".to_string())
@@ -88,12 +90,23 @@ impl WindowsSmtc {
                         worker_tx,
                         callback,
                         worker_state,
-                        Box::new(on_ready),
+                        Box::new(move |ok| {
+                            if let Ok(mut slot) = on_ready_worker.lock() {
+                                if let Some(cb) = slot.take() {
+                                    cb(ok);
+                                }
+                            }
+                        }),
                     );
                 })
                 .is_err()
             {
                 state.store(SMTC_STATE_FAILED, Ordering::Release);
+                if let Ok(mut slot) = on_ready.lock() {
+                    if let Some(cb) = slot.take() {
+                        cb(false);
+                    }
+                }
             }
         }
 

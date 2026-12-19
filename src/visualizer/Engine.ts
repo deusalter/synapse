@@ -887,6 +887,7 @@ export class SynapseVisualizerEngine {
       if (this.sharedVertShader) gl.deleteShader(this.sharedVertShader);
     }
     this.pendingPrograms.length = 0;
+    this.queuedProgramIds.clear();
     this.sharedVertShader = null;
   }
 
@@ -1097,6 +1098,10 @@ export class SynapseVisualizerEngine {
     e.preventDefault();
     this.contextLost = true;
     this.pauseLoop();
+    if (this.idlePrewarmTimer !== null) {
+      clearTimeout(this.idlePrewarmTimer);
+      this.idlePrewarmTimer = null;
+    }
     this.invalidateGlStateCache();
     // Never call gl.delete* on a lost context; restoring re-runs initWebGL() from scratch
     this.discardPendingPrograms(null);
@@ -1107,6 +1112,7 @@ export class SynapseVisualizerEngine {
     if (this.isDisposed) return;
     this.contextLost = false;
     this.initWebGL();
+    this.scheduleIdleProgramPrewarm();
     this.resumeLoopIfVisible();
   }
 
@@ -1268,6 +1274,11 @@ export class SynapseVisualizerEngine {
         this.transitionElapsed = TRANSITION_DURATION_SEC;
         // Reclaim ~16 MB RGBA16F transition FBO VRAM once the 700ms crossfade finishes
         if (this.prevSceneFbo && this.gl) {
+          for (let unit = 0; unit < this.boundTextures.length; unit++) {
+            if (this.boundTextures[unit] === this.prevSceneFbo.tex) {
+              this.boundTextures[unit] = null;
+            }
+          }
           disposeTarget(this.gl, this.prevSceneFbo);
           this.prevSceneFbo = null;
         }

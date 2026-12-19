@@ -369,17 +369,23 @@ pub fn scan_folders(
     Ok(report)
 }
 
-fn path_is_inside_folder(file_path: &str, folder: &str) -> bool {
+fn norm_path_key(path: &str) -> String {
     #[cfg(target_os = "windows")]
-    let (fp, root) = (
-        file_path.replace('/', "\\").to_ascii_lowercase(),
-        folder.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase(),
-    );
+    {
+        path.replace('/', "\\").to_ascii_lowercase()
+    }
     #[cfg(not(target_os = "windows"))]
-    let (fp, root) = (
-        file_path.to_string(),
-        folder.trim_end_matches('/').to_string(),
-    );
+    {
+        path.to_string()
+    }
+}
+
+fn path_is_inside_folder(file_path: &str, folder: &str) -> bool {
+    let fp = norm_path_key(file_path);
+    #[cfg(target_os = "windows")]
+    let root = norm_path_key(folder).trim_end_matches('\\').to_string();
+    #[cfg(not(target_os = "windows"))]
+    let root = folder.trim_end_matches('/').to_string();
     if root.is_empty() {
         return false;
     }
@@ -392,6 +398,8 @@ fn path_is_inside_folder(file_path: &str, folder: &str) -> bool {
     false
 }
 
+const KV_FOLDER_ART_MTIMES: &str = "local_folder_art_mtimes_v1";
+
 fn scan_folders_internal(
     db: &Database,
     folders: &[String],
@@ -400,8 +408,10 @@ fn scan_folders_internal(
 ) -> Result<(ScanReport, Vec<Track>), String> {
     let started = Instant::now();
     let mut discovered: Vec<(PathBuf, String, i64)> = Vec::new();
-    let mut folder_art_mtimes: HashMap<PathBuf, i64> = HashMap::new();
-    let mut scanned_roots: Vec<String> = Vec::new();
+    let mut folder_art_mtimes: HashMap<String, i64> = HashMap::new();
+    // Only roots that walked with zero I/O errors AND saw at least one audio file may prune
+    // missing rows — mirroring `library_tools::plan_folder`'s offline-drive / empty-mount guard.
+    let mut prunable_roots: Vec<String> = Vec::new();
     let mut folders_scanned = 0usize;
 
     for folder in folders {
@@ -411,12 +421,17 @@ fn scan_folders_internal(
             continue;
         }
         folders_scanned += 1;
-        scanned_roots.push(folder.clone());
-        for entry in WalkDir::new(root)
-            .follow_links(true)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
+        let mut root_had_error = false;
+        let mut root_files_seen = 0usize;
+        for entry_res in WalkDir::new(root).follow_links(true) {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(e) => {
+                    root_had_error = true;
+                    warn!("Local scan skipped unreadable entry under {folder}: {e}");
+                    continue;
+                }
+            };
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -431,6 +446,7 @@ fn scan_folders_internal(
                     .unwrap_or(0);
                 let path_str = p.to_string_lossy().to_string();
                 discovered.push((p.to_path_buf(), path_str, mtime));
+                root_files_seen += 1;
             } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                 let lower = name.to_ascii_lowercase();
                 if FOLDER_ART_NAMES.iter().any(|&c| c == lower) {
@@ -443,7 +459,8 @@ fn scan_folders_internal(
                             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                             .map(|d| d.as_secs() as i64),
                     ) {
-                        let slot = folder_art_mtimes.entry(parent.to_path_buf()).or_insert(0);
+                        let dir_key = norm_path_key(&parent.to_string_lossy());
+                        let slot = folder_art_mtimes.entry(dir_key).or_insert(0);
                         if art_mtime > *slot {
                             *slot = art_mtime;
                         }
@@ -451,48 +468,66 @@ fn scan_folders_internal(
                 }
             }
         }
+        if !root_had_error && root_files_seen > 0 {
+            prunable_roots.push(folder.clone());
+        }
     }
 
-    // Incremental diff against previously indexed (file_path, mtime) in SQLite.
-    // Unchanged files skip lofty probing, disk reads, and SQLite upserts entirely,
-    // unless a folder cover image in the same directory was added/modified more recently.
-    let existing_mtimes: HashMap<String, i64> = db.local_track_file_mtimes().into_iter().collect();
-    let mut seen_paths: HashSet<String> = HashSet::with_capacity(discovered.len());
+    // Track folder-art mtime changes separately in KV so `local_tracks.mtime` always stays equal
+    // to the raw audio file mtime (preventing any mtime ping-pong with `library_tools::plan_folder`).
+    let prev_art_mtimes: HashMap<String, i64> = db
+        .get_kv(KV_FOLDER_ART_MTIMES)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    // Incremental diff against previously indexed (file_path, mtime) using normalized path keys.
+    let existing_rows = db.local_track_file_mtimes();
+    let existing_mtimes: HashMap<String, i64> = existing_rows
+        .iter()
+        .map(|(p, m)| (norm_path_key(p), *m))
+        .collect();
+    let mut seen_path_keys: HashSet<String> = HashSet::with_capacity(discovered.len());
     let mut to_parse: Vec<(PathBuf, i64)> = Vec::new();
     let mut unchanged_count = 0usize;
 
     for (path, path_str, mtime) in discovered {
-        if !seen_paths.insert(path_str.clone()) {
+        let key = norm_path_key(&path_str);
+        if !seen_path_keys.insert(key.clone()) {
             continue; // deduplicate overlapping folders or symlinks
         }
-        let dir_art_mtime = path
+        let dir_art_changed = path
             .parent()
-            .and_then(|d| folder_art_mtimes.get(d))
-            .copied()
-            .unwrap_or(0);
-        let effective_mtime = mtime.max(dir_art_mtime);
-        if existing_mtimes
-            .get(&path_str)
-            .copied()
-            .is_some_and(|prev| prev == effective_mtime && effective_mtime != 0)
+            .map(|d| {
+                let dk = norm_path_key(&d.to_string_lossy());
+                let cur = folder_art_mtimes.get(&dk).copied().unwrap_or(0);
+                let prev = prev_art_mtimes.get(&dk).copied().unwrap_or(0);
+                cur != prev
+            })
+            .unwrap_or(false);
+        if !dir_art_changed
+            && existing_mtimes
+                .get(&key)
+                .copied()
+                .is_some_and(|prev| prev == mtime && mtime != 0)
         {
             unchanged_count += 1;
         } else {
-            to_parse.push((path, effective_mtime));
+            to_parse.push((path, mtime));
         }
     }
 
-    // Prune tracks that were deleted from disk inside the scanned folders.
-    if !existing_mtimes.is_empty() && !scanned_roots.is_empty() {
-        let deleted_paths: Vec<String> = existing_mtimes
-            .keys()
-            .filter(|existing_path| {
-                !seen_paths.contains(*existing_path)
-                    && scanned_roots
+    // Prune tracks deleted from disk ONLY for roots that completed cleanly and were non-empty.
+    if !existing_rows.is_empty() && !prunable_roots.is_empty() {
+        let deleted_paths: Vec<String> = existing_rows
+            .iter()
+            .filter(|(existing_path, _)| {
+                let key = norm_path_key(existing_path);
+                !seen_path_keys.contains(&key)
+                    && prunable_roots
                         .iter()
                         .any(|root| path_is_inside_folder(existing_path, root))
             })
-            .cloned()
+            .map(|(p, _)| p.clone())
             .collect();
         if !deleted_paths.is_empty() {
             let _ = db.delete_local_tracks_by_paths(&deleted_paths);
@@ -576,6 +611,24 @@ fn scan_folders_internal(
         db.upsert_local_tracks(&indexed)?;
     }
 
+    // Persist updated folder-art mtimes only if anything changed (zero write on warm unchanged scan).
+    if folder_art_mtimes != prev_art_mtimes {
+        let mut merged_art = prev_art_mtimes;
+        // Remove entries under scanned folders that no longer have folder art
+        merged_art.retain(|dir_key, _| {
+            folder_art_mtimes.contains_key(dir_key)
+                || !prunable_roots
+                    .iter()
+                    .any(|root| path_is_inside_folder(dir_key, root))
+        });
+        for (dk, m) in folder_art_mtimes {
+            merged_art.insert(dk, m);
+        }
+        if let Ok(raw) = serde_json::to_string(&merged_art) {
+            let _ = db.set_kv(KV_FOLDER_ART_MTIMES, &raw);
+        }
+    }
+
     let newly_parsed_count = indexed.len();
     let tracks_indexed = unchanged_count + newly_parsed_count;
     let albums_indexed = if unchanged_count == 0 {
@@ -599,7 +652,7 @@ fn scan_folders_internal(
                 .filter(|t| {
                     t.stream_uri
                         .as_deref()
-                        .is_some_and(|p| seen_paths.contains(p))
+                        .is_some_and(|p| seen_path_keys.contains(&norm_path_key(p)))
                 })
                 .collect()
         };

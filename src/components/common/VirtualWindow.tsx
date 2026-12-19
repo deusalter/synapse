@@ -60,17 +60,15 @@ export function VirtualList<T>({
     if (!scroller) return;
 
     let rafId = 0;
-    let lastOffsetTop = getOffsetWithinScrollParent(container, scroller);
 
-    const update = (recomputeOffset: boolean) => {
+    const update = () => {
       if (container.offsetParent === null) return; // hidden via display:none
       const viewportH = scroller.clientHeight || 900;
       const scrollTop = scroller.scrollTop;
-      if (recomputeOffset) {
-        lastOffsetTop = getOffsetWithinScrollParent(container, scroller);
-      }
+      // Always compute current offset so height changes in siblings above never cause stale gaps
+      const offsetTop = getOffsetWithinScrollParent(container, scroller);
       const total = items.length;
-      const relScroll = Math.max(0, scrollTop - lastOffsetTop);
+      const relScroll = Math.max(0, scrollTop - offsetTop);
       const startIdx = Math.max(0, Math.floor(relScroll / itemHeight) - overscan);
       const visibleCount = Math.ceil(viewportH / itemHeight) + overscan * 2;
       const endIdx = Math.min(total, startIdx + Math.max(visibleCount, 12));
@@ -83,15 +81,21 @@ export function VirtualList<T>({
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        update(false);
+        update();
       });
     };
 
-    update(true);
+    update();
     scroller.addEventListener('scroll', onScroll, { passive: true });
-    const ro = new ResizeObserver(() => update(true));
+    const ro = new ResizeObserver(() => update());
     ro.observe(scroller);
     ro.observe(container);
+    if (scroller.firstElementChild && scroller.firstElementChild !== container) {
+      ro.observe(scroller.firstElementChild);
+    }
+    if (container.parentElement && container.parentElement !== scroller && container.parentElement !== scroller.firstElementChild) {
+      ro.observe(container.parentElement);
+    }
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
@@ -199,15 +203,22 @@ export function VirtualGrid<T>({
     if (!scroller) return;
 
     let rafId = 0;
-    let lastOffsetTop = getOffsetWithinScrollParent(container, scroller);
 
-    const update = (recomputeLayout: boolean) => {
+    const update = () => {
       if (container.offsetParent === null) return; // hidden via display:none
       const width = container.clientWidth || 1120;
       const viewportH = scroller.clientHeight || 900;
       const scrollTop = scroller.scrollTop;
-      if (recomputeLayout) {
-        lastOffsetTop = getOffsetWithinScrollParent(container, scroller);
+      // Always compute current offset so sibling header/banner growth above never drifts the window
+      const offsetTop = getOffsetWithinScrollParent(container, scroller);
+      // If the grid mounted while hidden (display:none) and is now visible, capture first card height
+      if (measuredRowHeightRef.current === 0 && sampleCellRef.current) {
+        const h = sampleCellRef.current.getBoundingClientRect().height;
+        if (h > 40) {
+          const nextH = Math.ceil(h);
+          measuredRowHeightRef.current = nextH;
+          setMeasuredRowHeight(nextH);
+        }
       }
       const columns = Math.max(1, Math.floor((width + gap) / (minColumnWidth + gap)));
       const cardWidth = Math.max(minColumnWidth, (width - gap * (columns - 1)) / columns);
@@ -217,7 +228,7 @@ export function VirtualGrid<T>({
           : Math.ceil(cardWidth + footerHeightEstimate);
       const rowStride = itemH + gap;
       const totalRows = Math.ceil(items.length / columns);
-      const relScroll = Math.max(0, scrollTop - lastOffsetTop);
+      const relScroll = Math.max(0, scrollTop - offsetTop);
       const startRow = Math.max(0, Math.floor(relScroll / rowStride) - overscanRows);
       const visibleRows = Math.ceil(viewportH / rowStride) + overscanRows * 2;
       const endRow = Math.min(totalRows, startRow + Math.max(visibleRows, 4));
@@ -236,15 +247,21 @@ export function VirtualGrid<T>({
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        update(false);
+        update();
       });
     };
 
-    update(true);
+    update();
     scroller.addEventListener('scroll', onScroll, { passive: true });
-    const ro = new ResizeObserver(() => update(true));
+    const ro = new ResizeObserver(() => update());
     ro.observe(scroller);
     ro.observe(container);
+    if (scroller.firstElementChild && scroller.firstElementChild !== container) {
+      ro.observe(scroller.firstElementChild);
+    }
+    if (container.parentElement && container.parentElement !== scroller && container.parentElement !== scroller.firstElementChild) {
+      ro.observe(container.parentElement);
+    }
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId);

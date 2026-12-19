@@ -2,7 +2,7 @@ import { prefersReducedMotion } from '../../hooks/usePresence';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Disc3, Play } from 'lucide-react';
 import type { ArtworkMode } from '../../types/synapse';
-import { renderDitheredArtwork } from '../../services/artPipeline';
+import { releaseDitherUrl, renderDitheredArtwork, retainDitherUrl } from '../../services/artPipeline';
 import { isSynapseProtocolUrl, synapseUrl } from '../../services/platform';
 import { useThemeStore } from '../../stores/themeStore';
 
@@ -244,13 +244,6 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
 
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);
-  const handleImgError = useCallback(() => {
-    if (optimizedUrl && url && optimizedUrl !== url && failedOptimizedUrl !== optimizedUrl) {
-      setFailedOptimizedUrl(optimizedUrl);
-      return;
-    }
-    setImgError(true);
-  }, [optimizedUrl, url, failedOptimizedUrl]);
 
   // Synchronously guarantee stale art from a previous `url` is never painted
   const displaySrc = !activeSourceUrl
@@ -258,6 +251,20 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
     : rendered && rendered.sourceUrl === activeSourceUrl
       ? rendered.src
       : activeSourceUrl;
+
+  const handleImgError = useCallback(() => {
+    // If a cached dithered blob: URL failed (e.g. browser purge), fall back to the source URL
+    // rather than permanently latching broken-image state.
+    if (displaySrc && displaySrc.startsWith('blob:') && activeSourceUrl) {
+      setRendered({ sourceUrl: activeSourceUrl, src: activeSourceUrl });
+      return;
+    }
+    if (optimizedUrl && url && optimizedUrl !== url && failedOptimizedUrl !== optimizedUrl) {
+      setFailedOptimizedUrl(optimizedUrl);
+      return;
+    }
+    setImgError(true);
+  }, [displaySrc, activeSourceUrl, optimizedUrl, url, failedOptimizedUrl]);
 
   const isAlreadyLoaded = Boolean(displaySrc && loadedArtUrls.has(displaySrc));
 
@@ -270,6 +277,17 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
   const lastRevealedRef = useRef<string | null>(revealedSrc);
   const [underSrc, setUnderSrc] = useState<string | null>(null);
   const fadeArt = !prefersReducedMotion();
+
+  // Retain active blob: URLs while mounted so LRU eviction defers URL.revokeObjectURL
+  useEffect(() => {
+    retainDitherUrl(displaySrc);
+    return () => releaseDitherUrl(displaySrc);
+  }, [displaySrc]);
+
+  useEffect(() => {
+    retainDitherUrl(underSrc);
+    return () => releaseDitherUrl(underSrc);
+  }, [underSrc]);
 
   useLayoutEffect(() => {
     if (!displaySrc || displaySrc === lastRevealedRef.current) return;

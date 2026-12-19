@@ -895,10 +895,16 @@ impl Database {
                 }
                 let mut albums = Vec::new();
                 if let Ok(mut stmt) = conn.prepare_cached(
-                    "SELECT album_id, album_title, artist_name, artwork_url, release_year, track_count
-                     FROM local_albums
-                     WHERE LOWER(album_title) LIKE ?1 ESCAPE '\\'
-                        OR LOWER(artist_name) LIKE ?1 ESCAPE '\\'
+                    "SELECT la.album_id, la.album_title, la.artist_name, la.artwork_url, la.release_year, la.track_count
+                     FROM local_albums la
+                     WHERE la.album_id IN (
+                         SELECT DISTINCT lt.album_id
+                         FROM local_tracks lt
+                         WHERE LOWER(lt.album_title) LIKE ?1 ESCAPE '\\'
+                            OR LOWER(lt.artist_name) LIKE ?1 ESCAPE '\\'
+                            OR LOWER(COALESCE(lt.album_artist, '')) LIKE ?1 ESCAPE '\\'
+                         LIMIT 64
+                     )
                      LIMIT 24",
                 ) {
                     if let Ok(rows) = stmt.query_map([&pattern], |row| {
@@ -939,6 +945,7 @@ impl Database {
         }
 
         let fts_query = tokens.join(" ");
+        let fts_album_query = format!("{{artist_name album_title album_artist}} : ({fts_query})");
 
         let (raw_tracks, albums): (Vec<String>, Vec<AlbumSummary>) = {
             let conn = match self.read_conn() {
@@ -970,7 +977,7 @@ impl Database {
                  )
                  LIMIT 24",
             ) {
-                if let Ok(rows) = stmt.query_map([&fts_query], |row| {
+                if let Ok(rows) = stmt.query_map([&fts_album_query], |row| {
                     let album_id: String = row.get(0)?;
                     let title: String = row.get(1)?;
                     let artist_name: String = row.get(2)?;

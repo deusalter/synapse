@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useThemeStore } from '../../../stores/themeStore';
 import { prefersReducedMotion } from '../../../hooks/usePresence';
+import { ensureAllCatalogFonts } from '../../../services/fontCatalog';
 import {
   LYRIC_MOTION_PRESETS,
   LYRIC_TEXT_STYLES,
@@ -69,6 +70,9 @@ function stylePreview(id: LyricTextStyle, accent: string, secondary: string): Re
 }
 
 export const LyricsStudioSection: React.FC<LyricsStudioSectionProps> = ({ st, headerStyle }) => {
+  useEffect(() => {
+    ensureAllCatalogFonts();
+  }, []);
   const font = useLyricsPrefs((s) => s.font);
   const textStyle = useLyricsPrefs((s) => s.textStyle);
   const motion = useLyricsPrefs((s) => s.motion);

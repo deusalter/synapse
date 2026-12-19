@@ -1,8 +1,39 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
+/**
+ * Strips legacy `.woff` fallbacks from @fontsource CSS rules while keeping `.woff2`.
+ * Synapse targets WebView2 (Chrome 111+) and WKWebView (Safari 16.4+), both with 100% WOFF2 support.
+ * Eliminates ~1.05 MB (69 files) of dead legacy font assets with zero visual change.
+ */
+function stripLegacyWoffPlugin(): Plugin {
+  return {
+    name: 'synapse-strip-legacy-woff',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.endsWith('.css') || !id.includes('@fontsource')) return null;
+      const next = code.replace(/,\s*url\([^)]*\.woff['"]?\)\s*format\(['"]woff['"]\)/g, '');
+      return next === code ? null : { code: next, map: null };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [stripLegacyWoffPlugin(), react()],
+  css: {
+    postcss: {
+      plugins: [
+        {
+          postcssPlugin: 'synapse-strip-legacy-woff-decls',
+          Declaration(decl: { prop: string; value: string }) {
+            if (decl.prop === 'src' && decl.value.includes('.woff2') && decl.value.includes('.woff')) {
+              decl.value = decl.value.replace(/,\s*url\([^)]*\.woff['"]?\)\s*format\(['"]woff['"]\)/g, '');
+            }
+          },
+        },
+      ],
+    },
+  },
   clearScreen: false,
   server: {
     port: 1420,

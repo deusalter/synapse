@@ -17,7 +17,7 @@ import {
   useActivePaletteStore,
 } from '../../services/customPalette';
 import { ColorPicker } from './ColorPicker';
-import { fontsFor, type FontCategory } from '../../services/fontCatalog';
+import { ensureAllCatalogFonts, fontsFor, type FontCategory } from '../../services/fontCatalog';
 import {
   primaryFamily,
   resetThemeFonts,
@@ -512,6 +512,9 @@ const FontSlotPicker: React.FC<{
   onPick: (id: string | null) => void;
 }> = ({ slot, label, hint, selected, onPick }) => {
   const theme = useThemeStore((s) => s.theme);
+  useEffect(() => {
+    ensureAllCatalogFonts();
+  }, []);
   const options = useMemo(() => fontsFor(slot), [slot]);
   const themeStack = useMemo(() => themeDefaultStack(theme, slot), [theme, slot]);
   const themeFamily = useMemo(() => themeDefaultFont(theme, slot)?.name ?? primaryFamily(themeStack), [theme, slot, themeStack]);

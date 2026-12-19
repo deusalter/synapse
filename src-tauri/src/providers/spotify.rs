@@ -251,6 +251,7 @@ mod native {
             let drain_flag = self.drain_ring.clone();
             let clock = Arc::clone(&self.clock);
             let mut chain = crate::audio::eq::ProcessingChain::new(false);
+            let mut frac_us_rem: u64 = 0;
 
             // Real-time callback: zero allocations, zero blocking locks.
             let render: crate::audio::output::RenderFn = Box::new(move |data: &mut [f32], rate: u32| {
@@ -275,8 +276,14 @@ mod native {
                         data[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
                         chunk.commit_all();
                     }
+                    // Rational accumulation avoids ~4-10 ms/min integer truncation drift at 44.1/48 kHz
                     let taken_frames = (take / 2) as u64;
-                    let delta_us = (taken_frames * 1_000_000) / (rate.max(1) as u64);
+                    let rate_u64 = rate.max(1) as u64;
+                    let total_num = taken_frames
+                        .saturating_mul(1_000_000)
+                        .saturating_add(frac_us_rem);
+                    let delta_us = total_num / rate_u64;
+                    frac_us_rem = total_num % rate_u64;
                     clock.rendered_us.fetch_add(delta_us, Ordering::Relaxed);
                 }
                 let rem_frames = (consumer.slots() / 2) as u64;
@@ -314,6 +321,7 @@ mod native {
         fn release_output(&mut self) {
             self.host = None;
             self.producer = None;
+            self.clock.ring_queued_ms.store(0, Ordering::Relaxed);
         }
     }
 
@@ -330,6 +338,7 @@ mod native {
         fn stop(&mut self) -> SinkResult<()> {
             self.active.store(false, Ordering::Release);
             self.drain_ring.store(true, Ordering::Release);
+            self.clock.ring_queued_ms.store(0, Ordering::Relaxed);
             // Shared mode stays warm across track switches (<1 ms restart); exclusive mode
             // releases the device so local playback and other apps can use it.
             if self.host.as_ref().is_some_and(|h| h.is_exclusive()) {

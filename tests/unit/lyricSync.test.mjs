@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PlaybackClock } from '../../src/services/playbackClock.ts';
+import { SeekReconciler } from '../../src/services/seekReconcile.ts';
 import { buildTimeline } from '../../src/components/fullscreen/lyricTimeline.ts';
 
 test('PlaybackClock corrects negative drift monotonically without snapping backwards', () => {
@@ -136,4 +137,71 @@ test('buildTimeline adapts synthetic word tempo to song speed and handles CJK sc
   assert.equal(realTimed[0].realWords, true);
   assert.equal(realTimed[0].groups[1].syllables[0].startMs, 1450);
   assert.equal(realTimed[0].vocalEndMs, 2300);
+});
+
+test('PlaybackClock does not add stale IPC delay when clockMonoMs repeats (optimistic seek / volume update)', () => {
+  const clock = new PlaybackClock();
+  // Baseline ticks establish minOffset = 6ms
+  clock.onSnapshot(
+    { positionMs: 10_000, isPlaying: true, isBuffering: false, trackId: 't1', clockMonoMs: 1000 },
+    1006
+  );
+  clock.onSnapshot(
+    { positionMs: 10_100, isPlaying: true, isBuffering: false, trackId: 't1', clockMonoMs: 1100 },
+    1106
+  );
+
+  // 220ms later, an optimistic store update arrives with new position 60_000 but SAME clockMonoMs=1100
+  clock.onSnapshot(
+    { positionMs: 60_000, isPlaying: true, isBuffering: false, trackId: 't1', clockMonoMs: 1100 },
+    1326
+  );
+  // Must NOT jump to 60_220ms!
+  assert.equal(clock.sample(1326), 60_000);
+});
+
+test('SeekReconciler clears immediately on coarse seekSeq ack and clears clockMonoMs on pre-seek overrides', () => {
+  const rec = new SeekReconciler();
+  rec.arm('tr1', 60_000, 1000, 3);
+
+  // Stale pre-seek tick (seekSeq still 3) is overridden to expected position AND clockMonoMs cleared
+  const stale = {
+    positionMs: 12_000,
+    isPlaying: true,
+    currentTrack: { id: 'tr1' },
+    clockMonoMs: 950,
+    seekSeq: 3,
+  };
+  rec.reconcile(stale, 1040);
+  assert.equal(stale.positionMs, 60_040);
+  assert.equal(stale.clockMonoMs, undefined);
+  assert.equal(rec.isArmed(), true);
+
+  // Coarse MP3 seek lands +520ms away at 60_520ms with incremented seekSeq=4 -> settles immediately!
+  const coarseAck = {
+    positionMs: 60_520,
+    isPlaying: true,
+    currentTrack: { id: 'tr1' },
+    clockMonoMs: 1055,
+    seekSeq: 4,
+  };
+  rec.reconcile(coarseAck, 1060);
+  assert.equal(coarseAck.positionMs, 60_520);
+  assert.equal(coarseAck.clockMonoMs, 1055);
+  assert.equal(rec.isArmed(), false);
+});
+
+test('PlaybackClock handles gapless track handoff without jumping ahead when fresh clockMonoMs arrives', () => {
+  const clock = new PlaybackClock();
+  clock.onSnapshot(
+    { positionMs: 180_000, isPlaying: true, isBuffering: false, trackId: 't1', clockMonoMs: 5000 },
+    5005
+  );
+  // Gapless handoff 200ms later emits Track 2 with fresh clockMonoMs=5200
+  clock.onSnapshot(
+    { positionMs: 0, isPlaying: true, isBuffering: false, trackId: 't2', clockMonoMs: 5200 },
+    5205
+  );
+  // Must start at 0ms (not +200ms!)
+  assert.equal(clock.sample(5205), 0);
 });

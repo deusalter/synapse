@@ -1,40 +1,42 @@
-//! Audio-Based Vocal Onset & Forced Lyrics Alignment Engine (V3)
+//! Audio-Based Vocal Onset & Forced Lyrics Alignment Engine (V5 — Streaming Centered STFT)
 //!
 //! Legitimately analyzes local audio files (and in-memory decoded streams) via `symphonia`
 //! and `realfft` to verify and automatically correct inaccurate provider timestamps:
 //!
-//! 1. **Per-Bin Formant-Band Center Vocal Isolation (420–3500 Hz, 10 ms hop)**:
-//!    - Decimates stereo PCM toward ~16 kHz and computes 512-pt Hann `realfft` of Mid/Side.
-//!    - Focuses on the `420–3500 Hz` vocal formant band (above low-mid guitar/bass/pad roots
-//!      at 150–400 Hz) using per-bin log-weighted center-excess `max(0, |M(k)| - 1.05*|S(k)|)`
-//!      (with automatic mono fallback when track stereo width is narrow) so no single loud
-//!      low-mid instrument harmonic can swamp buried `-7 dB` vocals.
-//!    - Applies a 70 ms symmetric median filter (erasing 20–35 ms snare spikes with zero phase
-//!      shift) to produce normalized `activity[k]` and zero-phase step-edge `onset[k]`.
+//! 1. **Streaming Packet-Level Decimation & Centered STFT (< 2 MB peak RAM, any sample rate)**:
+//!    - Decimates stereo PCM toward ~16 kHz incrementally per decoded packet (never buffering
+//!      full-rate PCM in memory — >200× lower RAM than full-track buffering).
+//!    - Caps analysis by decoded audio duration (`<= 600 s`) rather than a hardcoded sample
+//!      count, preventing truncation on 96 kHz / 192 kHz hi-res audio.
+//!    - Centers every 512-pt Hann STFT frame `h` symmetrically at exact time `h * 10 ms`
+//!      (zero-padded by `FFT_SIZE / 2` on both ends), eliminating the 16 ms half-window bias.
+//!    - Isolates center-panned lead vocals across the `420–3500 Hz` formant band using
+//!      per-bin sub-linear excess `max(0, |M(k)| - 1.05*|S(k)|).sqrt()` (with automatic mono
+//!      fallback for mono masters), followed by a 70 ms zero-phase median filter and strictly
+//!      symmetric step-edge onset detector.
 //!
 //! 2. **Stage 1 — Coarse-to-Fine Full-Track NCC + Precision Onset Lock**:
 //!    - **Coarse**: Exact O(lines) full-track Pearson Normalized Cross-Correlation `r_occ(lag)`
 //!      between `activity[0..N]` and continuous lyric occupancy `L[0..N]` over `[-4000, +4000] ms`.
-//!      Breaks periodicity (eliminating adjacent-line jumps), penalizes out-of-bounds shifts,
-//!      and is invariant to `±500 ms` 1-second quantization noise.
-//!    - **Fine (non-quantized)**: Searches `coarse_lag ± 500 ms` with `0.88 * onset + 0.12 * occ`
-//!      + parabolic sub-frame interpolation, locking directly onto exact vocal entrance edges
-//!      with zero phrase-duration mismatch bias.
-//!    - **Linear Speed Drift**: Verifies split-half alignment and estimates linear tempo scale
-//!      `t' = scale * t + offset` (`|scale - 1| <= 1.5%`) when both halves diverge linearly.
+//!    - **Fine (non-quantized)**: Searches `coarse_lag ± 550 ms` with `0.88 * onset + 0.12 * occ`
+//!      + parabolic sub-frame interpolation, locking directly onto centered vocal entrance edges.
+//!    - **Linear Speed Drift**: Split-half verification + linear tempo scale (`|scale - 1| <= 1.5%`).
 //!    - **Strict No-Harm & Wrong-Audio Guard**: Requires absolute occupancy correlation floor,
-//!      peak z-score, split-half positive correlation & agreement, and onset contrast.
+//!      peak z-score, split-half positive correlation & agreement, onset contrast, and post-drift
+//!      per-line onset inlier ratio (`>= 55%`).
 //!
 //! 3. **Stage 2 — Monotonic Viterbi DP Phrase-Entrance Refinement (1-Second Quantized LRC)**:
-//!    - After Stage 1 removes global offset via quantization-invariant `r_occ`, searches `±720 ms`
+//!    - After Stage 1 removes global offset via quantization-invariant `r_occ`, searches `±700 ms`
 //!      around each line at 10 ms steps, weighting vocal onset edges by pre-onset silence
 //!      `(1 - pre_activity)` so every rounded line snaps cleanly to its true phrase entrance.
 
 use std::f32::consts::PI;
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use realfft::RealFftPlanner;
+use realfft::{RealFftPlanner, RealToComplex};
+use std::sync::Arc;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -48,22 +50,19 @@ use crate::models::{LyricLine, LyricsDocument};
 
 const HOP_MS: usize = 10; // 100 Hz feature frame rate
 const FFT_SIZE: usize = 512; // 32 ms @ 16 kHz
-/// Vocal attack-swell + STFT center alignment compensation:
-/// A vocal onset at `t_true` swells across ~25–35 ms so its step-edge peak `onset[k]` occurs
-/// ~20 ms after `t_true`; evaluating `onset` at `(t + offset + 20) / 10` locks `t + offset`
-/// onto the true leading edge `t_true` with zero systematic late bias!
-const ONSET_SWELL_LEAD_MS: f64 = 20.0;
+const FFT_HALF: usize = FFT_SIZE / 2;
+const MAX_DURATION_SECS: f64 = 600.0; // Cap decoded analysis at 10 minutes at ANY sample rate
 const MAX_LAG_MS: i32 = 4_000;
-const MIN_APPLY_OFFSET_MS: f32 = 55.0;
+const MIN_APPLY_OFFSET_MS: f32 = 65.0;
 const MAX_DRIFT_RATIO: f64 = 0.015; // ±1.5% speed drift bound
 
 /// Compact 100 Hz vocal acoustic profile extracted from stereo audio.
 #[derive(Debug, Clone)]
 pub struct VocalProfile {
     pub hop_ms: usize,
-    /// Normalized vocal activity in `[0.0, 1.0]` per 10 ms frame.
+    /// Normalized vocal activity in `[0.0, 1.0]` per 10 ms frame (centered at `k * hop_ms`).
     pub activity: Vec<f32>,
-    /// Positive vocal phrase onset strength in `[0.0, 1.0]` per 10 ms frame.
+    /// Positive vocal phrase onset strength in `[0.0, 1.0]` per 10 ms frame (centered at `k * hop_ms`).
     pub onset: Vec<f32>,
 }
 
@@ -97,200 +96,307 @@ impl Default for AlignmentReport {
     }
 }
 
+/// Streaming, low-memory centered-STFT vocal feature extractor.
+/// Decimates packets incrementally into a tiny ring buffer and computes 100 Hz spectral
+/// features on the fly, keeping peak RAM < 2 MB regardless of track length or sample rate.
+struct StreamingVocalExtractor {
+    decim: usize,
+    inv_dec: f32,
+    hop_samples: usize,
+    voc_lo: usize,
+    voc_hi: usize,
+    high_lo: usize,
+    high_hi: usize,
+    win: [f32; FFT_SIZE],
+    fft: Arc<dyn RealToComplex<f32>>,
+    in_m: Vec<f32>,
+    out_m: Vec<realfft::num_complex::Complex<f32>>,
+    in_s: Vec<f32>,
+    out_s: Vec<realfft::num_complex::Complex<f32>>,
+    scratch: Vec<realfft::num_complex::Complex<f32>>,
+
+    // Fractional decimation accumulator carried cleanly across packet boundaries
+    acc_m: f32,
+    acc_s: f32,
+    acc_cnt: usize,
+
+    // Rolling decimated buffer (starts pre-padded with FFT_HALF zeros so frame h is centered at h*hop)
+    mid_buf: Vec<f32>,
+    side_buf: Vec<f32>,
+    read_pos: usize,
+    total_dec_samples: usize,
+
+    // Compact 100 Hz spectral summaries (~1.6 KB/sec)
+    center_mag: Vec<f32>,
+    mono_mag: Vec<f32>,
+    side_mag: Vec<f32>,
+    high_pow: Vec<f32>,
+}
+
+impl StreamingVocalExtractor {
+    fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8_000);
+        let decim = (sr / 16_000).max(1) as usize;
+        let eff_sr = sr as f32 / decim as f32;
+        let hop_samples = ((eff_sr * HOP_MS as f32) / 1000.0).round().max(1.0) as usize;
+
+        let mut win = [0.0_f32; FFT_SIZE];
+        for (n, w) in win.iter_mut().enumerate() {
+            *w = 0.5 * (1.0 - (2.0 * PI * n as f32 / (FFT_SIZE - 1) as f32).cos());
+        }
+
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(FFT_SIZE);
+        let in_m = fft.make_input_vec();
+        let out_m = fft.make_output_vec();
+        let in_s = fft.make_input_vec();
+        let out_s = fft.make_output_vec();
+        let scratch = fft.make_scratch_vec();
+
+        let bin_hz = eff_sr / FFT_SIZE as f32;
+        let voc_lo = ((420.0 / bin_hz).floor() as usize).max(1);
+        let voc_hi = ((3500.0 / bin_hz).ceil() as usize).min(FFT_SIZE / 2);
+        let high_lo = ((4600.0 / bin_hz).floor() as usize).max(voc_hi);
+        let high_hi = ((7400.0 / bin_hz).ceil() as usize).min(FFT_SIZE / 2);
+
+        // Pre-pad left by FFT_HALF zeros so frame h analyzes [h*hop - FFT_HALF .. h*hop + FFT_HALF),
+        // placing its Hann window center at EXACTLY h * hop_samples (h * 10.0 ms)!
+        let mut mid_buf = Vec::with_capacity(8192);
+        let mut side_buf = Vec::with_capacity(8192);
+        mid_buf.resize(FFT_HALF, 0.0);
+        side_buf.resize(FFT_HALF, 0.0);
+
+        Self {
+            decim,
+            inv_dec: 1.0 / decim as f32,
+            hop_samples,
+            voc_lo,
+            voc_hi,
+            high_lo,
+            high_hi,
+            win,
+            fft,
+            in_m,
+            out_m,
+            in_s,
+            out_s,
+            scratch,
+            acc_m: 0.0,
+            acc_s: 0.0,
+            acc_cnt: 0,
+            mid_buf,
+            side_buf,
+            read_pos: 0,
+            total_dec_samples: 0,
+            center_mag: Vec::with_capacity(24_000),
+            mono_mag: Vec::with_capacity(24_000),
+            side_mag: Vec::with_capacity(24_000),
+            high_pow: Vec::with_capacity(24_000),
+        }
+    }
+
+    #[inline]
+    fn push_frame_lr(&mut self, l: f32, r: f32) {
+        self.acc_m += 0.5 * (l + r);
+        self.acc_s += 0.5 * (l - r);
+        self.acc_cnt += 1;
+        if self.acc_cnt >= self.decim {
+            self.mid_buf.push(self.acc_m * self.inv_dec);
+            self.side_buf.push(self.acc_s * self.inv_dec);
+            self.total_dec_samples += 1;
+            self.acc_m = 0.0;
+            self.acc_s = 0.0;
+            self.acc_cnt = 0;
+        }
+    }
+
+    fn push_interleaved(&mut self, samples: &[f32], channels: usize) {
+        let ch = channels.max(1);
+        match ch {
+            1 => {
+                for &m in samples {
+                    self.push_frame_lr(m, m);
+                }
+            }
+            2 => {
+                for fr in samples.chunks_exact(2) {
+                    self.push_frame_lr(fr[0], fr[1]);
+                }
+            }
+            c => {
+                for fr in samples.chunks_exact(c) {
+                    self.push_frame_lr(fr[0], fr[1]);
+                }
+            }
+        }
+        self.drain_ready_hops();
+    }
+
+    fn drain_ready_hops(&mut self) {
+        while self.read_pos + FFT_SIZE <= self.mid_buf.len() {
+            let start = self.read_pos;
+            for i in 0..FFT_SIZE {
+                let w = self.win[i];
+                self.in_m[i] = self.mid_buf[start + i] * w;
+                self.in_s[i] = self.side_buf[start + i] * w;
+            }
+            let _ = self
+                .fft
+                .process_with_scratch(&mut self.in_m, &mut self.out_m, &mut self.scratch);
+            let _ = self
+                .fft
+                .process_with_scratch(&mut self.in_s, &mut self.out_s, &mut self.scratch);
+
+            let mut c_sum = 0.0_f32;
+            let mut m_sum = 0.0_f32;
+            let mut s_sum = 0.0_f32;
+            let mut h_e = 0.0_f32;
+
+            for k in self.voc_lo..=self.voc_hi {
+                let mm = self.out_m[k].norm();
+                let ms = self.out_s[k].norm();
+                let excess = (mm - 1.05 * ms).max(0.0);
+                c_sum += excess.sqrt();
+                m_sum += mm.sqrt();
+                s_sum += ms.sqrt();
+            }
+            for k in self.high_lo..=self.high_hi {
+                h_e += self.out_m[k].norm_sqr();
+            }
+
+            self.center_mag.push(c_sum);
+            self.mono_mag.push(m_sum);
+            self.side_mag.push(s_sum);
+            self.high_pow.push(h_e);
+
+            self.read_pos += self.hop_samples;
+        }
+
+        // Periodically compact consumed prefix so rolling buffers stay tiny (< 32 KB)
+        if self.read_pos >= 4096 {
+            self.mid_buf.drain(..self.read_pos);
+            self.side_buf.drain(..self.read_pos);
+            self.read_pos = 0;
+        }
+    }
+
+    fn finish(mut self) -> VocalProfile {
+        if self.total_dec_samples < FFT_SIZE {
+            return VocalProfile {
+                hop_ms: HOP_MS,
+                activity: Vec::new(),
+                onset: Vec::new(),
+            };
+        }
+        // Right-pad by FFT_HALF zeros so trailing centered frames up to EOF are emitted
+        self.mid_buf.resize(self.mid_buf.len() + FFT_HALF, 0.0);
+        self.side_buf.resize(self.side_buf.len() + FFT_HALF, 0.0);
+        self.drain_ready_hops();
+
+        let n = self.center_mag.len();
+        if n < 20 {
+            return VocalProfile {
+                hop_ms: HOP_MS,
+                activity: Vec::new(),
+                onset: Vec::new(),
+            };
+        }
+
+        // Adaptive stereo/mono blend (pure mono tracks seamlessly use mono formant energy)
+        let med_m = percentile(&self.mono_mag, 50).max(1e-6);
+        let med_s = percentile(&self.side_mag, 50);
+        let stereo_ratio = (med_s / med_m).clamp(0.0, 2.0);
+        let center_w = ((stereo_ratio - 0.08) / 0.20).clamp(0.0, 0.94);
+
+        let med_hi = percentile(&self.high_pow, 50).max(1e-6);
+        let mut raw_voc = Vec::with_capacity(n);
+        for i in 0..n {
+            let v = center_w * self.center_mag[i] + (1.0 - center_w) * self.mono_mag[i];
+            let hi_spike = (self.high_pow[i] / (med_hi * 4.0) - 1.0).max(0.0);
+            let guard = 1.0 / (1.0 + 0.35 * hi_spike);
+            raw_voc.push(v * guard);
+        }
+
+        // Log-compress relative to track's robust 20th-percentile backing floor
+        let p20 = percentile(&raw_voc, 20).max(1e-5);
+        let p92 = percentile(&raw_voc, 92).max(p20 * 1.15);
+        let denom = (p92 / p20).ln().max(0.12);
+
+        let log_norm: Vec<f32> = raw_voc
+            .iter()
+            .map(|&v| ((v.max(p20 * 0.6) / p20).ln() / denom).clamp(0.0, 1.5))
+            .collect();
+
+        // 7-frame (70 ms) symmetric median filter erases 20–35 ms snare hits completely
+        // with ZERO phase shift on vocal phrase onset edges!
+        let mut med = vec![0.0_f32; n];
+        let mut win7 = [0.0_f32; 7];
+        for i in 0..n {
+            for j in 0..7 {
+                let idx = (i + j).saturating_sub(3).min(n - 1);
+                win7[j] = log_norm[idx];
+            }
+            win7.sort_by(|a, b| a.total_cmp(b));
+            med[i] = win7[3];
+        }
+
+        // Normalize activity to [0, 1] using robust 12th..95th percentiles
+        let lo = percentile(&med, 12);
+        let hi = percentile(&med, 95).max(lo + 0.06);
+        let activity: Vec<f32> = med
+            .iter()
+            .map(|&v| ((v - lo) / (hi - lo)).clamp(0.0, 1.0))
+            .collect();
+
+        // Strictly symmetric step-edge onset detector centered at exact frame i:
+        // pre = [i-6..i) (midpoint i-3.5) vs post = [i+1..i+7) (midpoint i+3.5) -> zero phase bias!
+        let mut raw_onset = vec![0.0_f32; n];
+        for i in 0..n {
+            let pre_start = i.saturating_sub(6);
+            let pre_mean = if i > pre_start {
+                activity[pre_start..i].iter().sum::<f32>() / (i - pre_start) as f32
+            } else {
+                activity[0]
+            };
+            let post_start = (i + 1).min(n);
+            let post_end = (i + 7).min(n);
+            let post_mean = if post_end > post_start {
+                activity[post_start..post_end].iter().sum::<f32>()
+                    / (post_end - post_start) as f32
+            } else {
+                activity[n - 1]
+            };
+            let edge = (post_mean - pre_mean).max(0.0);
+            let silence_boost = 0.50 + 0.50 * (1.0 - pre_mean);
+            raw_onset[i] = edge * silence_boost;
+        }
+
+        let p99_onset = percentile(&raw_onset, 99).max(1e-4);
+        let onset: Vec<f32> = raw_onset
+            .into_iter()
+            .map(|v| (v / p99_onset).clamp(0.0, 1.0))
+            .collect();
+
+        VocalProfile {
+            hop_ms: HOP_MS,
+            activity,
+            onset,
+        }
+    }
+}
+
 /// Extracts a 100 Hz vocal activity & vocal onset profile from interleaved stereo `f32` PCM.
 pub fn extract_vocal_profile_from_pcm(stereo_pcm: &[f32], sample_rate: u32) -> VocalProfile {
-    let sr = sample_rate.max(8_000);
-    let total_frames = stereo_pcm.len() / 2;
-    if total_frames < 512 {
+    if stereo_pcm.len() / 2 < FFT_SIZE {
         return VocalProfile {
             hop_ms: HOP_MS,
             activity: Vec::new(),
             onset: Vec::new(),
         };
     }
-
-    // Integer decimation toward ~16 kHz (preserves 0–8 kHz vocal formants at 3x lower CPU)
-    let decim = (sr / 16_000).max(1) as usize;
-    let eff_sr = sr as f32 / decim as f32;
-    let dec_len = total_frames / decim;
-    let mut mid = Vec::with_capacity(dec_len);
-    let mut side = Vec::with_capacity(dec_len);
-    let inv_dec = 1.0 / decim as f32;
-
-    for i in 0..dec_len {
-        let base = i * decim * 2;
-        let (mut m_acc, mut s_acc) = (0.0_f32, 0.0_f32);
-        for d in 0..decim {
-            let l = stereo_pcm[base + d * 2];
-            let r = stereo_pcm[base + d * 2 + 1];
-            m_acc += 0.5 * (l + r);
-            s_acc += 0.5 * (l - r);
-        }
-        mid.push(m_acc * inv_dec);
-        side.push(s_acc * inv_dec);
-    }
-
-    let hop_samples = ((eff_sr * HOP_MS as f32) / 1000.0).round().max(1.0) as usize;
-    let num_hops = dec_len.saturating_sub(FFT_SIZE) / hop_samples + 1;
-    if num_hops < 20 {
-        return VocalProfile {
-            hop_ms: HOP_MS,
-            activity: Vec::new(),
-            onset: Vec::new(),
-        };
-    }
-
-    let mut win = [0.0_f32; FFT_SIZE];
-    for (n, w) in win.iter_mut().enumerate() {
-        *w = 0.5 * (1.0 - (2.0 * PI * n as f32 / (FFT_SIZE - 1) as f32).cos());
-    }
-
-    let mut planner = RealFftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(FFT_SIZE);
-    let mut in_m = fft.make_input_vec();
-    let mut out_m = fft.make_output_vec();
-    let mut in_s = fft.make_input_vec();
-    let mut out_s = fft.make_output_vec();
-    let mut scratch = fft.make_scratch_vec();
-
-    let bin_hz = eff_sr / FFT_SIZE as f32;
-    // Focus strictly on vocal formant region (420–3500 Hz), cleanly above bass/guitar root fundamentals
-    let voc_lo = ((420.0 / bin_hz).floor() as usize).max(1);
-    let voc_hi = ((3500.0 / bin_hz).ceil() as usize).min(FFT_SIZE / 2);
-    let high_lo = ((4600.0 / bin_hz).floor() as usize).max(voc_hi);
-    let high_hi = ((7400.0 / bin_hz).ceil() as usize).min(FFT_SIZE / 2);
-
-    let mut center_mag = Vec::with_capacity(num_hops);
-    let mut mono_mag = Vec::with_capacity(num_hops);
-    let mut side_mag = Vec::with_capacity(num_hops);
-    let mut high_pow = Vec::with_capacity(num_hops);
-
-    for h in 0..num_hops {
-        let start = h * hop_samples;
-        if start + FFT_SIZE > dec_len {
-            break;
-        }
-        for i in 0..FFT_SIZE {
-            let w = win[i];
-            in_m[i] = mid[start + i] * w;
-            in_s[i] = side[start + i] * w;
-        }
-        let _ = fft.process_with_scratch(&mut in_m, &mut out_m, &mut scratch);
-        let _ = fft.process_with_scratch(&mut in_s, &mut out_s, &mut scratch);
-
-        let mut c_sum = 0.0_f32;
-        let mut m_sum = 0.0_f32;
-        let mut s_sum = 0.0_f32;
-        let mut h_e = 0.0_f32;
-
-        // Per-bin compressed center excess: prevents any single loud low-mid guitar harmonic
-        // from swamping the ~100 vocal formant bins (crucial for -7 dB shoegaze & metal!).
-        for k in voc_lo..=voc_hi {
-            let mm = out_m[k].norm();
-            let ms = out_s[k].norm();
-            let excess = (mm - 1.05 * ms).max(0.0);
-            // Sub-linear bin compression (sqrt) balances all vocal formants F1–F4 equally
-            c_sum += excess.sqrt();
-            m_sum += mm.sqrt();
-            s_sum += ms.sqrt();
-        }
-        for k in high_lo..=high_hi {
-            h_e += out_m[k].norm_sqr();
-        }
-
-        center_mag.push(c_sum);
-        mono_mag.push(m_sum);
-        side_mag.push(s_sum);
-        high_pow.push(h_e);
-    }
-
-    let n = center_mag.len();
-    if n < 20 {
-        return VocalProfile {
-            hop_ms: HOP_MS,
-            activity: Vec::new(),
-            onset: Vec::new(),
-        };
-    }
-
-    // Adaptive stereo/mono blend (pure mono tracks seamlessly use mono formant energy)
-    let med_m = percentile(&mono_mag, 50).max(1e-6);
-    let med_s = percentile(&side_mag, 50);
-    let stereo_ratio = (med_s / med_m).clamp(0.0, 2.0);
-    let center_w = ((stereo_ratio - 0.08) / 0.20).clamp(0.0, 0.94);
-
-    let med_hi = percentile(&high_pow, 50).max(1e-6);
-    let mut raw_voc = Vec::with_capacity(n);
-    for i in 0..n {
-        let v = center_w * center_mag[i] + (1.0 - center_w) * mono_mag[i];
-        // Suppress brief broadband snare bursts without crushing sustained screamed vocals
-        let hi_spike = (high_pow[i] / (med_hi * 4.0) - 1.0).max(0.0);
-        let guard = 1.0 / (1.0 + 0.35 * hi_spike);
-        raw_voc.push(v * guard);
-    }
-
-    // Log-compress relative to track's robust 20th-percentile backing floor
-    let p20 = percentile(&raw_voc, 20).max(1e-5);
-    let p92 = percentile(&raw_voc, 92).max(p20 * 1.15);
-    let denom = (p92 / p20).ln().max(0.12);
-
-    let log_norm: Vec<f32> = raw_voc
-        .iter()
-        .map(|&v| ((v.max(p20 * 0.6) / p20).ln() / denom).clamp(0.0, 1.5))
-        .collect();
-
-    // 7-frame (70 ms) symmetric median filter erases 20–35 ms snare hits completely
-    // with ZERO phase shift on vocal phrase onset edges!
-    let mut med = vec![0.0_f32; n];
-    let mut win7 = [0.0_f32; 7];
-    for i in 0..n {
-        for j in 0..7 {
-            let idx = (i + j).saturating_sub(3).min(n - 1);
-            win7[j] = log_norm[idx];
-        }
-        win7.sort_by(|a, b| a.total_cmp(b));
-        med[i] = win7[3];
-    }
-
-    // Normalize activity to [0, 1] using robust 12th..95th percentiles
-    let lo = percentile(&med, 12);
-    let hi = percentile(&med, 95).max(lo + 0.06);
-    let activity: Vec<f32> = med
-        .iter()
-        .map(|&v| ((v - lo) / (hi - lo)).clamp(0.0, 1.0))
-        .collect();
-
-    // Zero-phase symmetric step-edge onset detector: mean([i..i+6]) - mean([i-6..i])
-    let mut raw_onset = vec![0.0_f32; n];
-    for i in 0..n {
-        let pre_start = i.saturating_sub(6);
-        let pre_mean = if i > pre_start {
-            activity[pre_start..i].iter().sum::<f32>() / (i - pre_start) as f32
-        } else {
-            activity[0]
-        };
-        let post_end = (i + 6).min(n);
-        let post_mean = if post_end > i {
-            activity[i..post_end].iter().sum::<f32>() / (post_end - i) as f32
-        } else {
-            activity[n - 1]
-        };
-        let edge = (post_mean - pre_mean).max(0.0);
-        let silence_boost = 0.50 + 0.50 * (1.0 - pre_mean);
-        raw_onset[i] = edge * silence_boost;
-    }
-
-    let p99_onset = percentile(&raw_onset, 99).max(1e-4);
-    let onset: Vec<f32> = raw_onset
-        .into_iter()
-        .map(|v| (v / p99_onset).clamp(0.0, 1.0))
-        .collect();
-
-    VocalProfile {
-        hop_ms: HOP_MS,
-        activity,
-        onset,
-    }
+    let mut ext = StreamingVocalExtractor::new(sample_rate);
+    ext.push_interleaved(stereo_pcm, 2);
+    ext.finish()
 }
 
 fn percentile(vals: &[f32], pct: usize) -> f32 {
@@ -305,12 +411,20 @@ fn percentile(vals: &[f32], pct: usize) -> f32 {
 
 /// Decodes a local audio file via `symphonia` and extracts its 100 Hz vocal profile.
 pub fn extract_vocal_profile_from_file(path: &Path) -> Result<VocalProfile, String> {
+    extract_vocal_profile_from_file_cancellable(path, None)
+}
+
+/// Decodes a local audio file via `symphonia` with optional cooperative cancellation.
+pub fn extract_vocal_profile_from_file_cancellable(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<VocalProfile, String> {
     let file = File::open(path).map_err(|e| format!("open audio: {e}"))?;
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(&ext.to_ascii_lowercase());
     }
-    extract_vocal_profile_from_source(Box::new(file), hint)
+    extract_vocal_profile_from_source_cancellable(Box::new(file), hint, cancel)
 }
 
 /// Decodes an arbitrary `symphonia::MediaSource` (file or in-memory bytes) into a vocal profile.
@@ -318,9 +432,25 @@ pub fn extract_vocal_profile_from_source(
     source: Box<dyn MediaSource>,
     hint: Hint,
 ) -> Result<VocalProfile, String> {
+    extract_vocal_profile_from_source_cancellable(source, hint, None)
+}
+
+/// Streaming packet-by-packet decoder into `StreamingVocalExtractor`.
+/// Caps decoded duration at `MAX_DURATION_SECS` (600 s) at ANY sample rate (44.1 / 48 / 96 / 192 kHz)
+/// and checks `cancel` on every packet so track skipping aborts immediately.
+pub fn extract_vocal_profile_from_source_cancellable(
+    source: Box<dyn MediaSource>,
+    hint: Hint,
+    cancel: Option<&AtomicBool>,
+) -> Result<VocalProfile, String> {
     let mss = MediaSourceStream::new(source, Default::default());
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(|e| format!("probe: {e}"))?;
     let mut format = probed.format;
     let track = format
@@ -333,13 +463,15 @@ pub fn extract_vocal_profile_from_source(
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| format!("codec: {e}"))?;
 
-    let mut sr = track.codec_params.sample_rate.unwrap_or(44_100);
     let mut sbuf: Option<SampleBuffer<f32>> = None;
-    let max_samples = 10 * 60 * 48_000 * 2usize;
-    let mut stereo: Vec<f32> = Vec::with_capacity(44_100 * 60);
+    let mut extractor: Option<StreamingVocalExtractor> = None;
+    let mut decoded_secs: f64 = 0.0;
 
     loop {
-        if stereo.len() >= max_samples {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("cancelled".to_string());
+        }
+        if decoded_secs >= MAX_DURATION_SECS {
             break;
         }
         let packet = match format.next_packet() {
@@ -362,49 +494,56 @@ pub fn extract_vocal_profile_from_source(
             }
             Err(_) => break,
         };
-        append_stereo(decoded, &mut sbuf, &mut sr, &mut stereo);
+        feed_decoded_packet(decoded, &mut sbuf, &mut extractor, &mut decoded_secs);
     }
 
-    Ok(extract_vocal_profile_from_pcm(&stereo, sr))
+    Ok(match extractor {
+        Some(ext) => ext.finish(),
+        None => VocalProfile {
+            hop_ms: HOP_MS,
+            activity: Vec::new(),
+            onset: Vec::new(),
+        },
+    })
 }
 
-fn append_stereo(
+fn feed_decoded_packet(
     decoded: AudioBufferRef<'_>,
     sbuf: &mut Option<SampleBuffer<f32>>,
-    sr: &mut u32,
-    out: &mut Vec<f32>,
+    extractor: &mut Option<StreamingVocalExtractor>,
+    decoded_secs: &mut f64,
 ) {
     let spec = *decoded.spec();
-    *sr = spec.rate.max(8_000);
+    let sr = spec.rate.max(8_000);
     let ch = spec.channels.count().max(1);
-    let needed = decoded.frames() * ch;
+    let frames = decoded.frames();
+    if frames == 0 {
+        return;
+    }
+
+    let needed = frames * ch;
     let realloc = sbuf.as_ref().map_or(true, |b| b.capacity() < needed);
     if realloc {
         *sbuf = Some(SampleBuffer::<f32>::new(
-            decoded.capacity().max(decoded.frames()) as u64,
+            decoded.capacity().max(frames) as u64,
             spec,
         ));
     }
     let buf = sbuf.as_mut().unwrap();
     buf.copy_interleaved_ref(decoded);
     let samples = buf.samples();
-    let frames = samples.len() / ch;
-    out.reserve(frames * 2);
-    match ch {
-        1 => {
-            for &m in &samples[..frames] {
-                out.push(m);
-                out.push(m);
-            }
-        }
-        2 => out.extend_from_slice(&samples[..frames * 2]),
-        c => {
-            for fr in samples.chunks_exact(c) {
-                out.push(fr[0]);
-                out.push(fr[1]);
-            }
-        }
+
+    // Respect exact 600-second duration cap at any sample rate (44.1 / 48 / 96 / 192 kHz)
+    let remaining_secs = (MAX_DURATION_SECS - *decoded_secs).max(0.0);
+    let max_frames = (remaining_secs * sr as f64).ceil() as usize;
+    let take_frames = frames.min(max_frames);
+    if take_frames == 0 {
+        return;
     }
+
+    let ext = extractor.get_or_insert_with(|| StreamingVocalExtractor::new(sr));
+    ext.push_interleaved(&samples[..take_frames * ch], ch);
+    *decoded_secs += take_frames as f64 / sr as f64;
 }
 
 /// Precomputed lyric spans in ms using song-adaptive phrase duration estimation.
@@ -414,8 +553,6 @@ struct LyricSpan {
 }
 
 fn build_lyric_spans(lines: &[LyricLine]) -> Vec<LyricSpan> {
-    // Estimate typical inter-line window (median of non-interlude windows) so slow ballads
-    // and ambient tracks get appropriately longer occupancy spans instead of a tight char cap!
     let mut windows: Vec<u64> = Vec::new();
     for i in 0..lines.len() {
         let w = lines
@@ -459,7 +596,6 @@ fn build_lyric_spans(lines: &[LyricLine]) -> Vec<LyricSpan> {
                     .map(|n| n.start_ms - l.start_ms)
                     .or_else(|| (l.end_ms > l.start_ms).then_some(l.end_ms - l.start_ms))
                     .unwrap_or(typical_win);
-                // Cap long interlude windows to the song's natural phrase length
                 let breath_cap = ((win as f64) * 0.78).round() as u64;
                 breath_cap.min(typical_span + 600).max(800)
             };
@@ -554,7 +690,7 @@ impl ActivityIndex {
     }
 }
 
-/// Evaluates onset-alignment score at `(scale, offset_ms)` for `spans`.
+/// Evaluates onset-alignment score at `(scale, offset_ms)` for `spans` against centered frames.
 /// Explicitly penalizes out-of-bounds line starts instead of skipping them!
 fn onset_score(profile: &VocalProfile, spans: &[LyricSpan], scale: f64, offset_ms: f64) -> f32 {
     let n = profile.onset.len();
@@ -566,7 +702,7 @@ fn onset_score(profile: &VocalProfile, spans: &[LyricSpan], scale: f64, offset_m
     let total = spans.len() as f32;
 
     for sp in spans {
-        let k = ((sp.start_ms * scale + offset_ms + ONSET_SWELL_LEAD_MS) / hop).round() as isize;
+        let k = ((sp.start_ms * scale + offset_ms) / hop).round() as isize;
         if k < 0 || (k as usize) >= n {
             sum -= 0.35;
             continue;
@@ -585,9 +721,7 @@ fn onset_score(profile: &VocalProfile, spans: &[LyricSpan], scale: f64, offset_m
     sum / total
 }
 
-/// Fraction of lyric lines that land on an actual vocal onset peak (`max onset in ±30ms >= 0.22`)
-/// under `(scale, offset_ms)`. Genuine aligned tracks achieve ~0.65–1.00, while wrong-song audio
-/// with accidental macro-envelope correlation rarely exceeds ~0.35!
+/// Fraction of lyric lines landing on a clear centered vocal onset peak (`max onset in ±30ms >= 0.30`).
 fn onset_inlier_ratio(profile: &VocalProfile, spans: &[LyricSpan], scale: f64, offset_ms: f64) -> f32 {
     let n = profile.onset.len();
     if n < 20 || spans.is_empty() {
@@ -596,7 +730,7 @@ fn onset_inlier_ratio(profile: &VocalProfile, spans: &[LyricSpan], scale: f64, o
     let hop = profile.hop_ms as f64;
     let mut hits = 0usize;
     for sp in spans {
-        let k = ((sp.start_ms * scale + offset_ms + ONSET_SWELL_LEAD_MS) / hop).round() as isize;
+        let k = ((sp.start_ms * scale + offset_ms) / hop).round() as isize;
         if k < 0 || (k as usize) >= n {
             continue;
         }
@@ -670,7 +804,7 @@ fn search_best_lag(
         best_lag as f64
     };
 
-    // Background mean & std excluding immediate peak neighborhood (scales with search radius!)
+    // Background mean & std excluding immediate peak neighborhood (scales with search radius)
     let bg_exclude = (radius_ms / 3).clamp(120, 600);
     let bg: Vec<f32> = scores
         .iter()
@@ -690,9 +824,6 @@ fn search_best_lag(
 }
 
 /// Stage 2: Monotonic Dynamic Programming phrase-entrance micro-alignment for 1-second quantized LRC.
-/// Runs AFTER Stage 1's quantization-invariant occupancy NCC has removed global offset.
-/// Searches within `±700 ms` at `10 ms` resolution (covering ±500 ms rounding + ±200 ms coarse
-/// duration bias), snapping each rounded line directly to its sharp vocal phrase entrance!
 fn refine_quantized_lines_dp(profile: &VocalProfile, lines: &mut [LyricLine]) {
     let n_lines = lines.len();
     let n_frames = profile.activity.len();
@@ -734,7 +865,7 @@ fn refine_quantized_lines_dp(profile: &VocalProfile, lines: &mut [LyricLine]) {
                 unary[i][s] = -10.0;
                 continue;
             }
-            let k = ((cand_ms as f32 + ONSET_SWELL_LEAD_MS as f32) / hop).round() as isize;
+            let k = (cand_ms as f32 / hop).round() as isize;
             if k < 0 || (k as usize) >= n_frames {
                 unary[i][s] = -10.0;
                 continue;
@@ -745,15 +876,11 @@ fn refine_quantized_lines_dp(profile: &VocalProfile, lines: &mut [LyricLine]) {
             let o_next = if k + 1 < n_frames { profile.onset[k + 1] } else { 0.0 };
             let onset_s = 0.55 * o_here + 0.225 * (o_prev + o_next);
 
-            // Sustained vocal activity after k minus silence before k
             let post_m = mean_act(k, k + 45);
             let pre_m = mean_act(k.saturating_sub(30), k.saturating_sub(2));
             let step_s = (post_m - pre_m).clamp(-0.5, 1.0);
-
-            // Strongly prefer true phrase entrances (low pre_m) over mid-phrase syllable peaks!
             let entrance_gate = 0.30 + 0.70 * (1.0 - pre_m).clamp(0.0, 1.0);
 
-            // Mild quadratic prior toward 0 (stronger beyond ±500 ms so lines stay near their bucket)
             let norm_shift = shift_ms as f32 / 520.0;
             let prior = -0.04 * norm_shift * norm_shift;
             unary[i][s] = (0.58 * onset_s * entrance_gate) + (0.42 * step_s) + prior;
@@ -833,7 +960,6 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
     let full_idx = ActivityIndex::new(&profile.activity, 0, n_frames);
 
     // 1. COARSE STAGE: Full-track occupancy NCC (+ mild onset on non-quantized) over [-4000, +4000] ms
-    //    Unambiguously locates the true global neighborhood without adjacent-line jumps!
     let coarse_onset_w = if quantized { 0.0 } else { 0.30 };
     let (coarse_lag, _, coarse_occ, _, global_z) = search_best_lag(
         profile,
@@ -846,8 +972,7 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
         coarse_onset_w,
     );
 
-    // 2. FINE STAGE: Lock directly onto exact vocal entrance edges inside coarse_lag ± 550 ms!
-    //    Eliminates phrase-duration mismatch bias (`(W_true - W_est)/2`) completely!
+    // 2. FINE STAGE: Lock directly onto centered vocal entrance edges inside coarse_lag ± 550 ms
     let (global_lag, global_score, fine_occ, fine_onset, fine_z) = if quantized {
         search_best_lag(
             profile,
@@ -874,11 +999,9 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
 
     let occ_r = fine_occ.max(coarse_occ);
     let eff_z = global_z.max(if quantized { 0.0 } else { fine_z * 0.85 });
-    let min_occ = if quantized { 0.24 } else { 0.26 };
-    let min_z = if quantized { 2.7 } else { 2.9 };
+    let min_occ = if quantized { 0.25 } else { 0.28 };
+    let min_z = if quantized { 2.8 } else { 3.1 };
 
-    // On non-quantized tracks, require the fine onset peak to rise clearly above the track's
-    // background onset mean (prevents dense wrong-song audio from passing on sheer onset density!)
     let mean_bg_onset: f32 =
         profile.onset.iter().sum::<f32>() / profile.onset.len().max(1) as f32;
     let onset_excess = fine_onset - mean_bg_onset;
@@ -890,7 +1013,7 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
     // Primary wrong-audio & low-SNR guard
     if occ_r < min_occ
         || global_z < min_z
-        || (!quantized && (onset_excess < 0.14 || fine_z < 2.1))
+        || (!quantized && (onset_excess < 0.16 || fine_z < 2.3))
     {
         return AlignmentReport {
             applied: false,
@@ -911,14 +1034,11 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
     let idx1 = ActivityIndex::new(&profile.activity, 0, split_frame);
     let idx2 = ActivityIndex::new(&profile.activity, split_frame, n_frames);
 
-    // Evaluate both halves at the EXACT global_lag first (zero free parameters -> killer wrong-audio test!)
     let occ1_fixed = idx1.occ_ncc(&spans[..mid], hop, 1.0, global_lag);
     let occ2_fixed = idx2.occ_ncc(&spans[mid..], hop, 1.0, global_lag);
 
     if quantized {
-        // On 1s-quantized tracks, both halves must positively correlate at the global offset,
-        // without rejecting on noisy ±500ms half-shift variance!
-        if occ1_fixed < 0.15 || occ2_fixed < 0.15 || occ1_fixed.max(occ2_fixed) < 0.25 {
+        if occ1_fixed < 0.16 || occ2_fixed < 0.16 || occ1_fixed.max(occ2_fixed) < 0.26 {
             return AlignmentReport {
                 applied: false,
                 offset_ms: global_lag.round() as i32,
@@ -930,7 +1050,6 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
         }
     }
 
-    // On non-quantized tracks, search halves with high onset weight to detect linear speed drift
     let (lag1, _, occ1, on1, z1) = if quantized {
         (global_lag, 0.0, occ1_fixed, 0.0, 0.0)
     } else {
@@ -960,14 +1079,12 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
         )
     };
 
-    // Wrong-audio split-half guard for non-quantized tracks: BOTH halves must show genuine
-    // vocal occupancy AND onset contrast above background!
     if !quantized
-        && (occ1 < 0.16
-            || occ2 < 0.16
-            || occ1.max(occ2) < 0.28
-            || (on1 - mean_bg_onset) < 0.08
-            || (on2 - mean_bg_onset) < 0.08)
+        && (occ1 < 0.18
+            || occ2 < 0.18
+            || occ1.max(occ2) < 0.30
+            || (on1 - mean_bg_onset) < 0.10
+            || (on2 - mean_bg_onset) < 0.10)
     {
         return AlignmentReport {
             applied: false,
@@ -990,10 +1107,10 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
 
     // Linear speed-drift refinement (only on non-quantized tracks where onset edges are crisp)
     if !quantized
-        && occ1 >= 0.22
-        && occ2 >= 0.22
-        && z1 >= 1.8
-        && z2 >= 1.8
+        && occ1 >= 0.24
+        && occ2 >= 0.24
+        && z1 >= 2.0
+        && z2 >= 2.0
         && half_diff.abs() >= 75.0
         && span_t >= 12_000.0
     {
@@ -1026,7 +1143,7 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
                 }
             }
 
-            if best_lin_score > global_score + 0.025 {
+            if best_lin_score > global_score + 0.030 {
                 best_scale = best_lin_scale;
                 best_offset = best_lin_offset;
                 best_total_score = best_lin_score;
@@ -1034,8 +1151,7 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
         }
     }
 
-    // If constant offset is used, both halves must broadly agree
-    if (best_scale - 1.0).abs() < 1e-6 && half_diff.abs() > 650.0 {
+    if (best_scale - 1.0).abs() < 1e-6 && half_diff.abs() > 600.0 {
         return AlignmentReport {
             applied: false,
             offset_ms: global_lag.round() as i32,
@@ -1046,11 +1162,10 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
         };
     }
 
-    // Post-transform inlier onset verification (evaluated AFTER linear drift correction so
-    // genuine drifting tracks achieve ~85–100% hit rate while mismatched audio is rejected!)
+    // Post-transform inlier onset verification (evaluated AFTER linear drift correction!)
     if !quantized {
         let inliers = onset_inlier_ratio(profile, &spans, best_scale, best_offset);
-        if inliers < 0.50 {
+        if inliers < 0.55 {
             return AlignmentReport {
                 applied: false,
                 offset_ms: best_offset.round() as i32,
@@ -1064,7 +1179,7 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
 
     let _ = best_total_score;
     let has_significant_global =
-        best_offset.abs() >= MIN_APPLY_OFFSET_MS as f64 || (best_scale - 1.0).abs() >= 0.0012;
+        best_offset.abs() >= MIN_APPLY_OFFSET_MS as f64 || (best_scale - 1.0).abs() >= 0.0015;
 
     if !has_significant_global && !quantized {
         return AlignmentReport {
@@ -1077,7 +1192,6 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
         };
     }
 
-    // Apply global (scale, offset) transform
     if has_significant_global {
         let tx = |ms: u64| ((ms as f64) * best_scale + best_offset).round().max(0.0) as u64;
         for line in lines.iter_mut() {
@@ -1093,14 +1207,12 @@ pub fn align_lines_to_profile(lines: &mut [LyricLine], profile: &VocalProfile) -
         }
     }
 
-    // Stage 2: Monotonic DP phrase-entrance refinement for 1-second quantized LRC
     let mut quantized_refined = false;
-    if quantized && occ_r >= 0.25 && global_z >= 2.7 {
+    if quantized && occ_r >= 0.25 && global_z >= 2.8 {
         refine_quantized_lines_dp(profile, lines);
         quantized_refined = true;
     }
 
-    // Re-ensure clean non-overlapping line end times
     for i in 0..lines.len() {
         if i + 1 < lines.len() {
             let next_start = lines[i + 1].start_ms;
@@ -1125,52 +1237,70 @@ pub fn align_document_with_audio_file(
     doc: &mut LyricsDocument,
     audio_path: &Path,
 ) -> AlignmentReport {
+    align_document_with_audio_file_cancellable(doc, audio_path, None)
+}
+
+/// Aligns a `LyricsDocument` against a local audio file on disk with optional cancellation.
+pub fn align_document_with_audio_file_cancellable(
+    doc: &mut LyricsDocument,
+    audio_path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> AlignmentReport {
     if doc.is_instrumental || (!doc.has_line_sync && !doc.has_word_sync) || doc.lines.len() < 4 {
         return AlignmentReport::default();
     }
-    let Ok(profile) = extract_vocal_profile_from_file(audio_path) else {
+    let Ok(profile) = extract_vocal_profile_from_file_cancellable(audio_path, cancel) else {
         return AlignmentReport::default();
     };
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return AlignmentReport::default();
+    }
     align_lines_to_profile(&mut doc.lines, &profile)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Cursor, Write};
 
-    fn write_test_wav(path: &Path, stereo_pcm: &[f32], sample_rate: u32) {
-        let mut f = File::create(path).expect("create wav");
+    fn encode_test_wav_bytes(stereo_pcm: &[f32], sample_rate: u32) -> Vec<u8> {
         let num_samples = stereo_pcm.len();
         let data_bytes = (num_samples * 2) as u32;
         let riff_size = 36 + data_bytes;
-        f.write_all(b"RIFF").unwrap();
-        f.write_all(&riff_size.to_le_bytes()).unwrap();
-        f.write_all(b"WAVE").unwrap();
-        f.write_all(b"fmt ").unwrap();
-        f.write_all(&16u32.to_le_bytes()).unwrap();
-        f.write_all(&1u16.to_le_bytes()).unwrap(); // PCM
-        f.write_all(&2u16.to_le_bytes()).unwrap(); // stereo
-        f.write_all(&sample_rate.to_le_bytes()).unwrap();
-        f.write_all(&(sample_rate * 4).to_le_bytes()).unwrap(); // byte rate
-        f.write_all(&4u16.to_le_bytes()).unwrap(); // block align
-        f.write_all(&16u16.to_le_bytes()).unwrap(); // bits per sample
-        f.write_all(b"data").unwrap();
-        f.write_all(&data_bytes.to_le_bytes()).unwrap();
+        let mut buf = Vec::with_capacity(44 + data_bytes as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&riff_size.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        buf.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&(sample_rate * 4).to_le_bytes());
+        buf.extend_from_slice(&4u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_bytes.to_le_bytes());
         for &s in stereo_pcm {
             let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-            f.write_all(&v.to_le_bytes()).unwrap();
+            buf.extend_from_slice(&v.to_le_bytes());
         }
+        buf
+    }
+
+    fn write_test_wav(path: &Path, stereo_pcm: &[f32], sample_rate: u32) {
+        let bytes = encode_test_wav_bytes(stereo_pcm, sample_rate);
+        let mut f = File::create(path).expect("create wav");
+        f.write_all(&bytes).unwrap();
     }
 
     #[test]
     fn wav_file_end_to_end_alignment_corrects_offset_and_rejects_noise() {
-        let sr = 16_000u32;
+        let sr = 48_000u32;
         let dur_s = 28usize;
         let total_frames = sr as usize * dur_s;
         let mut pcm = vec![0.0_f32; total_frames * 2];
 
-        // Wide stereo backing pad + center-panned vocal bursts at 6 exact line starts
         let true_starts_ms: [u64; 6] = [3_000, 7_200, 11_400, 16_500, 20_600, 24_200];
         for f in 0..total_frames {
             let t = f as f32 / sr as f32;
@@ -1196,7 +1326,6 @@ mod tests {
         let wav_path = std::env::temp_dir().join("synapse_lyric_align_e2e_test.wav");
         write_test_wav(&wav_path, &pcm, sr);
 
-        // Build lyrics offset +800ms late
         let lines: Vec<LyricLine> = true_starts_ms
             .iter()
             .enumerate()
@@ -1233,7 +1362,116 @@ mod tests {
             .map(|(l, &t)| l.start_ms.abs_diff(t) as f64)
             .sum::<f64>()
             / true_starts_ms.len() as f64;
-        assert!(mae < 35.0, "expected aligned MAE < 35ms, got {mae:.1}ms (offset={}ms)", rep.offset_ms);
+        assert!(
+            mae < 20.0,
+            "expected centered-STFT aligned MAE < 20ms, got {mae:.1}ms (offset={}ms)",
+            rep.offset_ms
+        );
+    }
+
+    #[test]
+    fn hires_192khz_audio_is_not_truncated_past_150s() {
+        // Construct a 160-second 192 kHz stereo WAV header + silent body in memory (~123 MB? No,
+        // stream it via a custom synthetic MediaSource so the test runs fast with <1 MB RAM!)
+        let sr = 192_000u32;
+        let dur_s = 160usize;
+        let data_bytes = (sr as u64) * (dur_s as u64) * 4; // 16-bit stereo = 4 bytes/frame
+        let riff_size = (36 + data_bytes) as u32;
+
+        struct VirtualSilenceWav {
+            header: [u8; 44],
+            total_len: u64,
+            pos: u64,
+        }
+        impl std::io::Read for VirtualSilenceWav {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.total_len {
+                    return Ok(0);
+                }
+                let avail = (self.total_len - self.pos) as usize;
+                let n = buf.len().min(avail);
+                let mut written = 0;
+                if self.pos < 44 {
+                    let h_take = (44 - self.pos as usize).min(n);
+                    buf[..h_take].copy_from_slice(&self.header[self.pos as usize..self.pos as usize + h_take]);
+                    self.pos += h_take as u64;
+                    written += h_take;
+                }
+                if written < n {
+                    buf[written..n].fill(0);
+                    self.pos += (n - written) as u64;
+                    written = n;
+                }
+                Ok(written)
+            }
+        }
+        impl std::io::Seek for VirtualSilenceWav {
+            fn seek(&mut self, style: std::io::SeekFrom) -> std::io::Result<u64> {
+                let next = match style {
+                    std::io::SeekFrom::Start(p) => p as i64,
+                    std::io::SeekFrom::End(d) => self.total_len as i64 + d,
+                    std::io::SeekFrom::Current(d) => self.pos as i64 + d,
+                };
+                if next < 0 {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "neg seek"));
+                }
+                self.pos = (next as u64).min(self.total_len);
+                Ok(self.pos)
+            }
+        }
+        impl MediaSource for VirtualSilenceWav {
+            fn is_seekable(&self) -> bool {
+                true
+            }
+            fn byte_len(&self) -> Option<u64> {
+                Some(self.total_len)
+            }
+        }
+
+        let mut header = [0u8; 44];
+        header[0..4].copy_from_slice(b"RIFF");
+        header[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        header[8..12].copy_from_slice(b"WAVE");
+        header[12..16].copy_from_slice(b"fmt ");
+        header[16..20].copy_from_slice(&16u32.to_le_bytes());
+        header[20..22].copy_from_slice(&1u16.to_le_bytes());
+        header[22..24].copy_from_slice(&2u16.to_le_bytes());
+        header[24..28].copy_from_slice(&sr.to_le_bytes());
+        header[28..32].copy_from_slice(&(sr * 4).to_le_bytes());
+        header[32..34].copy_from_slice(&4u16.to_le_bytes());
+        header[34..36].copy_from_slice(&16u16.to_le_bytes());
+        header[36..40].copy_from_slice(b"data");
+        header[40..44].copy_from_slice(&(data_bytes as u32).to_le_bytes());
+
+        let src = VirtualSilenceWav {
+            header,
+            total_len: 44 + data_bytes,
+            pos: 0,
+        };
+        let mut hint = Hint::new();
+        hint.with_extension("wav");
+        let prof = extract_vocal_profile_from_source(Box::new(src), hint).expect("decode 192k wav");
+        let profiled_secs = prof.activity.len() as f64 * prof.hop_ms as f64 / 1000.0;
+        assert!(
+            profiled_secs >= 159.5,
+            "192 kHz 160s WAV was truncated early at {profiled_secs:.2}s!"
+        );
+    }
+
+    #[test]
+    fn cancellation_stops_decoding_immediately() {
+        let sr = 16_000u32;
+        let pcm = vec![0.0_f32; sr as usize * 10 * 2];
+        let bytes = encode_test_wav_bytes(&pcm, sr);
+        let cancel = AtomicBool::new(true);
+        let mut hint = Hint::new();
+        hint.with_extension("wav");
+        let res = extract_vocal_profile_from_source_cancellable(
+            Box::new(Cursor::new(bytes)),
+            hint,
+            Some(&cancel),
+        );
+        assert!(res.is_err(), "cancelled decode should return Err");
     }
 
     #[test]

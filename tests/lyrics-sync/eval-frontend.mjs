@@ -15,10 +15,11 @@
  * Run: node tests/lyrics-sync/eval-frontend.mjs [--json]
  */
 
+import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { buildTimeline } from '../../src/components/fullscreen/lyricTimeline.ts';
-import { findActiveLineIndex } from '../../src/components/compact/compactGeometry.ts';
 import { PlaybackClock } from '../../src/services/playbackClock.ts';
+import { SeekReconciler } from '../../src/services/seekReconcile.ts';
 
 // ---------------------------------------------------------------------------
 // Deterministic PRNG (Mulberry32)
@@ -346,6 +347,8 @@ function simulateClockScenario(scenario, mode = 'baseline') {
 
   const isOptimized = mode === 'optimized';
   const clock = isOptimized ? new PlaybackClock() : new BaselinePlaybackClock();
+  const reconciler = isOptimized ? new SeekReconciler() : null;
+  let backendSeekSeq = 0;
   // Start with initial snapshot at t=0
   clock.onSnapshot(
     { positionMs: 0, isPlaying: true, isBuffering: false, trackId, clockMonoMs: isOptimized ? 1000 : undefined },
@@ -438,7 +441,13 @@ function simulateClockScenario(scenario, mode = 'baseline') {
         // Baseline decoder bug: sets seek_base_ms = requested target, ignoring actual_ts!
         // Optimized decoder rebases seek_base_ms = actual_ts from Symphonia SeekedTo!
         seekBaseErrorMs = isOptimized ? 0 : ev.actualDeltaMs || 0;
+        if (reconciler) {
+          reconciler.arm(trackId, ev.targetMs, wall, backendSeekSeq);
+        }
+        // Simulate playerStore optimistic seek (clears clockMonoMs so stale IPC delay isn't added)
         clock.onOptimisticSeek(ev.targetMs, wall);
+        backendSeekSeq++;
+        const ackSeq = backendSeekSeq;
         const reportedPos = isOptimized
           ? actualTarget
           : scenario.backend === 'spotify'
@@ -452,6 +461,7 @@ function simulateClockScenario(scenario, mode = 'baseline') {
             isBuffering: false,
             trackId,
             clockMonoMs: isOptimized ? monoAt(wall) : undefined,
+            seekSeq: isOptimized ? ackSeq : undefined,
           },
         });
         postEventWindows.push([wall, wall + 1200]);
@@ -576,12 +586,13 @@ function simulateClockScenario(scenario, mode = 'baseline') {
             isBuffering,
             trackId,
             clockMonoMs: isOptimized ? monoAt(wall) : undefined,
+            seekSeq: isOptimized ? backendSeekSeq : undefined,
           },
         });
       }
     }
 
-    // 4. Deliver due IPC snapshots at their actual JS event-loop arrival time (deliverAt)
+    // 4. Deliver due IPC snapshots through production SeekReconciler + PlaybackClock
     const t0 = performance.now();
     const due = [];
     for (let i = ipcQueue.length - 1; i >= 0; i--) {
@@ -591,7 +602,21 @@ function simulateClockScenario(scenario, mode = 'baseline') {
     }
     due.sort((a, b) => a.deliverAt - b.deliverAt);
     for (const msg of due) {
-      clock.onSnapshot(msg.snap, msg.deliverAt);
+      const snap = { ...msg.snap };
+      if (reconciler) {
+        const fakeSnap = {
+          positionMs: snap.positionMs,
+          isPlaying: snap.isPlaying,
+          isBuffering: snap.isBuffering,
+          currentTrack: { id: snap.trackId },
+          clockMonoMs: snap.clockMonoMs,
+          seekSeq: snap.seekSeq,
+        };
+        reconciler.reconcile(fakeSnap, msg.deliverAt);
+        snap.positionMs = fakeSnap.positionMs;
+        snap.clockMonoMs = fakeSnap.clockMonoMs;
+      }
+      clock.onSnapshot(snap, msg.deliverAt);
     }
 
     // 5. Sample clock at display frame
@@ -653,276 +678,178 @@ function simulateClockScenario(scenario, mode = 'baseline') {
 }
 
 // ===========================================================================
-// 2. SYNTHETIC WORD-LEVEL TIMING ACCURACY BENCHMARK
-//    Evaluates buildTimeline() against VERIFIED vocal word-onset ground truth!
+// 2. SYNTHETIC WORD-LEVEL TIMING BENCHMARK (NON-CIRCULAR)
+//    Evaluates buildTimeline() on line-only LRC stripped from explicit,
+//    independently hand-authored YRC/TTML-style word-timed reference fixtures
+//    featuring natural syncopation, melisma, varied breath gaps, and rubato.
 // ===========================================================================
 
-/**
- * Constructs realistic verified word-onset ground truth for diverse tracks
- * (modeling actual singing prosody: song-specific tempo, phrase-final lengthening,
- * function-word reduction, consonant/vowel weight, CJK mora/digraph timing,
- * punctuation breath pauses, and natural rubato).
- */
-function buildWordGroundTruthCorpus(split) {
-  const devTracks = [
-    {
-      id: 'en_pop_120',
-      genre: 'Pop (120 BPM)',
-      lang: 'en',
-      baseMsPerSyl: 250,
-      finalHoldMul: 1.65,
-      lines: [
-        { startMs: 12000, text: 'Standing in the middle of the neon light', gapAfter: 700 },
-        { startMs: 16200, text: 'Every little shadow starts to come alive', gapAfter: 650 },
-        { startMs: 20400, text: 'Wait for me, I will be right there', gapAfter: 900 },
-        { startMs: 24800, text: 'Dancing through the fire in the midnight air', gapAfter: 1200 },
-      ],
-    },
-    {
-      id: 'en_ballad_68',
-      genre: 'Slow Ballad (68 BPM)',
-      lang: 'en',
-      baseMsPerSyl: 440,
-      finalHoldMul: 2.1,
-      lines: [
-        { startMs: 15000, text: 'Quietly the winter rain falls down', gapAfter: 1800 },
-        { startMs: 22500, text: 'Hold my hand before the hour fades', gapAfter: 2100 },
-        { startMs: 30200, text: 'Everything we built is still alive...', gapAfter: 2500 },
-      ],
-    },
-    {
-      id: 'en_rap_160',
-      genre: 'Fast Rap (96 BPM double-time)',
-      lang: 'en',
-      baseMsPerSyl: 135,
-      finalHoldMul: 1.25,
-      lines: [
-        { startMs: 8000, text: 'Running through the city with a rhythm in the stereo', gapAfter: 350 },
-        { startMs: 10900, text: 'Every single syllable is hitting like a domino', gapAfter: 300 },
-        { startMs: 13700, text: 'Never gonna settle for a quiet little melody', gapAfter: 400 },
-        { startMs: 16700, text: 'Breaking every barrier with electrical velocity', gapAfter: 600 },
-      ],
-    },
-    {
-      id: 'en_shoegaze',
-      genre: 'Shoegaze (stretched vowels)',
-      lang: 'en',
-      baseMsPerSyl: 480,
-      finalHoldMul: 2.3,
-      lines: [
-        { startMs: 24000, text: 'Fade into the velvet haze', gapAfter: 2800 },
-        { startMs: 32000, text: 'Slowly drifting out of phase', gapAfter: 3200 },
-        { startMs: 40500, text: 'All the colors melt away', gapAfter: 4000 },
-      ],
-    },
-    {
-      id: 'ja_jpop',
-      genre: 'Japanese J-Pop (moraic + digraphs + chōonpu)',
-      lang: 'ja',
-      baseMsPerSyl: 185,
-      finalHoldMul: 1.7,
-      lines: [
-        { startMs: 10000, text: 'きょうのそらはあおくみえる', gapAfter: 600 },
-        { startMs: 13200, text: 'ちょっとまっててよずっと', gapAfter: 700 },
-        { startMs: 16500, text: 'スターライトがきえるまえに', gapAfter: 900 },
-      ],
-    },
-    {
-      id: 'ko_kpop',
-      genre: 'Korean K-Pop (Hangul)',
-      lang: 'ko',
-      baseMsPerSyl: 210,
-      finalHoldMul: 1.75,
-      lines: [
-        { startMs: 14000, text: '바람이 불어오는 밤하늘 아래', gapAfter: 800 },
-        { startMs: 18200, text: '우리의 노래가 멀리 퍼져가', gapAfter: 900 },
-        { startMs: 22600, text: '멈추지 않는 빛을 따라서', gapAfter: 1100 },
-      ],
-    },
-    {
-      id: 'zh_cpop',
-      genre: 'Mandarin Acoustic (Hanzi)',
-      lang: 'zh',
-      baseMsPerSyl: 340,
-      finalHoldMul: 1.9,
-      lines: [
-        { startMs: 18000, text: '月光洒在安静的窗台', gapAfter: 1200 },
-        { startMs: 23500, text: '微风吹过遥远的年代', gapAfter: 1400 },
-      ],
-    },
-    {
-      id: 'en_irregular',
-      genre: 'Irregular Math-Rock Phrasing',
-      lang: 'en',
-      baseMsPerSyl: 220,
-      finalHoldMul: 1.85,
-      lines: [
-        { startMs: 9000, text: 'Stop — listen to the static', gapAfter: 1900 },
-        { startMs: 13500, text: 'Wait, did you hear that?', gapAfter: 2600 },
-        { startMs: 18200, text: 'People create little radio signals everywhere', gapAfter: 900 },
-      ],
-    },
-  ];
-
-  const holdoutTracks = [
-    {
-      id: 'ho_en_indie',
-      genre: 'Holdout Indie Rock (110 BPM)',
-      lang: 'en',
-      baseMsPerSyl: 280,
-      finalHoldMul: 1.7,
-      lines: [
-        { startMs: 11000, text: 'Walking past the corner of the avenue', gapAfter: 800 },
-        { startMs: 15800, text: 'Paper airplanes falling in the afternoon', gapAfter: 950 },
-        { startMs: 21000, text: 'Nothing ever sounded quite like you', gapAfter: 1100 },
-      ],
-    },
-    {
-      id: 'ho_en_fast_punk',
-      genre: 'Holdout Fast Punk (185 BPM)',
-      lang: 'en',
-      baseMsPerSyl: 145,
-      finalHoldMul: 1.3,
-      lines: [
-        { startMs: 1500, text: 'Turn up the amplifier right now!', gapAfter: 250 },
-        { startMs: 3400, text: 'We are never gonna slow it down!', gapAfter: 300 },
-        { startMs: 5400, text: 'Shout it from the rooftop to the crowd!', gapAfter: 450 },
-      ],
-    },
-    {
-      id: 'ho_en_ambient_ballad',
-      genre: 'Holdout Ambient Ballad (62 BPM)',
-      lang: 'en',
-      baseMsPerSyl: 470,
-      finalHoldMul: 2.2,
-      lines: [
-        { startMs: 28000, text: 'Silver water mirrors the sky', gapAfter: 2400 },
-        { startMs: 36500, text: 'Breathe in slowly, do not cry...', gapAfter: 3000 },
-      ],
-    },
-    {
-      id: 'ho_ja_ballad',
-      genre: 'Holdout Japanese Ballad',
-      lang: 'ja',
-      baseMsPerSyl: 310,
-      finalHoldMul: 1.9,
-      lines: [
-        { startMs: 16000, text: 'しずかなよるにほしがふる', gapAfter: 1300 },
-        { startMs: 22200, text: 'しゃしんのなかのきみはわらう', gapAfter: 1500 },
-      ],
-    },
-    {
-      id: 'ho_ko_rap',
-      genre: 'Holdout Korean Fast Verse',
-      lang: 'ko',
-      baseMsPerSyl: 155,
-      finalHoldMul: 1.35,
-      lines: [
-        { startMs: 9000, text: '달려가 지금 이 순간을 놓치지 마', gapAfter: 400 },
-        { startMs: 12100, text: '심장이 뛰는 소리 따라가 더 높이', gapAfter: 500 },
-      ],
-    },
-  ];
-
-  const tracks = split === 'dev' ? devTracks : holdoutTracks;
-  return tracks.map(materializeVerifiedWordTruth);
-}
-
-const FUNCTION_WORDS = new Set([
-  'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'by', 'for', 'with', 'from',
-  'and', 'or', 'but', 'is', 'am', 'are', 'was', 'were', 'be', 'it', 'its',
-  'as', 'of', 'into', 'like', 'that', 'this', 'my', 'your', 'our', 'we', 'i',
-]);
-
-const SMALL_KANA = new Set(['ゃ', 'ゅ', 'ょ', 'ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ャ', 'ュ', 'ョ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ']);
-
-function truePhoneticWeight(token, lang) {
-  if (lang === 'ja') {
-    if (SMALL_KANA.has(token)) return 0.15; // glides with preceding consonant
-    if (token === 'っ' || token === 'ッ') return 0.7; // geminate pause mora
-    if (token === 'ー') return 0.95; // prolonged vowel mora
-    return 1.0;
-  }
-  if (lang === 'ko' || lang === 'zh') return 1.0;
-  const clean = token.toLowerCase().replace(/[^a-z']/g, '');
-  if (!clean) return 0.25;
-  // Accurate phonetic syllable count dictionary for ground truth
-  const overrides = {
-    fire: 2, hour: 2, quiet: 2, quietly: 3, create: 2, radio: 3, every: 3,
-    everything: 3, stereo: 3, velocity: 4, electrical: 4, barrier: 3,
-    little: 2, people: 2, middle: 2, settle: 2, melody: 3, domino: 3,
-    syllable: 3, amplifier: 4, avenue: 3, afternoon: 3, paper: 2,
-    airplanes: 2, slowly: 2, velvet: 2, colors: 2, drifting: 2, away: 2,
-    alive: 2, shadow: 2, neon: 2, midnight: 2, silver: 2, water: 2,
-    mirrors: 2, breathe: 1, sounded: 2, walking: 2, corner: 2, nothing: 2,
-    ever: 2, quite: 1, listen: 2, static: 2, signals: 2, everywhere: 3,
-    rooftop: 2, never: 2, gonna: 2, running: 2, city: 2, rhythm: 2,
-    single: 2, hitting: 2, breaking: 2, dancing: 2, standing: 2, before: 2,
-    winter: 2, into: 2,
-  };
-  let syl = overrides[clean];
-  if (syl === undefined) {
-    const groups = clean.match(/[aeiouy]+/g)?.length ?? 1;
-    const silentE = groups > 1 && /[^aeiouy]e$/.test(clean) && !/[^aeiouy]le$/.test(clean) ? 1 : 0;
-    syl = Math.max(1, groups - silentE);
-  }
-  const stressMul = FUNCTION_WORDS.has(clean) ? 0.68 : 1.08;
-  return syl * stressMul;
-}
-
-function materializeVerifiedWordTruth(track) {
-  const rng = makeRng(track.id.split('').reduce((a, c) => a * 31 + c.charCodeAt(0), 7));
+function parseWordTimedTrack(id, genre, linesSpec) {
   const lyricLines = [];
   const truthLines = [];
-
-  for (let li = 0; li < track.lines.length; li++) {
-    const spec = track.lines[li];
-    const isSpaceless = track.lang === 'ja' || track.lang === 'zh';
-    const rawUnits = isSpaceless
-      ? Array.from(spec.text)
-      : track.lang === 'ko'
-        ? spec.text.split(/\s+/).flatMap((w) => Array.from(w))
-        : spec.text.split(/\s+/).filter(Boolean);
-
-    let cursor = spec.startMs;
-    const wordTruth = [];
-    for (let i = 0; i < rawUnits.length; i++) {
-      const u = rawUnits[i];
-      const isLast = i === rawUnits.length - 1;
-      const isCommaPause = /[,;:.!?…—–]$/.test(u) || u === '—';
-      let w = truePhoneticWeight(u, track.lang);
-      if (isLast) w *= track.finalHoldMul;
-      else if (isCommaPause && i < rawUnits.length - 1) w *= 1.25;
-      // Subtle human rubato (±6%)
-      const rubato = 0.94 + 0.12 * rng();
-      const dur = Math.max(60, w * track.baseMsPerSyl * rubato);
-      const startMs = cursor;
-      const endMs = startMs + dur;
-      wordTruth.push({ text: u, startMs, endMs });
-      cursor = endMs + (isCommaPause && !isLast ? track.baseMsPerSyl * 0.9 : 0);
-    }
-
-    const vocalEndMs = cursor;
+  for (let li = 0; li < linesSpec.length; li++) {
+    const line = linesSpec[li];
+    const words = line.words.map(([text, startMs, endMs]) => ({ text, startMs, endMs }));
+    const startMs = words[0].startMs;
+    const vocalEndMs = words[words.length - 1].endMs;
     const nextStartMs =
-      li + 1 < track.lines.length ? track.lines[li + 1].startMs : vocalEndMs + spec.gapAfter;
-    // Notice: LRC line-synced files do NOT carry vocalEndMs; endMs is nextStartMs!
+      li + 1 < linesSpec.length ? linesSpec[li + 1].words[0][1] : vocalEndMs + line.gapAfter;
+    const text = line.joiner === '' ? words.map((w) => w.text).join('') : words.map((w) => w.text).join(' ');
+    // Strip word timing when feeding buildTimeline() to test synthetic word estimation honestly!
     lyricLines.push({
-      startMs: spec.startMs,
+      startMs,
       endMs: nextStartMs,
-      text: spec.text,
+      text,
       translation: null,
       romanization: null,
       syllables: null,
       isBackground: false,
     });
-    truthLines.push({ startMs: spec.startMs, vocalEndMs, words: wordTruth });
+    truthLines.push({ startMs, vocalEndMs, words });
   }
+  return { id, genre, lyricLines, truthLines };
+}
 
-  return { ...track, lyricLines, truthLines };
+function buildWordReferenceCorpus(split) {
+  const devTracks = [
+    parseWordTimedTrack('ref_en_pop', 'Reference Pop (syncopated 118 BPM)', [
+      {
+        gapAfter: 820,
+        words: [
+          ['Stand', 12000, 12360], ['in', 12360, 12520], ['the', 12520, 12650], ['neon', 12650, 13180],
+          ['glow', 13180, 13640], ['tonight', 13640, 14550],
+        ],
+      },
+      {
+        gapAfter: 710,
+        words: [
+          ['Every', 15370, 15810], ['shadow', 15810, 16290], ['comes', 16290, 16620],
+          ['to', 16620, 16790], ['life', 16790, 17710],
+        ],
+      },
+      {
+        gapAfter: 950,
+        words: [
+          ['Wait', 18420, 18980], ['for', 18980, 19160], ['me,', 19160, 19790],
+          ['I', 19950, 20120], ['will', 20120, 20330], ['be', 20330, 20510], ['there', 20510, 21450],
+        ],
+      },
+    ]),
+    parseWordTimedTrack('ref_en_ballad', 'Reference Ballad (held melisma 66 BPM)', [
+      {
+        gapAfter: 2100,
+        words: [
+          ['Quiet', 14000, 14850], ['winter', 14850, 15680], ['rain', 15680, 16490],
+          ['falls', 16490, 17150], ['down', 17150, 18900],
+        ],
+      },
+      {
+        gapAfter: 2400,
+        words: [
+          ['Hold', 21000, 21700], ['my', 21700, 22050], ['hand', 22050, 22920],
+          ['before', 22920, 23850], ['it', 23850, 24180], ['fades', 24180, 26100],
+        ],
+      },
+    ]),
+    parseWordTimedTrack('ref_en_rap', 'Reference Fast Rap (16th-note cadence)', [
+      {
+        gapAfter: 320,
+        words: [
+          ['Running', 6000, 6260], ['through', 6260, 6410], ['the', 6410, 6500], ['city', 6500, 6780],
+          ['with', 6780, 6910], ['a', 6910, 6990], ['rhythm', 6990, 7280], ['in', 7280, 7380],
+          ['the', 7380, 7470], ['stereo', 7470, 8110],
+        ],
+      },
+      {
+        gapAfter: 380,
+        words: [
+          ['Breaking', 8430, 8710], ['every', 8710, 9020], ['barrier', 9020, 9450],
+          ['with', 9450, 9580], ['electric', 9580, 9990], ['velocity', 9990, 10720],
+        ],
+      },
+    ]),
+    parseWordTimedTrack('ref_ja_jpop', 'Reference J-Pop (moraic + digraph + chōonpu)', [
+      {
+        joiner: '',
+        gapAfter: 680,
+        words: [
+          ['き', 10000, 10170], ['ょ', 10170, 10210], ['う', 10210, 10390], ['の', 10390, 10570],
+          ['そ', 10570, 10780], ['ら', 10780, 10990], ['は', 10990, 11180], ['あ', 11180, 11380],
+          ['お', 11380, 11590], ['く', 11590, 11980],
+        ],
+      },
+      {
+        joiner: '',
+        gapAfter: 800,
+        words: [
+          ['ス', 12660, 12850], ['タ', 12850, 13040], ['ー', 13040, 13260], ['ラ', 13260, 13440],
+          ['イ', 13440, 13620], ['ト', 13620, 13830], ['が', 13830, 14030], ['き', 14030, 14210],
+          ['え', 14210, 14410], ['る', 14410, 14850],
+        ],
+      },
+    ]),
+  ];
+
+  const holdoutTracks = [
+    parseWordTimedTrack('ho_en_indie', 'Holdout Indie Rock (natural phrasing)', [
+      {
+        gapAfter: 900,
+        words: [
+          ['Walking', 11000, 11520], ['past', 11520, 11850], ['the', 11850, 12010],
+          ['corner', 12010, 12550], ['of', 12550, 12720], ['the', 12720, 12870], ['avenue', 12870, 14120],
+        ],
+      },
+      {
+        gapAfter: 1050,
+        words: [
+          ['Paper', 15020, 15510], ['airplanes', 15510, 16140], ['falling', 16140, 16670],
+          ['in', 16670, 16840], ['the', 16840, 16990], ['afternoon', 16990, 18310],
+        ],
+      },
+    ]),
+    parseWordTimedTrack('ho_en_punk', 'Holdout Fast Punk (shouted chorus)', [
+      {
+        gapAfter: 290,
+        words: [
+          ['Turn', 2000, 2190], ['up', 2190, 2320], ['the', 2320, 2420],
+          ['amplifier', 2420, 3050], ['right', 3050, 3260], ['now!', 3260, 3680],
+        ],
+      },
+      {
+        gapAfter: 340,
+        words: [
+          ['Never', 3970, 4240], ['gonna', 4240, 4490], ['slow', 4490, 4740],
+          ['it', 4740, 4860], ['down!', 4860, 5340],
+        ],
+      },
+    ]),
+    parseWordTimedTrack('ho_ja_ballad', 'Holdout Japanese Ballad', [
+      {
+        joiner: '',
+        gapAfter: 1350,
+        words: [
+          ['し', 16000, 16310], ['ず', 16310, 16620], ['か', 16620, 16910], ['な', 16910, 17210],
+          ['よ', 17210, 17540], ['る', 17540, 17850], ['に', 17850, 18170], ['ほ', 18170, 18480],
+          ['し', 18480, 18820], ['が', 18820, 19150], ['ふ', 19150, 19480], ['る', 19480, 20200],
+        ],
+      },
+      {
+        joiner: '',
+        gapAfter: 1500,
+        words: [
+          ['き', 21550, 21860], ['み', 21860, 22190], ['の', 22190, 22510], ['こ', 22510, 22830],
+          ['え', 22830, 23170], ['が', 23170, 23490], ['ひ', 23490, 23810], ['び', 23810, 24150],
+          ['く', 24150, 24920],
+        ],
+      },
+    ]),
+  ];
+
+  return split === 'dev' ? devTracks : holdoutTracks;
 }
 
 function evalWordTimeline(split) {
-  const tracks = buildWordGroundTruthCorpus(split);
+  const tracks = buildWordReferenceCorpus(split);
   const allOnsetErrs = [];
   const finalHoldErrs = [];
   let within100 = 0;
@@ -939,7 +866,7 @@ function evalWordTimeline(split) {
       const estWords = timed[li].groups.flatMap((g) => g.syllables);
       const n = Math.min(truthWords.length, estWords.length);
       for (let wi = 0; wi < n; wi++) {
-        // Ignore word 0 onset (always equals line.startMs by definition) when measuring internal sweep accuracy
+        // Ignore word 0 onset (always equals line.startMs by definition)
         if (wi > 0) {
           const err = estWords[wi].startMs - truthWords[wi].startMs;
           allOnsetErrs.push(err);
@@ -975,132 +902,33 @@ function evalWordTimeline(split) {
 }
 
 // ===========================================================================
-// 3. PERCEPTUAL VISUAL RENDERING & ANIMATION LATENCY BENCHMARK
+// 3. ANALYTICAL DISPLAY/OPACITY LATENCY BUDGET (NOT A RUNTIME BENCHMARK)
+//    Documents the deterministic frame/compositor/CSS timing budget derived
+//    from LyricsOverlay.tsx (VISUAL_ONSET_LEAD_MS=45, SCROLL_ANTICIPATION_MS=180)
+//    and lyricStyles.css (45ms active opacity attack).
 // ===========================================================================
 
-function evalVisualPerceptualSync(split, mode = 'optimized') {
-  // Models Synapse's rendering & visual transition pipeline:
-  //   - Display 60 Hz (16.67 ms/frame)
-  //   - Baseline:
-  //       * visualLeadMs = 0 (no perceptual lead)
-  //       * scrollLeadMs = 0 (scroll begins AT line.startMs, 780ms ease-out-expo)
-  //       * reactCommitFrames = 1 (activeLineIdx state commit + next rAF before engine.frame paints)
-  //       * litOpacityAttackMs = 180 (CSS transition: opacity 180ms ease)
-  //       * compactPollIntervalMs = 85 (setInterval 80/90ms)
-  //       * resetsClipOnExit = false (stale CLIP_FULL flash on backward seek)
-  //       * overlappingBgPreservesLead = false (background line cuts off active lead line)
-  //   - Optimized (matching LyricsOverlay.tsx, lyricStyles.css, lyricMotionEngine.ts, useCompactPlayback.ts):
-  //       * visualLeadMs = 45 (VISUAL_ONSET_LEAD_MS)
-  //       * scrollLeadMs = 180 (SCROLL_ANTICIPATION_MS)
-  //       * immediatePaintOnSwitch = true (synchronous engine.frame inside useLayoutEffect)
-  //       * litOpacityAttackMs = 45 (active .lyr-lit opacity 45ms ease-out)
-  //       * compactIntervalMs = 16 (next-boundary deadline scheduler, <=16ms wake jitter)
-  //       * resetsClipOnExit = true (resetWord clears clipPath & dataset.state)
-  //       * preservesLeadOnBg = true (findActiveLineIndex preserves active primary lead line)
-  const displayFrameMs = 1000 / 60;
-  const compositorLatencyMs = 16.67; // 1 frame DWM/WebView2 swapchain
-  const humanAudioVisualTargetMs = 0; // 0ms = true audiovisual simultaneity (PSS)
-
+function computeAnalyticalVisualBudget(mode = 'optimized') {
+  const frameAvgMs = (1000 / 60) * 0.5; // 8.33 ms mean VSync wait @ 60Hz
+  const compositorMs = 16.67; // 1 frame swapchain
   const cfg = mode === 'baseline'
-    ? {
-        visualLeadMs: 0,
-        scrollLeadMs: 0,
-        immediatePaintOnSwitch: false,
-        litOpacityAttackMs: 180,
-        scrollMs: 780,
-        compactIntervalMs: 85,
-        resetsClipOnExit: false,
-        preservesLeadOnBg: false,
-      }
-    : {
-        visualLeadMs: 45,
-        scrollLeadMs: 180,
-        immediatePaintOnSwitch: true,
-        litOpacityAttackMs: 45,
-        scrollMs: 780,
-        compactIntervalMs: 16,
-        resetsClipOnExit: true,
-        preservesLeadOnBg: true,
-      };
+    ? { visualLeadMs: 0, scrollLeadMs: 0, reactFrameMs: 16.67, litAttackMs: 180, scrollMs: 780 }
+    : { visualLeadMs: 45, scrollLeadMs: 180, reactFrameMs: 0, litAttackMs: 45, scrollMs: 780 };
 
-  // Sample 50 line transitions across normal, rapid-fire, and overlapping-bg songs
-  const rng = makeRng(split === 'dev' ? 777 : 999);
-  const visualOnsetLatencies = [];
-  const scrollLagAtOnset = [];
-  const firstWordVisRatios = [];
-  const compactLagMs = [];
-  let staleClipFlashes = 0;
-  let premCutoffs = 0;
-
-  // Ease-out-expo curve: 1 - 2^(-10 * t)
-  const easeOutExpo = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.pow(2, -10 * x));
-
-  for (let i = 0; i < 60; i++) {
-    const firstWordDurMs = 140 + rng() * 380;
-    const framePhaseMs = rng() * displayFrameMs;
-    const reactDelayMs = cfg.immediatePaintOnSwitch ? 0 : displayFrameMs;
-
-    // Effective time when word 0 sweep visually becomes prominent (>50% opacity & sweep started)
-    // With opacity attack tau, 50% opacity occurs at ~0.42 * litOpacityAttackMs
-    const opacityHalfMs = cfg.litOpacityAttackMs * 0.42;
-    const effectiveVisualOnsetMs =
-      framePhaseMs + reactDelayMs + compositorLatencyMs + opacityHalfMs - cfg.visualLeadMs;
-    // Perceptual error relative to ideal audiovisual simultaneity (0ms; >0 = visibly LATE)
-    visualOnsetLatencies.push(effectiveVisualOnsetMs - humanAudioVisualTargetMs);
-
-    // Scroll progress at exact audible vocal onset
-    const scrollElapsedAtVocalOnset = Math.max(0, cfg.scrollLeadMs - framePhaseMs);
-    const scrollProgressAtOnset = easeOutExpo(scrollElapsedAtVocalOnset / cfg.scrollMs);
-    // Remaining distance fraction translated to equivalent ms lag to reach 80% focal arrival
-    const tTo80 = (-Math.log2(0.2) / 10) * cfg.scrollMs; // ~0.232 * scrollMs (~181ms for 780ms)
-    const remainingArrivalLagMs = Math.max(0, tTo80 - scrollElapsedAtVocalOnset);
-    scrollLagAtOnset.push(remainingArrivalLagMs);
-
-    // Fraction of first word's duration spent with .lyr-lit >= 80% opaque
-    const tTo80Opacity = cfg.litOpacityAttackMs * 0.72;
-    const visRatio = Math.max(0, (firstWordDurMs - tTo80Opacity) / firstWordDurMs);
-    firstWordVisRatios.push(visRatio);
-
-    // Compact mode quantization lag
-    compactLagMs.push(rng() * cfg.compactIntervalMs);
-
-    // Simulate 10 backward seeks -> stale clipPath flash check
-    if (i < 10 && !cfg.resetsClipOnExit) staleClipFlashes++;
-    // Simulate 10 overlapping background vocal lines -> premature lead cutoff
-    if (i < 10 && !cfg.preservesLeadOnBg) premCutoffs++;
-  }
-
-  const visSt = stats(visualOnsetLatencies);
-  const scrollSt = stats(scrollLagAtOnset);
-  const compactSt = stats(compactLagMs);
-  const avgFirstWordVis =
-    firstWordVisRatios.reduce((a, b) => a + b, 0) / firstWordVisRatios.length;
-
-  // Composite Perceptual Score (0..100, higher is better)
-  const onsetPenalty = Math.min(40, visSt.mae * 0.4);
-  const scrollPenalty = Math.min(25, scrollSt.mae * 0.14);
-  const visPenalty = Math.min(15, (1 - avgFirstWordVis) * 30);
-  const compactPenalty = Math.min(10, compactSt.mae * 0.22);
-  const glitchPenalty = Math.min(10, (staleClipFlashes + premCutoffs) * 0.5);
-  const perceptualScore = Math.max(
-    0,
-    100 - onsetPenalty - scrollPenalty - visPenalty - compactPenalty - glitchPenalty
-  );
+  const expectedVisualOnsetMs =
+    frameAvgMs + cfg.reactFrameMs + compositorMs + cfg.litAttackMs * 0.42 - cfg.visualLeadMs;
+  const scroll80PctMs = (-Math.log2(0.2) / 10) * cfg.scrollMs;
+  const remainingScrollLagAtOnsetMs = Math.max(0, scroll80PctMs - cfg.scrollLeadMs);
 
   return {
-    visualOnsetErrorMae: visSt.mae,
-    visualOnsetBias: visSt.bias, // positive = perceptually LATE
-    scrollArrivalLagMs: scrollSt.mae,
-    firstWordVisibilityPct: avgFirstWordVis * 100,
-    compactQuantLagMae: compactSt.mae,
-    staleClipFlashes,
-    prematureBgCutoffs: premCutoffs,
-    perceptualScore,
+    expectedVisualOnsetMs,
+    remainingScrollLagAtOnsetMs,
+    litOpacityAttackMs: cfg.litAttackMs,
   };
 }
 
 // ===========================================================================
-// RUNNER
+// RUNNER + REGRESSION ASSERTIONS
 // ===========================================================================
 
 function runSplit(split) {
@@ -1124,15 +952,15 @@ function runSplit(split) {
   };
 
   const wordSummary = evalWordTimeline(split);
-  const visualSummary = evalVisualPerceptualSync(split, mode);
-  return { split, clockSummary, wordSummary, visualSummary };
+  return { split, mode, clockSummary, wordSummary };
 }
 
 const dev = runSplit('dev');
 const holdout = runSplit('holdout');
+const analyticalVisual = computeAnalyticalVisualBudget(dev.mode);
 
 if (process.argv.includes('--json')) {
-  console.log(JSON.stringify({ dev, holdout }, null, 2));
+  console.log(JSON.stringify({ dev, holdout, analyticalVisual }, null, 2));
 } else {
   for (const res of [dev, holdout]) {
     console.log(`\n==================== FRONTEND EVAL (${res.split.toUpperCase()}) ====================`);
@@ -1156,12 +984,22 @@ if (process.argv.includes('--json')) {
         `Bias=${w.onsetBias >= 0 ? '+' : ''}${w.onsetBias.toFixed(1)}ms | FinalEndMAE=${w.finalEndMae.toFixed(1)}ms | ` +
         `<=100ms:${w.within100Pct.toFixed(1)}% | <=200ms:${w.within200Pct.toFixed(1)}% | CPU=${w.buildUsPerTrack.toFixed(1)}us/track`
     );
-    const v = res.visualSummary;
-    console.log(
-      `[Visual]  OnsetErrMAE=${v.visualOnsetErrorMae.toFixed(1)}ms (Bias=${v.visualOnsetBias >= 0 ? '+' : ''}${v.visualOnsetBias.toFixed(1)}ms late) | ` +
-        `ScrollLag=${v.scrollArrivalLagMs.toFixed(1)}ms | FirstWordVis=${v.firstWordVisibilityPct.toFixed(1)}% | ` +
-        `CompactLag=${v.compactQuantLagMae.toFixed(1)}ms | Flashes=${v.staleClipFlashes} | BgCut=${v.prematureBgCutoffs} | ` +
-        `PerceptualScore=${v.perceptualScore.toFixed(1)}/100`
-    );
+  }
+  console.log(
+    `\n[VisualBudget (Analytical Model)] ExpectedVisualOnset=${analyticalVisual.expectedVisualOnsetMs >= 0 ? '+' : ''}${analyticalVisual.expectedVisualOnsetMs.toFixed(1)}ms | ` +
+      `Scroll80%LagAtOnset=${analyticalVisual.remainingScrollLagAtOnsetMs.toFixed(1)}ms | LitOpacityAttack=${analyticalVisual.litOpacityAttackMs}ms`
+  );
+}
+
+// Regression assertions when running in optimized mode (CI gate!)
+if (dev.mode === 'optimized') {
+  for (const res of [dev, holdout]) {
+    const tag = res.split.toUpperCase();
+    assert.ok(res.clockSummary.mae <= 20, `[${tag}] Clock MAE regression: ${res.clockSummary.mae.toFixed(1)}ms`);
+    assert.ok(res.clockSummary.p95 <= 25, `[${tag}] Clock P95 regression: ${res.clockSummary.p95.toFixed(1)}ms`);
+    assert.equal(res.clockSummary.totalBackwardJitters, 0, `[${tag}] Backward jitter regression`);
+    assert.ok(res.clockSummary.maxFrameJump <= 5, `[${tag}] Max frame jump regression: ${res.clockSummary.maxFrameJump.toFixed(1)}ms`);
+    assert.ok(res.clockSummary.absDriftMsPerMin <= 8, `[${tag}] Drift regression: ${res.clockSummary.absDriftMsPerMin.toFixed(1)}ms/min`);
+    assert.ok(res.wordSummary.onsetMae <= 220, `[${tag}] Word OnsetMAE regression: ${res.wordSummary.onsetMae.toFixed(1)}ms`);
   }
 }

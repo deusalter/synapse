@@ -285,17 +285,36 @@ impl AppState {
                             }
                         }
                         PlayerEvent::Paused { position_ms, .. } => {
-                            // Subtract live heard latency consistently so pausing never jumps forward
+                            // Compute paused position from our live rendered-frame anchor when
+                            // available (matching `pause_playback()`), avoiding the race where
+                            // `SynapseTapSink::stop()` drains the ring before this task runs!
+                            let rendered_now = st.providers.spotify.rendered_ms();
                             let live_lat = st.providers.spotify.heard_latency_ms();
-                            let heard_ms = (position_ms as u64).saturating_sub(live_lat);
                             let mono = st.clock_mono_ms();
                             let mut broadcast_snap = None;
                             if let Ok(mut rt) = st.runtime.lock() {
                                 if rt.backend == ActiveBackend::Spotify {
-                                    rt.spotify_anchor_pos_ms = heard_ms;
+                                    let paused_pos = if let Some(anchor_ren) = rt.spotify_anchor_rendered_ms.take() {
+                                        rt.spotify_anchor_pos_ms
+                                            .saturating_add(rendered_now.saturating_sub(anchor_ren))
+                                    } else if let Some(anchor) = rt.spotify_anchor_instant.take() {
+                                        rt.spotify_anchor_pos_ms
+                                            .saturating_add(anchor.elapsed().as_millis() as u64)
+                                    } else if !rt.snapshot.is_playing {
+                                        // Already paused by `pause_playback()` — preserve exact frozen pos
+                                        rt.spotify_anchor_pos_ms
+                                    } else {
+                                        (position_ms as u64).saturating_sub(live_lat)
+                                    };
+                                    let clamped = if rt.snapshot.duration_ms > 0 {
+                                        paused_pos.min(rt.snapshot.duration_ms)
+                                    } else {
+                                        paused_pos
+                                    };
+                                    rt.spotify_anchor_pos_ms = clamped;
                                     rt.spotify_anchor_instant = None;
                                     rt.spotify_anchor_rendered_ms = None;
-                                    rt.snapshot.position_ms = heard_ms;
+                                    rt.snapshot.position_ms = clamped;
                                     rt.snapshot.clock_mono_ms = mono;
                                     rt.snapshot.is_playing = false;
                                     rt.snapshot.is_buffering = false;
@@ -1051,6 +1070,7 @@ impl AppState {
                 rt.snapshot.is_buffering = true;
                 rt.snapshot.is_playing = false;
                 rt.snapshot.position_ms = initial_pos_ms;
+                rt.snapshot.clock_mono_ms = self.clock_mono_ms();
                 rt.snapshot.duration_ms = track.duration_ms;
                 rt.snapshot.error = None;
                 Some(rt.snapshot.clone())
@@ -1406,6 +1426,7 @@ impl AppState {
                 clamped_pos
             };
             rt.snapshot.position_ms = final_pos;
+            rt.snapshot.seek_seq = rt.snapshot.seek_seq.wrapping_add(1);
             if backend == ActiveBackend::Spotify {
                 rt.spotify_anchor_pos_ms = final_pos;
                 // Wait for librespot PlayerEvent::Seeked / Playing to restart anchor after seek buffer flush
@@ -2416,10 +2437,18 @@ pub fn get_listening_history(
 
 #[tauri::command]
 pub async fn get_lyrics(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     track: Track,
 ) -> Result<LyricsDocument, String> {
-    Ok(state.integrations.get_lyrics(&track).await)
+    let doc = state.integrations.get_lyrics(&track).await;
+    // Non-blocking, serialized, cancellable background alignment for online-fetched local lyrics
+    state
+        .integrations
+        .schedule_local_lyrics_alignment(track, doc.clone(), move |aligned| {
+            let _ = app.emit("synapse://lyrics-updated", &aligned);
+        });
+    Ok(doc)
 }
 
 /// Machine-translates lyric lines into `target` (e.g. "en"), cached per track.

@@ -184,8 +184,16 @@ export const MiniPlayer: React.FC = () => {
     (ms) => {
       if (!synced || !lyrics) return null;
       const idx = findActiveLineIndex(lyrics.lines, ms);
-      const next = lyrics.lines[idx + 1];
-      return next ? next.startMs : null;
+      const cur = idx >= 0 ? lyrics.lines[idx] : null;
+      const next = lyrics.lines[idx + 1] ?? null;
+      const candidates: number[] = [];
+      if (cur && cur.endMs > 0 && cur.endMs + 4000 > ms) {
+        candidates.push(cur.endMs + 4000);
+      }
+      if (next && next.startMs > ms) {
+        candidates.push(next.startMs);
+      }
+      return candidates.length > 0 ? Math.min(...candidates) : null;
     }
   );
 
@@ -256,8 +264,16 @@ export const LyricsWindow: React.FC = () => {
     (ms) => {
       if (!synced || !lyrics) return null;
       const idx = findActiveLineIndex(lyrics.lines, ms);
-      const next = lyrics.lines[idx + 1];
-      return next ? next.startMs : null;
+      const cur = idx >= 0 ? lyrics.lines[idx] : null;
+      const next = lyrics.lines[idx + 1] ?? null;
+      const candidates: number[] = [];
+      if (cur && cur.endMs > 0 && cur.endMs + 4000 > ms) {
+        candidates.push(cur.endMs + 4000);
+      }
+      if (next && next.startMs > ms) {
+        candidates.push(next.startMs);
+      }
+      return candidates.length > 0 ? Math.min(...candidates) : null;
     }
   );
 

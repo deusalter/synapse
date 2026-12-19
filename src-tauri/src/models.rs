@@ -270,6 +270,10 @@ pub struct PlaybackSnapshot {
     /// enabling NTP-style IPC transport delay removal in the frontend clock.
     #[serde(default, skip_deserializing)]
     pub clock_mono_ms: u64,
+    /// Monotonic seek generation incremented when the backend accepts/completes a seek,
+    /// allowing frontend seek guards to settle immediately even on coarse seeks.
+    #[serde(default, skip_deserializing)]
+    pub seek_seq: u64,
     pub volume: f32,
     pub muted: bool,
     pub shuffle: bool,
@@ -310,6 +314,7 @@ impl Default for PlaybackSnapshot {
             duration_ms: 0,
             output_latency_ms: 0,
             clock_mono_ms: 0,
+            seek_seq: 0,
             volume: 0.8,
             muted: false,
             shuffle: false,

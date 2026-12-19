@@ -174,6 +174,8 @@ export interface PlaybackSnapshot {
   outputLatencyMs?: number;
   /** Backend monotonic clock (ms since process boot) when `positionMs` was sampled. */
   clockMonoMs?: number;
+  /** Monotonic seek sequence incremented by backend on each seek acknowledgment. */
+  seekSeq?: number;
   volume: number;
   muted: boolean;
   shuffle: boolean;

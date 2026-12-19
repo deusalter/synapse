@@ -46,7 +46,7 @@ const EN_FUNCTION_WORDS = new Set([
   'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'by', 'for', 'with', 'from',
   'and', 'or', 'but', 'is', 'am', 'are', 'was', 'were', 'be', 'been', 'it', 'its',
   'as', 'into', 'like', 'that', 'this', 'my', 'your', 'our', 'we', 'i', 'me', 'us',
-  'he', 'she', 'his', 'her', 'they', 'them', 'you', 'do', 'did', 'will', 'of',
+  'he', 'she', 'his', 'her', 'they', 'them', 'you', 'do', 'did', 'will',
 ]);
 
 /** Improved phonetic syllable estimator for Latin-script words (handles -le, -ed, hiatus, -ire/-our). */

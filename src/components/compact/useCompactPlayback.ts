@@ -86,6 +86,12 @@ export function useLyricTick<T>(
       const next = pickRef.current(nowMs);
       setValue((prev) => (Object.is(prev, next) || shallowEqual(prev, next) ? prev : next));
 
+      // Do not arm a polling timer while paused — the store subscription below wakes us
+      // immediately on resume, seek, or track change (avoids 62 Hz spin near a line boundary).
+      if (!usePlayerStore.getState().isPlaying) {
+        return;
+      }
+
       let waitMs = intervalMs;
       const boundaryFn = nextRef.current;
       if (boundaryFn) {
@@ -105,7 +111,8 @@ export function useLyricTick<T>(
       if (
         state.isPlaying !== prev.isPlaying ||
         state.currentTrack?.id !== prev.currentTrack?.id ||
-        Math.abs(state.positionMs - prev.positionMs) > 400
+        Math.abs(state.positionMs - prev.positionMs) > 400 ||
+        (!state.isPlaying && state.positionMs !== prev.positionMs)
       ) {
         window.clearTimeout(timer);
         schedule();

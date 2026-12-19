@@ -413,10 +413,11 @@ fn run_backend_lyrics_sync_eval() {
 
             let ms_per_track = t0.elapsed().as_secs_f64() * 1000.0 / tracks.len() as f64;
             let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+            let mean_mae = avg(&maes);
             println!(
                 "[Acoustic:{:<18}] MAE={:6.1}ms | P50={:6.1}ms | P95={:6.1}ms | Bias={:+6.1}ms | Applied={:2}/{} | {:4.1}ms/trk",
                 regime,
-                avg(&maes),
+                mean_mae,
                 avg(&p50s),
                 avg(&p95s),
                 avg(&biases),
@@ -424,6 +425,30 @@ fn run_backend_lyrics_sync_eval() {
                 tracks.len(),
                 ms_per_track
             );
+            // Regression assertions for every regime (strict enough to catch real regressions!)
+            match regime {
+                "clean" => assert!(
+                    mean_mae <= 25.0,
+                    "[{label}] clean regression: MAE={mean_mae:.1}ms (applied={applied_cnt})"
+                ),
+                "offset_pos_750" | "offset_neg_620" | "offset_big_1850" => assert!(
+                    mean_mae <= 65.0,
+                    "[{label}] {regime} regression: MAE={mean_mae:.1}ms"
+                ),
+                "drift_04pct" => assert!(
+                    mean_mae <= 120.0,
+                    "[{label}] drift_04pct regression: MAE={mean_mae:.1}ms"
+                ),
+                "quantized_1s" => assert!(
+                    mean_mae <= 160.0,
+                    "[{label}] quantized_1s regression: MAE={mean_mae:.1}ms"
+                ),
+                "mixed_offset_quant" => assert!(
+                    mean_mae <= 220.0,
+                    "[{label}] mixed_offset_quant regression: MAE={mean_mae:.1}ms"
+                ),
+                _ => {}
+            }
         }
 
         // Graceful degradation: wrong-song audio MUST be rejected (applied == false)
@@ -445,72 +470,124 @@ fn run_backend_lyrics_sync_eval() {
                 }
             }
         }
+        let reject_pct =
+            ((tracks.len() - wrong_audio_false_applies) as f64 / tracks.len() as f64) * 100.0;
         println!(
             "[WrongAudioReject] {}/{} rejected ({:.1}%)",
             tracks.len() - wrong_audio_false_applies,
             tracks.len(),
-            ((tracks.len() - wrong_audio_false_applies) as f64 / tracks.len() as f64) * 100.0
+            reject_pct
+        );
+        assert!(
+            reject_pct >= 80.0,
+            "[{label}] WrongAudioReject too low: {reject_pct:.1}%"
         );
 
-        // Parser fidelity checks
+        // Parser fidelity checks (genuinely distinct Dev vs Holdout fixtures!)
         let mut parser_pass = 0usize;
         let mut parser_total = 0usize;
 
-        // 1. Enhanced LRC with untagged leading word (very common in real .lrc files!)
-        parser_total += 1;
-        let elrc = "[00:10.50]Wake <00:11.00>up <00:11.60>now\n";
-        let elrc_lines = parse_lrc(elrc);
-        let first_word_kept = elrc_lines
-            .first()
-            .and_then(|l| l.syllables.as_ref())
-            .and_then(|s| s.first())
-            .is_some_and(|s| s.text.trim().eq_ignore_ascii_case("Wake") && s.start_ms == 10_500);
-        if first_word_kept {
-            parser_pass += 1;
-        }
+        if !holdout {
+            // Dev 1. Enhanced LRC with untagged leading word
+            parser_total += 1;
+            let elrc_lines = parse_lrc("[00:10.50]Wake <00:11.00>up <00:11.60>now\n");
+            if elrc_lines
+                .first()
+                .and_then(|l| l.syllables.as_ref())
+                .and_then(|s| s.first())
+                .is_some_and(|s| s.text.trim().eq_ignore_ascii_case("Wake") && s.start_ms == 10_500)
+            {
+                parser_pass += 1;
+            }
 
-        // 2. Uppercase [OFFSET:+500]
-        parser_total += 1;
-        let off_lrc = "[OFFSET:+500]\n[00:10.50]Hello\n";
-        let off_lines = parse_lrc(off_lrc);
-        if off_lines.first().is_some_and(|l| l.start_ms == 10_000) {
-            parser_pass += 1;
-        }
+            // Dev 2. Uppercase [OFFSET:+500]
+            parser_total += 1;
+            let off_lines = parse_lrc("[OFFSET:+500]\n[00:10.50]Hello\n");
+            if off_lines.first().is_some_and(|l| l.start_ms == 10_000) {
+                parser_pass += 1;
+            }
 
-        // 3. Apple Music TTML with inter-span spaces & nested background vocal span
-        parser_total += 1;
-        let ttml = r#"<p begin="00:10.000" end="00:13.000"><span begin="00:10.000" end="00:10.600">Hello</span> <span begin="00:10.600" end="00:11.400">world</span> <span ttm:role="x-bg"><span begin="00:11.500" end="00:12.500">(yeah)</span></span></p>"#;
-        let ttml_lines = parse_ttml(ttml);
-        let ttml_ok = ttml_lines.first().and_then(|l| l.syllables.as_ref()).is_some_and(|syls| {
-            syls.len() >= 2
-                && syls[0].text.contains("Hello")
-                && (syls[0].text.ends_with(' ') || syls[1].text.starts_with(' '))
-                && syls.iter().any(|s| s.text.contains("yeah") && s.start_ms == 11_500)
-        });
-        if ttml_ok {
-            parser_pass += 1;
-        }
+            // Dev 3. Apple Music TTML with inter-span spaces & nested background vocal span split
+            parser_total += 1;
+            let ttml = r#"<p begin="00:10.000" end="00:13.000"><span begin="00:10.000" end="00:10.600">Hello</span> <span begin="00:10.600" end="00:11.400">world</span> <span ttm:role="x-bg">(<span begin="00:11.500" end="00:12.500">yeah</span>)</span></p>"#;
+            let ttml_lines = parse_ttml(ttml);
+            let ttml_ok = ttml_lines.len() == 2
+                && !ttml_lines[0].is_background
+                && ttml_lines[0].text == "Hello world"
+                && ttml_lines[0].syllables.as_ref().is_some_and(|s| s.len() == 2 && s[0].text.ends_with(' '))
+                && ttml_lines[1].is_background
+                && ttml_lines[1].start_ms == 11_500
+                && ttml_lines[1].text.contains("yeah");
+            if ttml_ok {
+                parser_pass += 1;
+            }
 
-        // 4. TTML with `dur` attribute
-        parser_total += 1;
-        let ttml_dur = r#"<p begin="10.0s" dur="2.5s"><span begin="10.0s" dur="0.8s">Hold</span></p>"#;
-        let dur_lines = parse_ttml(ttml_dur);
-        if dur_lines.first().is_some_and(|l| l.start_ms == 10_000 && l.end_ms == 12_500) {
-            parser_pass += 1;
-        }
+            // Dev 4. TTML with `dur` attribute
+            parser_total += 1;
+            let dur_lines = parse_ttml(r#"<p begin="10.0s" dur="2.5s"><span begin="10.0s" dur="0.8s">Hold</span></p>"#);
+            if dur_lines.first().is_some_and(|l| l.start_ms == 10_000 && l.end_ms == 12_500) {
+                parser_pass += 1;
+            }
 
-        // 5. YRC parsing sanity
-        parser_total += 1;
-        let yrc = "[12000,2000](12000,500,0)Hel(12500,500,0)lo (13000,1000,0)world\n";
-        let yrc_lines = parse_yrc(yrc);
-        if yrc_lines.len() == 1 && yrc_lines[0].syllables.as_ref().is_some_and(|s| s.len() == 3) {
-            parser_pass += 1;
+            // Dev 5. YRC parsing sanity
+            parser_total += 1;
+            let yrc_lines = parse_yrc("[12000,2000](12000,500,0)Hel(12500,500,0)lo (13000,1000,0)world\n");
+            if yrc_lines.len() == 1 && yrc_lines[0].syllables.as_ref().is_some_and(|s| s.len() == 3) {
+                parser_pass += 1;
+            }
+        } else {
+            // Holdout 1. Enhanced LRC with multi-timestamp tag + untagged leading word
+            parser_total += 1;
+            let elrc_lines = parse_lrc("[00:22.10]Soft <00:22.55>rain <00:23.00>falls\n");
+            if elrc_lines
+                .first()
+                .and_then(|l| l.syllables.as_ref())
+                .is_some_and(|s| s.len() == 3 && s[0].text.trim() == "Soft" && s[0].start_ms == 22_100)
+            {
+                parser_pass += 1;
+            }
+
+            // Holdout 2. Negative [offset:-350] (shifts timestamps later by +350ms)
+            parser_total += 1;
+            let off_lines = parse_lrc("[offset:-350]\n[00:14.00]Midnight\n");
+            if off_lines.first().is_some_and(|l| l.start_ms == 14_350) {
+                parser_pass += 1;
+            }
+
+            // Holdout 3. Overlapping TTML nested x-bg (starts BEFORE lead finishes — must stay monotonic!)
+            parser_total += 1;
+            let ttml = r#"<p begin="00:10.000" end="00:12.500"><span begin="00:10.000" end="00:11.000">Stay</span> <span begin="00:11.000" end="00:12.500">here</span><span ttm:role="x-bg">(<span begin="00:10.800" end="00:12.000">oh</span>)</span></p>"#;
+            let ttml_lines = parse_ttml(ttml);
+            let ttml_ok = ttml_lines.len() == 2
+                && !ttml_lines[0].is_background
+                && ttml_lines[0].syllables.as_ref().is_some_and(|s| s.len() == 2 && s[1].start_ms == 11_000)
+                && ttml_lines[1].is_background
+                && ttml_lines[1].start_ms == 10_800
+                && ttml_lines[1].syllables.as_ref().is_some_and(|s| s.len() == 1 && s[0].start_ms == 10_800 && s[0].end_ms == 12_000);
+            if ttml_ok {
+                parser_pass += 1;
+            }
+
+            // Holdout 4. TTML with millisecond `ms` clock units + `dur`
+            parser_total += 1;
+            let dur_lines = parse_ttml(r#"<p begin="12500ms" dur="1800ms"><span begin="12500ms" dur="600ms">Glow</span></p>"#);
+            if dur_lines.first().is_some_and(|l| l.start_ms == 12_500 && l.end_ms == 14_300) {
+                parser_pass += 1;
+            }
+
+            // Holdout 5. CJK YRC parsing
+            parser_total += 1;
+            let yrc_lines = parse_yrc("[18000,1600](18000,400,0)夜(18400,400,0)空(18800,400,0)の(19200,400,0)星\n");
+            if yrc_lines.len() == 1 && yrc_lines[0].syllables.as_ref().is_some_and(|s| s.len() == 4) {
+                parser_pass += 1;
+            }
         }
 
         println!(
             "[Parser]   {parser_pass}/{parser_total} passed ({:.1}%)",
             (parser_pass as f64 / parser_total as f64) * 100.0
         );
+        assert_eq!(parser_pass, parser_total, "[{label}] parser fidelity regression");
 
         // Edition / Recording Safety Suite
         let make_track = |title: &str, artist: &str, album: &str, dur_s: u64| Track {
@@ -571,6 +648,8 @@ fn run_backend_lyrics_sync_eval() {
                 ("ho_extended_reject", make_track("Blue Monday (12\" Extended)", "New Order", "Substance", 449), cand_json("Blue Monday", "New Order", "Power Corruption", 449.0), false),
                 ("ho_acoustic_to_acoustic_ok", make_track("Take On Me (Acoustic)", "a-ha", "MTV Unplugged", 246), cand_json("Take On Me - Acoustic", "a-ha", "Acoustic", 245.0), true),
                 ("ho_dur_off_30s_reject", make_track("Starless", "King Crimson", "Red", 738), cand_json("Starless", "King Crimson", "Red", 700.0), false),
+                ("ho_studio_album_live_word_ok", make_track("Goldie", "A$AP Rocky", "Long.Live.A$AP", 192), cand_json("Goldie", "A$AP Rocky", "Goldie - Single", 192.0), true),
+                ("ho_studio_fight_club_ok", make_track("Where Is My Mind? (From Fight Club)", "Pixies", "Surfer Rosa", 233), cand_json("Where Is My Mind?", "Pixies", "Surfer Rosa", 233.0), true),
             ]
         };
 
@@ -599,18 +678,34 @@ fn run_backend_lyrics_sync_eval() {
             false_accept_opportunities,
             (false_accepts as f64 / false_accept_opportunities.max(1) as f64) * 100.0
         );
+        assert_eq!(ed_pass, edition_cases.len(), "[{label}] edition safety regression");
+        assert_eq!(false_accepts, 0, "[{label}] wrong-edition false accept regression");
 
-        // Multi-Provider Reconciliation Suite (LRCLIB + NetEase YRC)
-        // Tests: (1) spelling/contraction diffs + repeated chorus, (2) linear remaster speed drift,
-        // (3) 1-second quantized target upgraded to ms precision, (4) mismatched master rejection!
+        // Multi-Provider Reconciliation Suite (distinct Dev vs Holdout inputs!)
         let mut recon_pass = 0usize;
         let mut recon_total = 0usize;
 
-        // Case A: spelling diff ("gonna" vs "going to") + repeated short refrain 2s apart
+        // Case A: spelling diff + repeated short refrain
         recon_total += 1;
-        let tgt_lrc = parse_lrc(
-            "[00:10.30]I'm gonna run away\n[00:13.30]Yeah yeah yeah\n[00:15.50]Yeah yeah yeah\n[00:19.30]Hold onto the light\n",
-        );
+        let (tgt_lrc_raw, src_yrc_raw, expect_third_start) = if !holdout {
+            (
+                "[00:10.30]I'm gonna run away\n[00:13.30]Yeah yeah yeah\n[00:15.50]Yeah yeah yeah\n[00:19.30]Hold onto the light\n",
+                "[10000,2200](10000,400,0)I'm (10400,500,0)gonna (10900,500,0)run (11400,800,0)away\n\
+                 [13000,1500](13000,500,0)Yeah (13500,500,0)yeah (14000,500,0)yeah\n\
+                 [15200,1500](15200,500,0)Yeah (15700,500,0)yeah (16200,500,0)yeah\n\
+                 [19000,2400](19000,500,0)Hold (19500,500,0)on to (20000,400,0)the (20400,1000,0)light",
+                15_500u64,
+            )
+        } else {
+            (
+                "[00:08.15]Wanna stay with you\n[00:11.65]Oh oh oh\n[00:14.15]Oh oh oh\n[00:17.85]Falling through the dark\n",
+                "[8500,2000](8500,500,0)Wanna (9000,500,0)stay (9500,500,0)with (10000,500,0)you\n\
+                 [12000,1500](12000,500,0)Oh (12500,500,0)oh (13000,500,0)oh\n\
+                 [14500,1500](14500,500,0)Oh (15000,500,0)oh (15500,500,0)oh\n\
+                 [18200,2200](18200,500,0)Falling (18700,500,0)thru (19200,400,0)the (19600,800,0)dark",
+                14_150u64,
+            )
+        };
         let mut tgt_doc = LyricsDocument {
             track_id: "r1".into(),
             source: "lrclib".into(),
@@ -618,13 +713,9 @@ fn run_backend_lyrics_sync_eval() {
             has_line_sync: true,
             is_instrumental: false,
             language: None,
-            lines: tgt_lrc,
+            lines: parse_lrc(tgt_lrc_raw),
             plain_text: None,
         };
-        let src_yrc = "[10000,2200](10000,400,0)I'm (10400,500,0)gonna (10900,500,0)run (11400,800,0)away\n\
-                       [13000,1500](13000,500,0)Yeah (13500,500,0)yeah (14000,500,0)yeah\n\
-                       [15200,1500](15200,500,0)Yeah (15700,500,0)yeah (16200,500,0)yeah\n\
-                       [19000,2400](19000,500,0)Hold (19500,500,0)on to (20000,400,0)the (20400,1000,0)light";
         let src_doc = LyricsDocument {
             track_id: "r1".into(),
             source: "netease".into(),
@@ -632,26 +723,30 @@ fn run_backend_lyrics_sync_eval() {
             has_line_sync: true,
             is_instrumental: false,
             language: None,
-            lines: parse_yrc(src_yrc),
+            lines: parse_yrc(src_yrc_raw),
             plain_text: None,
         };
         let adopted_a = adopt_aligned_word_timing(&mut tgt_doc, &src_doc);
-        // Verify repeated refrains mapped distinctly (not both to 13300!) AND spelling diff line adopted
         let ok_a = adopted_a == 4
             && tgt_doc.lines[1].start_ms != tgt_doc.lines[2].start_ms
-            && tgt_doc.lines[2].start_ms == 15_500;
+            && tgt_doc.lines[2].start_ms == expect_third_start;
         if ok_a {
             recon_pass += 1;
         }
 
-        // Case B: Linear speed drift (+0.5% remaster speed difference over 120s -> 600ms end drift)
+        // Case B: Linear speed drift (Dev: +0.5% +400ms; Holdout: -0.45% -320ms)
         recon_total += 1;
+        let (drift_scale, drift_off) = if !holdout { (1.005, 400.0) } else { (0.9955, -320.0) };
         let mut drift_tgt_lines = Vec::new();
         let mut drift_src_yrc = String::new();
         for i in 0..8u64 {
-            let s_ms = 10_000 + i * 16_000;
-            let t_ms = ((s_ms as f64) * 1.005 + 400.0).round() as u64;
-            let text = format!("Unique drift line number {i}");
+            let s_ms = 12_000 + i * 15_000;
+            let t_ms = ((s_ms as f64) * drift_scale + drift_off).round() as u64;
+            let text = if !holdout {
+                format!("Unique drift line number {i}")
+            } else {
+                format!("Holdout tempo line phrase {i}")
+            };
             drift_tgt_lines.push(LyricLine {
                 start_ms: t_ms,
                 end_ms: t_ms + 3000,
@@ -661,12 +756,18 @@ fn run_backend_lyrics_sync_eval() {
                 syllables: None,
                 is_background: false,
             });
+            let words: Vec<&str> = text.split_whitespace().collect();
             drift_src_yrc.push_str(&format!(
-                "[{s_ms},2000]({s_ms},500,0)Unique ({},500,0)drift ({},500,0)line ({},500,0)number ({},500,0){i}\n",
+                "[{s_ms},2000]({s_ms},500,0){} ({},500,0){} ({},500,0){} ({},500,0){} ({},500,0){}\n",
+                words[0],
                 s_ms + 500,
+                words[1],
                 s_ms + 1000,
+                words[2],
                 s_ms + 1500,
-                s_ms + 2000
+                words[3],
+                s_ms + 2000,
+                words[4]
             ));
         }
         let mut drift_tgt = LyricsDocument {
@@ -702,7 +803,11 @@ fn run_backend_lyrics_sync_eval() {
 
         // Case C: 1-second quantized target upgraded to millisecond precision via aligned YRC
         recon_total += 1;
-        let true_starts = [10_420u64, 15_810, 21_190, 27_640, 33_350, 39_890];
+        let (true_starts, src_shift): ([u64; 6], i64) = if !holdout {
+            ([10_420, 15_810, 21_190, 27_640, 33_350, 39_890], -250)
+        } else {
+            ([12_310, 18_740, 24_280, 31_620, 37_150, 44_790], 410)
+        };
         let mut q_tgt_lines = Vec::new();
         let mut q_src_yrc = String::new();
         for (i, &ts) in true_starts.iter().enumerate() {
@@ -716,7 +821,7 @@ fn run_backend_lyrics_sync_eval() {
                 syllables: None,
                 is_background: false,
             });
-            let src_ts = ts - 250; // NetEase master 250ms early
+            let src_ts = ((ts as i64) + src_shift) as u64;
             q_src_yrc.push_str(&format!(
                 "[{src_ts},2000]({src_ts},500,0)Quantized ({},500,0)verse ({},500,0)line ({},500,0){i}\n",
                 src_ts + 500,
@@ -759,7 +864,21 @@ fn run_backend_lyrics_sync_eval() {
 
         // Case D: Mismatched master (inconsistent jumps) MUST BE REJECTED!
         recon_total += 1;
-        let bad_tgt_lines = parse_lrc("[00:10.00]Alpha beta\n[00:20.00]Gamma delta\n[00:30.00]Epsilon zeta\n");
+        let (bad_lrc, bad_yrc) = if !holdout {
+            (
+                "[00:10.00]Alpha beta\n[00:20.00]Gamma delta\n[00:30.00]Epsilon zeta\n",
+                "[7000,2000](7000,500,0)Alpha (7500,500,0)beta\n\
+                 [20000,2000](20000,500,0)Gamma (20500,500,0)delta\n\
+                 [33500,2000](33500,500,0)Epsilon (34000,500,0)zeta",
+            )
+        } else {
+            (
+                "[00:05.00]North wind\n[00:15.00]South sea\n[00:25.00]West sky\n",
+                "[7500,2000](7500,500,0)North (8000,500,0)wind\n\
+                 [14000,2000](14000,500,0)South (14500,500,0)sea\n\
+                 [21500,2000](21500,500,0)West (22000,500,0)sky",
+            )
+        };
         let mut bad_tgt = LyricsDocument {
             track_id: "r4".into(),
             source: "lrclib".into(),
@@ -767,7 +886,7 @@ fn run_backend_lyrics_sync_eval() {
             has_line_sync: true,
             is_instrumental: false,
             language: None,
-            lines: bad_tgt_lines,
+            lines: parse_lrc(bad_lrc),
             plain_text: None,
         };
         let bad_src = LyricsDocument {
@@ -777,11 +896,7 @@ fn run_backend_lyrics_sync_eval() {
             has_line_sync: true,
             is_instrumental: false,
             language: None,
-            lines: parse_yrc(
-                "[7000,2000](7000,500,0)Alpha (7500,500,0)beta\n\
-                 [20000,2000](20000,500,0)Gamma (20500,500,0)delta\n\
-                 [33500,2000](33500,500,0)Epsilon (34000,500,0)zeta",
-            ),
+            lines: parse_yrc(bad_yrc),
             plain_text: None,
         };
         if adopt_aligned_word_timing(&mut bad_tgt, &bad_src) == 0 && !bad_tgt.has_word_sync {
@@ -792,5 +907,6 @@ fn run_backend_lyrics_sync_eval() {
             "[Reconcile] {recon_pass}/{recon_total} passed ({:.1}%) | QuantizedUpgradeMAE={q_err_after:.1}ms",
             (recon_pass as f64 / recon_total as f64) * 100.0
         );
+        assert_eq!(recon_pass, recon_total, "[{label}] reconciliation regression");
     }
 }

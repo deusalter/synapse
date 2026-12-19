@@ -95,6 +95,7 @@ struct SessionShared {
     playback_drained: AtomicBool,
     flush_requested: AtomicBool,
     seek_in_flight: AtomicBool,
+    seek_gen: AtomicU64,
     duration_ms: AtomicU64,
     seek_base_ms: AtomicU64,
     played_output_frames: AtomicU64,
@@ -115,6 +116,7 @@ impl SessionShared {
             playback_drained: AtomicBool::new(false),
             flush_requested: AtomicBool::new(false),
             seek_in_flight: AtomicBool::new(false),
+            seek_gen: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             seek_base_ms: AtomicU64::new(0),
             played_output_frames: AtomicU64::new(0),
@@ -407,6 +409,7 @@ impl PlaybackDecoder {
             if let Some(sess) = guard.as_ref() {
                 let dur = sess.shared.duration_ms.load(Ordering::Relaxed);
                 let clamped = if dur > 0 { pos.min(dur) } else { pos };
+                sess.shared.seek_gen.fetch_add(1, Ordering::AcqRel);
                 sess.shared.seek_in_flight.store(true, Ordering::Release);
                 sess.shared
                     .pending_seek_ms
@@ -847,7 +850,8 @@ fn run_playback_worker(
             shared.current_position_ms(),
         );
 
-        // Handle pending seek
+        // Handle pending seek (guard with seek_gen so a newer rapid seek isn't clobbered)
+        let req_gen = shared.seek_gen.load(Ordering::Acquire);
         let seek_req = shared.pending_seek_ms.swap(-1, Ordering::AcqRel);
         if seek_req >= 0 {
             let seek_ms = seek_req as u64;
@@ -869,6 +873,13 @@ fn run_playback_worker(
                         },
                     )
                 });
+            // If another seek arrived while format.seek() was running, do NOT clobber its
+            // seek_base_ms or clear seek_in_flight — immediately loop to handle the newer seek!
+            if shared.seek_gen.load(Ordering::Acquire) != req_gen
+                || shared.pending_seek_ms.load(Ordering::Acquire) >= 0
+            {
+                continue;
+            }
             match seek_res {
                 Ok(seeked_to) => {
                     decoder.reset();
@@ -886,16 +897,20 @@ fn run_playback_worker(
                     };
                     let dur = shared.duration_ms.load(Ordering::Relaxed);
                     let landed = if dur > 0 { actual_ms.min(dur) } else { actual_ms };
-                    shared.seek_base_ms.store(landed, Ordering::Relaxed);
-                    shared.played_output_frames.store(0, Ordering::Relaxed);
-                    shared.eof_reached.store(false, Ordering::Release);
-                    shared.playback_drained.store(false, Ordering::Release);
-                    shared.flush_requested.store(true, Ordering::Release);
-                    shared.seek_in_flight.store(false, Ordering::Release);
-                    debug!("Seeked audio stream to {seek_ms}ms (actual landed: {landed}ms)");
+                    if shared.seek_gen.load(Ordering::Acquire) == req_gen {
+                        shared.seek_base_ms.store(landed, Ordering::Relaxed);
+                        shared.played_output_frames.store(0, Ordering::Relaxed);
+                        shared.eof_reached.store(false, Ordering::Release);
+                        shared.playback_drained.store(false, Ordering::Release);
+                        shared.flush_requested.store(true, Ordering::Release);
+                        shared.seek_in_flight.store(false, Ordering::Release);
+                        debug!("Seeked audio stream to {seek_ms}ms (actual landed: {landed}ms)");
+                    }
                 }
                 Err(e) => {
-                    shared.seek_in_flight.store(false, Ordering::Release);
+                    if shared.seek_gen.load(Ordering::Acquire) == req_gen {
+                        shared.seek_in_flight.store(false, Ordering::Release);
+                    }
                     warn!("Seek to {seek_ms}ms failed: {e}");
                 }
             }

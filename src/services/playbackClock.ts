@@ -133,18 +133,23 @@ export class PlaybackClock {
       if (!trackChanged && this.lastClockMonoMs > 0 && snap.clockMonoMs < this.lastClockMonoMs) {
         return;
       }
+      // If a non-position store update (volume/mute/optimistic state) re-emits the exact same
+      // backend clockMonoMs, do NOT treat elapsed wall time since that old snapshot as IPC delay!
+      const isDuplicateClock = !trackChanged && this.lastClockMonoMs > 0 && snap.clockMonoMs === this.lastClockMonoMs;
       this.lastClockMonoMs = snap.clockMonoMs;
 
-      const rawOffset = nowPerf - snap.clockMonoMs;
-      this.offsetWindow.push(rawOffset);
-      if (this.offsetWindow.length > OFFSET_WINDOW) {
-        this.offsetWindow.shift();
+      if (!isDuplicateClock) {
+        const rawOffset = nowPerf - snap.clockMonoMs;
+        this.offsetWindow.push(rawOffset);
+        if (this.offsetWindow.length > OFFSET_WINDOW) {
+          this.offsetWindow.shift();
+        }
+        let minOffset = this.offsetWindow[0];
+        for (let i = 1; i < this.offsetWindow.length; i++) {
+          if (this.offsetWindow[i] < minOffset) minOffset = this.offsetWindow[i];
+        }
+        ipcDelayMs = clamp(rawOffset - minOffset, 0, MAX_IPC_COMPENSATION_MS);
       }
-      let minOffset = this.offsetWindow[0];
-      for (let i = 1; i < this.offsetWindow.length; i++) {
-        if (this.offsetWindow[i] < minOffset) minOffset = this.offsetWindow[i];
-      }
-      ipcDelayMs = clamp(rawOffset - minOffset, 0, MAX_IPC_COMPENSATION_MS);
     }
 
     const prevPlaying = this.isPlaying;

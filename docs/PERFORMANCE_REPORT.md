@@ -3,7 +3,7 @@
 Comprehensive before-and-after benchmark report, architectural summary, regression validation, and reproduction guide for branch `perf/extreme-optimization` (base: `master` @ `604b301`).
 
 > **Environment**: Windows 11 · AMD Ryzen 9 9950X3D (16C/32T) · NVIDIA RTX 6000 Ada · Microsoft Edge (WebView2/Chromium D3D11 WebGL2) · Rust 1.100.1 · Node 22.23.2.  
-> **Constraints upheld**: All 6 visual worlds, textures, dithered artwork filters, animations, 5 WebGL2 fullscreen shader families, synchronized lyrics, audio quality, and playback reliability are preserved verbatim. Full compatibility with pending PR #1 (`feat/lyrics-sync-optimization`) was maintained without modifying or merging PR #1.
+> **Constraints upheld**: All 6 visual worlds, textures, dithered artwork filters, animations, 5 WebGL2 fullscreen shader families, synchronized lyrics, audio quality, and playback reliability are preserved verbatim. Merged PR #1 (`feat/lyrics-sync-optimization`, `ddf3698`) cleanly into this branch and integrated its `outputLatencyMs`, `clockMonoMs`, and `seekSeq` timing fields into `PlaybackTick`.
 
 ---
 
@@ -63,7 +63,7 @@ Comprehensive before-and-after benchmark report, architectural summary, regressi
 ## 2. Major Architectural Changes
 
 ### 1. Lightweight 10 Hz Playback Tick IPC & State Isolation
-- **Backend** (`src-tauri/src/models.rs`, `commands/mod.rs`, `commands/listening.rs`, `integrations/discord_rpc.rs`, `integrations/smtc.rs`): Replaced 10 Hz full-queue `PlaybackSnapshot` cloning/broadcasting with a 125-byte `PlaybackTick` (`synapse://playback-tick`). Stripped queues before Discord/SMTC/Last.fm fan-out, removed the 800 ms synchronous SMTC startup wait, coalesced bursty SMTC updates, gated 5 s session persistence + activity checkpoints on `is_playing`, and offloaded `checkpoint_pass` to `spawn_blocking`.
+- **Backend** (`src-tauri/src/models.rs`, `commands/mod.rs`, `commands/listening.rs`, `integrations/discord_rpc.rs`, `integrations/smtc.rs`): Replaced 10 Hz full-queue `PlaybackSnapshot` cloning/broadcasting with a 173-byte `PlaybackTick` (`synapse://playback-tick`, including PR #1's `outputLatencyMs`, `clockMonoMs`, and `seekSeq` timing fields). Stripped queues before Discord/SMTC/Last.fm fan-out, removed the 800 ms synchronous SMTC startup wait, coalesced bursty SMTC updates, gated 5 s session persistence + activity checkpoints on `is_playing`, and offloaded `checkpoint_pass` to `spawn_blocking`.
 - **Frontend** (`src/stores/playerStore.ts`, `src/services/bridge.ts`): Added `onPlaybackTick`/`applyTick`, preserved object reference identity on unchanged tracks/queues (`sameTrack`/`sameTrackList`), coalesced volume slider IPC (45 ms), parallelized `playerStore.init()`, and deduplicated inflight library/status refreshes.
 
 ### 2. Constant-DOM Virtualization & Fine-Grained Reactivity
@@ -73,14 +73,14 @@ Comprehensive before-and-after benchmark report, architectural summary, regressi
 ### 3. True Idle Dormancy, WebGL2 Pipeline & Fast Artwork Dithering
 - **Idle Dormancy**: `AmbientCanvas`, `MiniPixelSpectrum`, `TeOledSpectrum`, `TdrStereoVu` (direct DOM refs instead of React `setState`), and `SpineAudioFilament` cancel their rAF loops when paused & settled, hidden, compact, fullscreen, or low-perf; `AudioPulse` uses `ResizeObserver` instead of per-frame layout reads.
 - **Fullscreen WebGL2** (`src/visualizer/Engine.ts`, `FullscreenStage.tsx`, `Scrubbers.tsx`, `MonetIdentity.tsx`): Module-cached blue-noise texture, lazy shader program compilation (active family + opticalPrint first, remaining prewarmed after 900 ms idle), single unified rAF loop via `setAudioSampler` (eliminating duplicate 240 Hz rAF), transition FBO disposal, and GPU-composited scrubber/playhead transforms (`clipPath`/`scaleX`/`translate3d`).
-- **Artwork Pipeline** (`src/services/artPipeline.ts`, `ArtworkPlate.tsx`, `albumBackdrop.ts`): Precomputed 256-entry sRGB LUT + inline scalar OKLab + 4-entry overprint LUT for `applyRiso2Pass`, reused scratch canvas, async `canvas.toBlob` -> `URL.createObjectURL` with `revokeObjectURL` eviction, bounded concurrency (`MAX_CONCURRENT_DITHERS = 2`), and skipped backdrop decode when `albumBackdrop === 'off'`.
+- **Artwork Pipeline** (`src/services/artPipeline.ts`, `ArtworkPlate.tsx`, `albumBackdrop.ts`): Precomputed 256-entry sRGB LUT + inline scalar OKLab + 4-entry overprint LUT for `applyRiso2Pass`, 2-slot exclusive scratch canvas pool, async `canvas.toBlob` -> `URL.createObjectURL` with ref-counted `revokeObjectURL` eviction, bounded concurrency (`MAX_CONCURRENT_DITHERS = 2`), and skipped backdrop decode when `albumBackdrop === 'off'`.
 
 ### 4. Zero-Dead-Font Bundle & Startup Waterfall
 - **Build & Fonts** (`vite.config.ts`, `src/main.tsx`, `src/services/fontCatalog.ts`, `src/services/customFonts.ts`): Stripped all 69 legacy `.woff` files (-1,052 KB) while keeping 100% of `.woff2` fonts; lazy-loaded 7 optional catalog fonts on demand; memoized `themeDefaultStack` and eliminated pre-mount `getComputedStyle`.
 - **Code Splitting**: Split `CompactModeButtons.tsx` out of `CompactPlayer.tsx`, dynamically code-split 77 KB `previewBackend.ts` out of `bridge.ts` so native Tauri builds never parse preview mocks, and made initial route `LibraryView` eager while lazy-loading `DiscoverView`.
 
 ### 5. Rust SQLite WAL Reader Pool, FTS5, Parallel Incremental Scanner & Audio DSP
-- **SQLite** (`src-tauri/src/db.rs`): 4-connection read-only WAL reader pool (`read_conn()`) with 64 MB cache & 256 MB mmap, external-content FTS5 (`local_tracks_fts`) + triggers, materialized `local_albums` table, chunked 2,500-row upserts with single trailing album refresh, lock-free JSON serde, `prepare_cached`, expired cache pruning, and O(1) point lookups (`has_saved_albums`, `get_saved_album`, `get_local_albums_by_artist`).
+- **SQLite** (`src-tauri/src/db.rs`): 4-connection read-only WAL reader pool (`read_conn()`) with 16 MB per-reader / 64 MB writer cache & 256 MB mmap, external-content FTS5 (`local_tracks_fts`) + triggers with CJK/symbol `LIKE` fallback, materialized `local_albums` table, chunked 2,500-row upserts with per-chunk affected album refreshes, lock-free JSON serde, `prepare_cached`, expired cache pruning, and O(1) point lookups (`has_saved_albums`, `get_saved_album`, `get_local_albums_by_artist`).
 - **Scanner & Startup** (`src-tauri/src/providers/local.rs`, `lib.rs`, `commands/mod.rs`): Incremental `mtime` diffing + deleted-file pruning, multi-threaded `std::thread::scope` metadata probing, single-stat `WalkDir`, embedded art hash dedup, 60 ms scan-progress throttling, `Arc<[u8]>` zero-copy `ArtMemCache` hits under lock, and 2.5 s deferred startup library rescan.
 - **Queue & Similarity** (`src-tauri/src/commands/queue.rs`, `similarity.rs`): `O(N)` `HashMap` album shuffle, `O(Q + K)` splice for `add_next`/`add_end`, and non-blocking off-thread `stat()` scanning in `similarity::start_indexing`.
 - **Audio & DSP** (`src-tauri/src/audio/resampler.rs`, `eq.rs`, `settings.rs`, `dsp.rs`, `loudness.rs`): In-place sub-microsecond `Resampler::reset()` + cached `Arc<SincTable>`, atomic precomputed linear track gain + cached `norm_glide` + hoisted EQ branch, true signal-energy silence & zero-subscriber dormancy + `select_nth_unstable_by` O(N) medians in `dsp.rs`, and asynchronous `Job::DiscoverAlbum` + batched album KV writes + bounded `mem_cache` + early drop of superseded streamed buffers in `loudness.rs`.
@@ -93,8 +93,10 @@ Comprehensive before-and-after benchmark report, architectural summary, regressi
 ## 3. Regression & Correctness Validation
 
 - **TypeScript & Vite Production Build**: `npm.cmd run build` — **0 errors, 0 chunk warnings**.
-- **Frontend Unit Tests**: `npm.cmd run test:unit` — **39/39 passed** (editions, listening insights, queue engine, lyrics helpers, window geometry).
-- **Rust Unit Tests**: `cargo test --manifest-path src-tauri/Cargo.toml --lib` — **147/147 passed** (0 failed, 6 hardware/live-network ignored).
+- **Frontend Unit Tests**: `npm.cmd run test:unit` — **46/46 passed** (editions, listening insights, queue engine, lyrics helpers, window geometry, and PR #1's 7 `lyricSync` timing/reconciler tests).
+- **Lyrics Synchronization Evals**: `node tests/lyrics-sync/eval-frontend.mjs` (Dev MAE 9.7 ms, Holdout MAE 14.3 ms, BackJitter=0) and `cargo test --manifest-path src-tauri/Cargo.toml --test lyrics_sync_eval` — **all passed**.
+- **Rust Unit Tests**: `cargo test --manifest-path src-tauri/Cargo.toml --lib` — **155/155 passed** (0 failed, 6 hardware/live-network ignored).
+- **Post-Merge Benchmarks**: Re-ran `node tests/perf/bench-frontend.mjs --label=post-merge` and `cargo test --release --test perf_bench` after integrating PR #1 (`ddf3698`) and all 3 rounds of blind code review fixes — all key improvements confirmed (173 B `PlaybackTick` at 200 ns / 0.00165 MB/s, 100k DB search 0.56 ms warm / 1.03 ms cold, 100k concurrent read-while-write 0.13 ms P50, 2k albums 1,765 DOM nodes, 212–237 FPS fullscreen WebGL2 DPR=2, 0 long tasks on Riso dither, 0 idle layouts/sec).
 - **Visual Fidelity Audit**: Verified all 6 visual worlds (`nous_os`, `art_flood`, `tdr_y2k`, `te_deck`, `acid_riso`, `prismatic`), Queue Drawer, and all 5 Fullscreen WebGL2 shader families with **0 console errors and 0 page errors**.
 
 ---

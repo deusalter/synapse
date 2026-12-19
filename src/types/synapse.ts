@@ -194,6 +194,15 @@ export interface PlaybackSnapshot {
   previewAvailable?: boolean;
 }
 
+export interface PlaybackTick {
+  isPlaying: boolean;
+  isBuffering: boolean;
+  positionMs: number;
+  durationMs: number;
+  audioCaptureActive?: string;
+  playbackPath?: PlaybackPath | null;
+}
+
 export type SpotifyDiagnosticId = 'session' | 'search' | 'stream';
 export type SpotifyDiagnosticStatus = 'ok' | 'error' | 'skipped';
 

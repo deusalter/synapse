@@ -66,7 +66,7 @@ impl DiscordRpcClient {
         if !self.enabled.load(Ordering::Relaxed) {
             return;
         }
-        let _ = self.tx.send(RpcCommand::Update(snapshot.clone()));
+        let _ = self.tx.send(RpcCommand::Update(snapshot.shallow_without_queue()));
     }
 
     pub fn clear_presence(&self) {

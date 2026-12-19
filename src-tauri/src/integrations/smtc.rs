@@ -59,7 +59,7 @@ impl WindowsSmtc {
             let worker_active = Arc::clone(&active);
             let (ready_tx, ready_rx) = mpsc::channel::<bool>();
 
-            let spawn_res = std::thread::Builder::new()
+            let _ = std::thread::Builder::new()
                 .name("synapse-smtc".to_string())
                 .spawn(move || {
                     win_impl::worker_main(
@@ -72,11 +72,9 @@ impl WindowsSmtc {
                         ready_tx,
                     );
                 });
-
-            if spawn_res.is_ok() {
-                // Wait briefly for WinRT SMTC init result so `is_active()` reflects reality immediately
-                let _ = ready_rx.recv_timeout(std::time::Duration::from_millis(800));
-            }
+            // Do not block the Tauri UI/setup thread waiting on WinRT COM init;
+            // `worker_active` becomes true asynchronously once SMTC binds.
+            drop(ready_rx);
         }
 
         #[cfg(not(target_os = "windows"))]
@@ -108,7 +106,7 @@ impl WindowsSmtc {
         if !self.is_active() {
             return;
         }
-        let _ = self.tx.send(SmtcMsg::UpdatePlayback(snapshot.clone()));
+        let _ = self.tx.send(SmtcMsg::UpdatePlayback(snapshot.shallow_without_queue()));
     }
 
     /// Pushes raw image bytes (JPEG/PNG/WebP) directly as the active SMTC thumbnail.
@@ -271,7 +269,31 @@ mod win_impl {
         let mut last_timeline_push: Option<Instant> = None;
         let mut last_pushed_pos_ms: u64 = 0;
 
-        while let Ok(msg) = rx.recv() {
+        let mut pending_msg: Option<SmtcMsg> = None;
+        loop {
+            let msg = match pending_msg.take() {
+                Some(m) => m,
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                },
+            };
+            let msg = match msg {
+                SmtcMsg::UpdatePlayback(mut latest) => {
+                    // Coalesce bursty 10Hz playback updates so slow WinRT COM calls never build a backlog
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            SmtcMsg::UpdatePlayback(newer) => latest = newer,
+                            other => {
+                                pending_msg = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    SmtcMsg::UpdatePlayback(latest)
+                }
+                other => other,
+            };
             match msg {
                 SmtcMsg::Shutdown => break,
                 SmtcMsg::Clear => {

@@ -46,6 +46,13 @@ impl Activity {
             timer: AtomicU64::new(0),
         }
     }
+
+    pub(super) fn snapshot_pass(&self) -> Option<(String, Listen)> {
+        self.current
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|p| (p.id.clone(), p.listen.clone())))
+    }
 }
 
 impl AppState {

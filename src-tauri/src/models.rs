@@ -292,6 +292,60 @@ pub struct PlaybackSnapshot {
     pub error: Option<String>,
 }
 
+/// Lightweight high-frequency playback progress payload emitted at ~10 Hz on
+/// `synapse://playback-tick` so active playback never serializes or clones the
+/// full `queue` / `queue_history` arrays.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackTick {
+    pub is_playing: bool,
+    pub is_buffering: bool,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub audio_capture_active: String,
+    pub playback_path: Option<PlaybackPath>,
+}
+
+impl PlaybackSnapshot {
+    pub fn to_tick(&self) -> PlaybackTick {
+        PlaybackTick {
+            is_playing: self.is_playing,
+            is_buffering: self.is_buffering,
+            position_ms: self.position_ms,
+            duration_ms: self.duration_ms,
+            audio_capture_active: self.audio_capture_active.clone(),
+            playback_path: self.playback_path.clone(),
+        }
+    }
+
+    /// Lightweight clone for integrations (Discord RPC, SMTC, Last.fm) that only inspect
+    /// current-track and timing state, avoiding multi-megabyte `queue` / `queue_history` clones.
+    pub fn shallow_without_queue(&self) -> Self {
+        Self {
+            is_playing: self.is_playing,
+            is_buffering: self.is_buffering,
+            current_track: self.current_track.clone(),
+            position_ms: self.position_ms,
+            duration_ms: self.duration_ms,
+            volume: self.volume,
+            muted: self.muted,
+            shuffle: self.shuffle,
+            repeat_mode: self.repeat_mode,
+            queue: Vec::new(),
+            queue_index: self.queue_index,
+            shuffle_mode: self.shuffle_mode,
+            queue_origin: Vec::new(),
+            play_next_count: self.play_next_count,
+            queue_history: Vec::new(),
+            queue_undo_depth: self.queue_undo_depth,
+            audio_capture_active: self.audio_capture_active.clone(),
+            playback_path: self.playback_path.clone(),
+            preview_available: self.preview_available,
+            error: self.error.clone(),
+        }
+    }
+}
+
 impl Default for PlaybackSnapshot {
     fn default() -> Self {
         Self {

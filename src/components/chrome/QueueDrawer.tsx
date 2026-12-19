@@ -151,13 +151,17 @@ interface AmbienceLayer extends AmbienceFrame {
 }
 
 /** Stacked background layers: a new album fades in over the old one, then the old one is dropped. */
-const Ambience: React.FC<{ frame: AmbienceFrame }> = ({ frame }) => {
+const Ambience: React.FC<{ frame: AmbienceFrame }> = React.memo(({ frame }) => {
   const [layers, setLayers] = useState<AmbienceLayer[]>(() => [{ ...frame, id: 0, enter: false }]);
-  const top = layers[layers.length - 1];
-  if (top.key !== frame.key) {
-    const next = { ...frame, id: top.id + 1, enter: !prefersReducedMotion() };
-    setLayers(next.enter ? [...layers.slice(-2), next] : [next]);
-  }
+
+  useEffect(() => {
+    setLayers((prev) => {
+      const top = prev[prev.length - 1];
+      if (top && top.key === frame.key) return prev;
+      const next: AmbienceLayer = { ...frame, id: (top?.id ?? 0) + 1, enter: !prefersReducedMotion() };
+      return next.enter ? [...prev.slice(-2), next] : [next];
+    });
+  }, [frame]);
 
   useEffect(() => {
     if (layers.length < 2) return;
@@ -199,7 +203,53 @@ const Ambience: React.FC<{ frame: AmbienceFrame }> = ({ frame }) => {
       <div className="qd-vignette" />
     </div>
   );
-};
+});
+
+/** Isolated 1Hz clock subscribers so QueueDrawerBody never re-renders every second. */
+function useCurrentRemainingMs(): number {
+  const positionSec = usePositionSeconds();
+  const durationMs = usePlayerStore((s) => s.durationMs || s.currentTrack?.durationMs || 0);
+  const hasTrack = usePlayerStore((s) => s.currentTrack !== null);
+  return hasTrack ? Math.max(0, durationMs - positionSec * 1000) : 0;
+}
+
+const QueueSummaryLine: React.FC<{ upcomingCount: number; upcomingMs: number }> = React.memo(
+  ({ upcomingCount, upcomingMs }) => {
+    const remainingMs = useCurrentRemainingMs();
+    if (upcomingCount === 0) return <>Nothing queued after this</>;
+    const totalMs = upcomingMs + remainingMs;
+    const endsAt = formatClock(new Date(Date.now() + totalMs));
+    return (
+      <>
+        <b>
+          {upcomingCount} {upcomingCount === 1 ? 'track' : 'tracks'}
+        </b>
+        {` · ${formatSpan(totalMs)} left · ends ${endsAt}`}
+      </>
+    );
+  }
+);
+
+const QueueEndBadge: React.FC<{ upcomingMs: number }> = React.memo(({ upcomingMs }) => {
+  const remainingMs = useCurrentRemainingMs();
+  const endsAt = formatClock(new Date(Date.now() + upcomingMs + remainingMs));
+  return (
+    <div className="font-mono qd-end" aria-hidden="true">
+      <span />
+      End of queue · {endsAt}
+      <span />
+    </div>
+  );
+});
+
+const RowStartsIn: React.FC<{ cumulativeOffsetMs: number; isNext: boolean }> = React.memo(
+  ({ cumulativeOffsetMs, isNext }) => {
+    const remainingMs = useCurrentRemainingMs();
+    const startsInMs = cumulativeOffsetMs + remainingMs;
+    const label = isNext && startsInMs < 1000 ? 'next' : `in ${formatDuration(startsInMs)}`;
+    return <span className={`qd-starts${label === 'next' ? ' qd-starts--next' : ''}`}>{label}</span>;
+  }
+);
 
 /* ---------------------------------------------------------------------------
    Drawer shell
@@ -304,7 +354,6 @@ const QueueDrawerBody: React.FC = () => {
   const createPlaylist = usePlayerStore((s) => s.createPlaylist);
   const addTrackToPlaylist = usePlayerStore((s) => s.addTrackToPlaylist);
   const pushToast = usePlayerStore((s) => s.pushToast);
-  const positionSec = usePositionSeconds();
 
   const [savingMode, setSavingMode] = useState(false);
   const [playlistTitle, setPlaylistTitle] = useState('');
@@ -346,22 +395,23 @@ const QueueDrawerBody: React.FC = () => {
   // What actually played, most recent first (Previous goes back through it in this order).
   const playedEntries = useMemo(() => [...queueHistory].reverse(), [queueHistory]);
 
-  // When each upcoming track starts, counted from now.
-  const currentRemainingMs = currentTrack
-    ? Math.max(0, (durationMs || currentTrack.durationMs || 0) - positionSec * 1000)
-    : 0;
+  // Cumulative duration BEFORE each upcoming track (independent of live playback position,
+  // so QueueDrawerBody NEVER re-renders on 1Hz or 10Hz ticks!).
   const startOffsets = useMemo(() => {
     const map = new Map<number, number>();
-    let acc = currentRemainingMs;
-    for (const { track, index } of [...priorityEntries, ...laterEntries]) {
+    let acc = 0;
+    for (const { track, index } of priorityEntries) {
+      map.set(index, acc);
+      acc += track.durationMs || 0;
+    }
+    for (const { track, index } of laterEntries) {
       map.set(index, acc);
       acc += track.durationMs || 0;
     }
     return { map, totalMs: acc };
-  }, [currentRemainingMs, priorityEntries, laterEntries]);
+  }, [priorityEntries, laterEntries]);
 
   const upcomingCount = priorityEntries.length + laterEntries.length;
-  const endsAt = formatClock(new Date(Date.now() + startOffsets.totalMs));
   const sumMs = (entries: Entry[]) => entries.reduce((sum, e) => sum + (e.track.durationMs || 0), 0);
 
   const openSavePrompt = () => {
@@ -455,16 +505,7 @@ const QueueDrawerBody: React.FC = () => {
           </button>
         </div>
         <div className="font-mono qd-summary">
-          {upcomingCount === 0 ? (
-            'Nothing queued after this'
-          ) : (
-            <>
-              <b>
-                {upcomingCount} {upcomingCount === 1 ? 'track' : 'tracks'}
-              </b>
-              {` · ${formatSpan(startOffsets.totalMs)} left · ends ${endsAt}`}
-            </>
-          )}
+          <QueueSummaryLine upcomingCount={upcomingCount} upcomingMs={startOffsets.totalMs} />
         </div>
 
         <div className="qd-shuffle-bar" role="group" aria-label="Shuffle">
@@ -554,6 +595,7 @@ const QueueDrawerBody: React.FC = () => {
             <ReorderableList
               entries={priorityEntries}
               numberFrom={1}
+              queueIndex={queueIndex}
               startOffsets={startOffsets.map}
               priority
             />
@@ -574,6 +616,7 @@ const QueueDrawerBody: React.FC = () => {
             <ReorderableList
               entries={laterEntries}
               numberFrom={priorityEntries.length + 1}
+              queueIndex={queueIndex}
               startOffsets={startOffsets.map}
             />
           ) : upcomingCount === 0 ? (
@@ -591,13 +634,7 @@ const QueueDrawerBody: React.FC = () => {
           )}
         </section>
 
-        {upcomingCount > 0 && (
-          <div className="font-mono qd-end" aria-hidden="true">
-            <span />
-            End of queue · {endsAt}
-            <span />
-          </div>
-        )}
+        {upcomingCount > 0 && <QueueEndBadge upcomingMs={startOffsets.totalMs} />}
 
         {playedEntries.length > 0 && (
           <section>
@@ -755,16 +792,20 @@ interface DragState {
 
 const DRAG_START_PX = 5;
 const ROW_EXIT_MS = 200;
+const VIRTUAL_ROW_H = 58;
+const VIRTUAL_THRESHOLD = 36;
+const VIRTUAL_OVERSCAN = 8;
 
 const ReorderableList: React.FC<{
   entries: Entry[];
   numberFrom: number;
+  queueIndex: number;
   startOffsets: Map<number, number>;
   priority?: boolean;
-}> = ({ entries, numberFrom, startOffsets, priority = false }) => {
+}> = React.memo(({ entries, numberFrom, queueIndex, startOffsets, priority = false }) => {
   const queueMove = usePlayerStore((s) => s.queueMove);
   const listRef = useRef<HTMLDivElement>(null);
-  const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const rowRefs = useRef<Map<number, HTMLDivElement | null>>(new Map());
   const [drag, setDragState] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const setDrag = useCallback((next: DragState | null) => {
@@ -774,9 +815,68 @@ const ReorderableList: React.FC<{
   const [settling, setSettling] = useState(false);
   const geometryRef = useRef<{ tops: number[]; heights: number[] }>({ tops: [], heights: [] });
 
-  // When the store reorders the queue, drop the drag offsets without animating,
-  // so the rows land in their new slots with no jump.
-  const entriesKey = entries.map((e) => `${e.track.id}:${e.index}`).join('|');
+  const virtualized = entries.length > VIRTUAL_THRESHOLD;
+  const [scrollWindow, setScrollWindow] = useState<{ scrollTop: number; viewportH: number; offsetTop: number }>({
+    scrollTop: 0,
+    viewportH: 760,
+    offsetTop: 0,
+  });
+
+  useEffect(() => {
+    if (!virtualized) return;
+    const listEl = listRef.current;
+    if (!listEl) return;
+    const scroller = listEl.closest('.qd-scroll') as HTMLElement | null;
+    if (!scroller) return;
+
+    let rafId = 0;
+    const measureOffset = () => {
+      const lr = listEl.getBoundingClientRect();
+      const sr = scroller.getBoundingClientRect();
+      return lr.top - sr.top + scroller.scrollTop;
+    };
+    let lastOffset = measureOffset();
+
+    const update = (recomputeOffset: boolean) => {
+      if (recomputeOffset) lastOffset = measureOffset();
+      const st = scroller.scrollTop;
+      const vh = scroller.clientHeight || 760;
+      setScrollWindow((prev) =>
+        prev.scrollTop === st && prev.viewportH === vh && Math.abs(prev.offsetTop - lastOffset) < 1
+          ? prev
+          : { scrollTop: st, viewportH: vh, offsetTop: lastOffset }
+      );
+    };
+
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        update(false);
+      });
+    };
+
+    update(true);
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    const ro = new ResizeObserver(() => update(true));
+    ro.observe(scroller);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      scroller.removeEventListener('scroll', onScroll);
+      ro.disconnect();
+    };
+  }, [virtualized, entries.length]);
+
+  const entriesKey = useMemo(() => {
+    if (entries.length > 120) {
+      let h = entries.length;
+      for (let i = 0; i < entries.length; i++) {
+        h = (Math.imul(h, 31) + entries[i].index + entries[i].track.id.charCodeAt(entries[i].track.id.length - 1)) | 0;
+      }
+      return `${entries.length}:${h}`;
+    }
+    return entries.map((e) => `${e.track.id}:${e.index}`).join('|');
+  }, [entries]);
   const lastKeyRef = useRef(entriesKey);
   useLayoutEffect(() => {
     if (lastKeyRef.current === entriesKey) return;
@@ -791,7 +891,6 @@ const ReorderableList: React.FC<{
     const raf = requestAnimationFrame(() => setSettling(false));
     return () => cancelAnimationFrame(raf);
   }, [settling]);
-  // Safety: never leave a released drag hanging if the move failed.
   useEffect(() => {
     if (!drag?.released) return;
     const timer = setTimeout(() => setDrag(null), 1200);
@@ -800,7 +899,7 @@ const ReorderableList: React.FC<{
 
   const beginPress = useCallback(
     (pos: number, e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0 || drag) return;
+      if (e.button !== 0 || dragRef.current) return;
       const target = e.target as HTMLElement;
       if (target.closest('button[data-row-action]')) return;
       const startY = e.clientY;
@@ -811,11 +910,21 @@ const ReorderableList: React.FC<{
       let lastClientY = startY;
 
       const measure = () => {
-        const rows = rowRefs.current.slice(0, entries.length);
-        geometryRef.current = {
-          tops: rows.map((r) => r?.offsetTop ?? 0),
-          heights: rows.map((r) => r?.offsetHeight ?? 58),
-        };
+        const tops = new Array<number>(entries.length);
+        const heights = new Array<number>(entries.length);
+        if (virtualized) {
+          for (let i = 0; i < entries.length; i++) {
+            tops[i] = i * VIRTUAL_ROW_H;
+            heights[i] = VIRTUAL_ROW_H;
+          }
+        } else {
+          for (let i = 0; i < entries.length; i++) {
+            const r = rowRefs.current.get(i);
+            tops[i] = r?.offsetTop ?? i * VIRTUAL_ROW_H;
+            heights[i] = r?.offsetHeight ?? VIRTUAL_ROW_H;
+          }
+        }
+        geometryRef.current = { tops, heights };
       };
 
       const update = () => {
@@ -823,11 +932,16 @@ const ReorderableList: React.FC<{
         const dy = lastClientY - startY + scrollDelta;
         const { tops, heights } = geometryRef.current;
         const center = tops[pos] + heights[pos] / 2 + dy;
-        let over = 0;
-        for (let i = 0; i < tops.length; i += 1) {
-          if (center > tops[i] + heights[i] / 2) over = i;
+        let over: number;
+        if (virtualized) {
+          over = Math.max(0, Math.min(entries.length - 1, Math.floor(center / VIRTUAL_ROW_H)));
+        } else {
+          over = 0;
+          for (let i = 0; i < tops.length; i += 1) {
+            if (center > tops[i] + heights[i] / 2) over = i;
+          }
+          if (center < tops[0] + heights[0] / 2) over = 0;
         }
-        if (center < tops[0] + heights[0] / 2) over = 0;
         setDrag({ from: pos, over, dy, released: false });
       };
 
@@ -864,7 +978,6 @@ const ReorderableList: React.FC<{
         cancelAnimationFrame(autoScrollRaf);
         document.body.classList.remove('qd-dragging');
         if (!active) return;
-        // Swallow the click that follows a drag so it doesn't play the row.
         const swallow = (ce: MouseEvent) => {
           ce.stopPropagation();
           ce.preventDefault();
@@ -887,8 +1000,13 @@ const ReorderableList: React.FC<{
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
     },
-    [drag, entries, queueMove, setDrag]
+    [entries, queueMove, setDrag, virtualized]
   );
+
+  const registerRowRef = useCallback((pos: number, el: HTMLDivElement | null) => {
+    if (el) rowRefs.current.set(pos, el);
+    else rowRefs.current.delete(pos);
+  }, []);
 
   const offsetFor = (pos: number): number => {
     if (!drag) return 0;
@@ -904,7 +1022,6 @@ const ReorderableList: React.FC<{
     return 0;
   };
 
-  // Where each row will land if the drag ends now, so numbers renumber live.
   const slotFor = (pos: number): number => {
     if (!drag) return pos;
     const { from, over } = drag;
@@ -914,158 +1031,196 @@ const ReorderableList: React.FC<{
     return pos;
   };
 
-  // Stable keys across reorders (a track can appear more than once), so rows move instead of remounting.
-  const seen = new Map<string, number>();
-  const keys = entries.map((e) => {
-    const n = seen.get(e.track.id) ?? 0;
-    seen.set(e.track.id, n + 1);
-    return `${e.track.id}#${n}`;
-  });
+  const keys = useMemo(() => {
+    const seen = new Map<string, number>();
+    return entries.map((e) => {
+      const n = seen.get(e.track.id) ?? 0;
+      seen.set(e.track.id, n + 1);
+      return `${e.track.id}#${n}`;
+    });
+  }, [entries]);
+
+  let startPos = 0;
+  let endPos = entries.length;
+  let padTop = 0;
+  let padBottom = 0;
+  if (virtualized) {
+    const relScroll = Math.max(0, scrollWindow.scrollTop - scrollWindow.offsetTop);
+    startPos = Math.max(0, Math.floor(relScroll / VIRTUAL_ROW_H) - VIRTUAL_OVERSCAN);
+    const vis = Math.ceil(scrollWindow.viewportH / VIRTUAL_ROW_H) + VIRTUAL_OVERSCAN * 2;
+    endPos = Math.min(entries.length, startPos + Math.max(vis, 14));
+    if (drag) {
+      startPos = Math.min(startPos, drag.from);
+      endPos = Math.max(endPos, drag.from + 1);
+    }
+    padTop = startPos * VIRTUAL_ROW_H;
+    padBottom = Math.max(0, (entries.length - endPos) * VIRTUAL_ROW_H);
+  }
+
+  const rows: React.ReactNode[] = [];
+  for (let pos = startPos; pos < endPos; pos++) {
+    const entry = entries[pos];
+    const isDragged = drag?.from === pos;
+    rows.push(
+      <QueueRow
+        key={keys[pos]}
+        pos={pos}
+        registerRowRef={registerRowRef}
+        entry={entry}
+        number={numberFrom + slotFor(pos)}
+        isNext={entry.index === queueIndex + 1}
+        queueIndex={queueIndex}
+        cumulativeOffsetMs={startOffsets.get(entry.index) ?? 0}
+        priority={priority}
+        dragging={Boolean(isDragged && !drag?.released)}
+        offsetY={offsetFor(pos)}
+        animateOffset={!settling && !(isDragged && !drag?.released)}
+        onRowPointerDown={beginPress}
+      />
+    );
+  }
 
   return (
-    <div ref={listRef} className="qd-list">
-      {entries.map((entry, pos) => {
-        const isDragged = drag?.from === pos;
-        return (
-          <QueueRow
-            key={keys[pos]}
-            rowRef={(el) => {
-              rowRefs.current[pos] = el;
-            }}
-            entry={entry}
-            number={numberFrom + slotFor(pos)}
-            startsInMs={startOffsets.get(entry.index) ?? 0}
-            priority={priority}
-            dragging={Boolean(isDragged && !drag?.released)}
-            offsetY={offsetFor(pos)}
-            animateOffset={!settling && !(isDragged && !drag?.released)}
-            onPointerDown={(e) => beginPress(pos, e)}
-          />
-        );
-      })}
+    <div
+      ref={listRef}
+      className="qd-list"
+      style={virtualized ? { paddingTop: padTop, paddingBottom: padBottom } : undefined}
+    >
+      {rows}
     </div>
   );
-};
+});
 
 const QueueRow: React.FC<{
-  rowRef: (el: HTMLDivElement | null) => void;
+  pos: number;
+  registerRowRef: (pos: number, el: HTMLDivElement | null) => void;
   entry: Entry;
   number: number;
-  startsInMs: number;
+  isNext: boolean;
+  queueIndex: number;
+  cumulativeOffsetMs: number;
   priority: boolean;
   dragging: boolean;
   offsetY: number;
   animateOffset: boolean;
-  onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
-}> = ({ rowRef, entry, number, startsInMs, priority, dragging, offsetY, animateOffset, onPointerDown }) => {
-  const { track, index } = entry;
-  const queueJump = usePlayerStore((s) => s.queueJump);
-  const queueMove = usePlayerStore((s) => s.queueMove);
-  const queueRemove = usePlayerStore((s) => s.queueRemove);
-  const queueIndex = usePlayerStore((s) => s.queueIndex);
-  const [leaving, setLeaving] = useState(false);
+  onRowPointerDown: (pos: number, e: React.PointerEvent<HTMLDivElement>) => void;
+}> = React.memo(
+  ({
+    pos,
+    registerRowRef,
+    entry,
+    number,
+    isNext,
+    queueIndex,
+    cumulativeOffsetMs,
+    priority,
+    dragging,
+    offsetY,
+    animateOffset,
+    onRowPointerDown,
+  }) => {
+    const { track, index } = entry;
+    const [leaving, setLeaving] = useState(false);
 
-  const removeRow = () => {
-    setLeaving(true);
-    setTimeout(() => {
-      // Only remove if the row is still where we think it is.
-      const live = usePlayerStore.getState().queue[index];
-      if (live && live.id === track.id) void queueRemove(index);
-      else setLeaving(false);
-    }, ROW_EXIT_MS);
-  };
+    const removeRow = () => {
+      setLeaving(true);
+      setTimeout(() => {
+        const st = usePlayerStore.getState();
+        const live = st.queue[index];
+        if (live && live.id === track.id) void st.queueRemove(index);
+        else setLeaving(false);
+      }, ROW_EXIT_MS);
+    };
 
-  const isNext = index === queueIndex + 1;
-  const startsLabel = isNext && startsInMs < 1000 ? 'next' : `in ${formatDuration(startsInMs)}`;
-
-  return (
-    <div className={`qd-row-wrap${leaving ? ' qd-row-wrap--leaving' : ''}`}>
-      <div>
-        <div
-          ref={rowRef}
-          role="button"
-          tabIndex={0}
-          className={`qd-row${dragging ? ' qd-row--dragging' : ''}${priority ? ' qd-row--priority' : ''}${
-            isNext && !dragging ? ' qd-row--next' : ''
-          }`}
-          onPointerDown={onPointerDown}
-          onClick={() => void queueJump(index)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              void queueJump(index);
-            } else if (e.key === 'Delete' || e.key === 'Backspace') {
-              e.preventDefault();
-              removeRow();
-            } else if (e.altKey && e.key === 'ArrowUp' && index > queueIndex + 1) {
-              e.preventDefault();
-              void queueMove(index, index - 1);
-            } else if (e.altKey && e.key === 'ArrowDown') {
-              e.preventDefault();
-              void queueMove(index, index + 1);
-            }
-          }}
-          title={`Play ${track.title} · drag to reorder`}
-          style={{
-            transform: offsetY ? `translate3d(0, ${offsetY}px, 0)` : undefined,
-            transition: animateOffset
-              ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background 160ms ease'
-              : 'none',
-          }}
-        >
-          <span className="font-mono qd-num" aria-hidden="true">
-            <span className="qd-num-label">{String(number).padStart(2, '0')}</span>
-            <Play size={12} fill="currentColor" className="qd-num-play" />
-          </span>
-          <span className="qd-art">
-            <ArtworkPlate url={track.artworkUrl} alt="" size={44} showRegistration={false} />
-          </span>
-          <span className="qd-text">
-            <span className="qd-track-title">{track.title}</span>
-            <span className="qd-track-artist">{track.artistName}</span>
-          </span>
-          <span className="qd-trail">
-            <span className="qd-times font-mono">
-              <span className="qd-dur">{formatDuration(track.durationMs)}</span>
-              <span className={`qd-starts${startsLabel === 'next' ? ' qd-starts--next' : ''}`}>{startsLabel}</span>
+    return (
+      <div className={`qd-row-wrap${leaving ? ' qd-row-wrap--leaving' : ''}`}>
+        <div>
+          <div
+            ref={(el) => registerRowRef(pos, el)}
+            role="button"
+            tabIndex={0}
+            className={`qd-row${dragging ? ' qd-row--dragging' : ''}${priority ? ' qd-row--priority' : ''}${
+              isNext && !dragging ? ' qd-row--next' : ''
+            }`}
+            onPointerDown={(e) => onRowPointerDown(pos, e)}
+            onClick={() => void usePlayerStore.getState().queueJump(index)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                void usePlayerStore.getState().queueJump(index);
+              } else if (e.key === 'Delete' || e.key === 'Backspace') {
+                e.preventDefault();
+                removeRow();
+              } else if (e.altKey && e.key === 'ArrowUp' && index > queueIndex + 1) {
+                e.preventDefault();
+                void usePlayerStore.getState().queueMove(index, index - 1);
+              } else if (e.altKey && e.key === 'ArrowDown') {
+                e.preventDefault();
+                void usePlayerStore.getState().queueMove(index, index + 1);
+              }
+            }}
+            title={`Play ${track.title} · drag to reorder`}
+            style={{
+              transform: offsetY ? `translate3d(0, ${offsetY}px, 0)` : undefined,
+              transition: animateOffset
+                ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background 160ms ease'
+                : 'none',
+            }}
+          >
+            <span className="font-mono qd-num" aria-hidden="true">
+              <span className="qd-num-label">{String(number).padStart(2, '0')}</span>
+              <Play size={12} fill="currentColor" className="qd-num-play" />
             </span>
-            <span className="qd-actions">
-              {!priority && (
+            <span className="qd-art">
+              <ArtworkPlate url={track.artworkUrl} alt="" size={44} showRegistration={false} />
+            </span>
+            <span className="qd-text">
+              <span className="qd-track-title">{track.title}</span>
+              <span className="qd-track-artist">{track.artistName}</span>
+            </span>
+            <span className="qd-trail">
+              <span className="qd-times font-mono">
+                <span className="qd-dur">{formatDuration(track.durationMs)}</span>
+                <RowStartsIn cumulativeOffsetMs={cumulativeOffsetMs} isNext={isNext} />
+              </span>
+              <span className="qd-actions">
+                {!priority && (
+                  <button
+                    type="button"
+                    data-row-action
+                    className="qd-row-btn"
+                    disabled={isNext}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void usePlayerStore.getState().queueMove(index, queueIndex + 1);
+                    }}
+                    title={isNext ? 'Already next' : 'Play next'}
+                    aria-label={`Play ${track.title} next`}
+                  >
+                    <ListStart size={14} />
+                  </button>
+                )}
                 <button
                   type="button"
                   data-row-action
-                  className="qd-row-btn"
-                  disabled={isNext}
+                  className="qd-row-btn qd-row-btn--danger"
                   onClick={(e) => {
                     e.stopPropagation();
-                    void queueMove(index, queueIndex + 1);
+                    removeRow();
                   }}
-                  title={isNext ? 'Already next' : 'Play next'}
-                  aria-label={`Play ${track.title} next`}
+                  title="Remove from queue"
+                  aria-label={`Remove ${track.title} from queue`}
                 >
-                  <ListStart size={14} />
+                  <X size={14} />
                 </button>
-              )}
-              <button
-                type="button"
-                data-row-action
-                className="qd-row-btn qd-row-btn--danger"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  removeRow();
-                }}
-                title="Remove from queue"
-                aria-label={`Remove ${track.title} from queue`}
-              >
-                <X size={14} />
-              </button>
+              </span>
             </span>
-          </span>
+          </div>
         </div>
       </div>
-    </div>
-  );
-};
+    );
+  }
+);
 
 const HistoryRow: React.FC<{ track: Track; onPlay: () => void }> = ({ track, onPlay }) => {
   return (

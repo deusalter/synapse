@@ -70,6 +70,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
   const [recentQueries, setRecentQueries] = useState<string[]>([]);
 
   const reqSeqRef = useRef(0);
+  const lastExecutedKeyRef = useRef<string | null>(null);
   const albumsSectionRef = useRef<HTMLElement | null>(null);
   const artistsSectionRef = useRef<HTMLElement | null>(null);
   const tracksSectionRef = useRef<HTMLElement | null>(null);
@@ -98,8 +99,9 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     setQuery(initialQuery ?? '');
   }, [initialQuery]);
 
-  // Immediately populate Search with real catalog music from discoverHome when idle
+  // Only fetch idle browse data when query is empty and browseData isn't already loaded
   useEffect(() => {
+    if (query.trim() || browseData) return;
     let active = true;
     setBrowseLoading(true);
     void bridge
@@ -114,17 +116,19 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     return () => {
       active = false;
     };
-  }, []);
+  }, [query, browseData]);
 
   const executeSearch = useCallback(async (q: string, prov: ProviderFilter) => {
     const trimmed = q.trim();
     if (!trimmed) {
+      lastExecutedKeyRef.current = null;
       setResults(null);
       setError(null);
       setLoading(false);
       return;
     }
 
+    lastExecutedKeyRef.current = `${prov}:${trimmed}`;
     const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
@@ -144,10 +148,12 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
+      lastExecutedKeyRef.current = null;
       setResults(null);
       setLoading(false);
       return;
     }
+    if (lastExecutedKeyRef.current === `${provider}:${trimmed}`) return;
     const timer = setTimeout(() => {
       void executeSearch(trimmed, provider);
     }, 240);

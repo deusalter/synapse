@@ -26,6 +26,7 @@ import {
 import { usePlayerStore } from '../../stores/playerStore';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
+import { VirtualList } from '../common/VirtualWindow';
 import {
   PlayingBars,
   QueueButtons,
@@ -561,13 +562,18 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
             </button>
           </div>
         ) : (
-          <div className="print-plate" style={{ border: '1px solid var(--border-strong)', overflow: 'visible' }}>
-            {tracks.map((track, idx) => {
+          <VirtualList
+            className="print-plate"
+            style={{ border: '1px solid var(--border-strong)', overflow: 'visible' }}
+            items={tracks}
+            itemHeight={54}
+            overscan={10}
+            getKey={(track, idx) => `${track.id}-${idx}`}
+            renderItem={(track, idx) => {
               const isCurrent = currentTrackId === track.id;
               const isFav = favoriteTrackIds.has(track.id) || Boolean(track.isFavorite);
               return (
                 <div
-                  key={`${track.id}-${idx}`}
                   className={`ledger-row ${isCurrent ? 'ledger-row--playing' : ''}`}
                   onClick={() => void playTrack(track, tracks, idx)}
                   style={{
@@ -575,7 +581,9 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                       '36px 38px minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr) 54px 132px',
                     gap: 10,
                     padding: '8px 14px',
-                    minHeight: 48,
+                    minHeight: 54,
+                    height: 54,
+                    boxSizing: 'border-box',
                     cursor: 'pointer',
                   }}
                 >
@@ -697,8 +705,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                   </div>
                 </div>
               );
-            })}
-          </div>
+            }}
+          />
         )}
       </section>
     </div>

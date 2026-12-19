@@ -319,17 +319,31 @@ export function addNext(s: QueueState, tracks: Track[]): void {
     addEnd(s, tracks);
     return;
   }
-  let at = m.index + 1 + Math.min(s.playNextCount, m.entries.length - m.index - 1);
-  for (const track of tracks) {
-    m.entries.splice(at, 0, { track, key: keyAfter(m.entries, at - 1), next: true });
-    at += 1;
+  const at = m.index + 1 + Math.min(s.playNextCount, m.entries.length - m.index - 1);
+  // Compute all K strictly increasing keys in O(Q + K) + a single splice instead of O(K*Q)
+  const base = m.entries[at - 1]?.key ?? maxKey(m.entries);
+  let upper = Infinity;
+  for (let i = 0; i < m.entries.length; i++) {
+    const k = m.entries[i].key;
+    if (k > base && k < upper) upper = k;
   }
+  const step = Number.isFinite(upper) ? (upper - base) / (tracks.length + 1) : 1;
+  const inserted: Entry[] = tracks.map((track, idx) => ({
+    track,
+    key: base + step * (idx + 1),
+    next: true,
+  }));
+  m.entries.splice(at, 0, ...inserted);
   implode(s, m);
 }
 
 export function addEnd(s: QueueState, tracks: Track[]): void {
   const m = explode(s);
-  for (const track of tracks) m.entries.push({ track, key: maxKey(m.entries) + 1, next: false });
+  let k = maxKey(m.entries);
+  for (const track of tracks) {
+    k += 1;
+    m.entries.push({ track, key: k, next: false });
+  }
   implode(s, m);
 }
 

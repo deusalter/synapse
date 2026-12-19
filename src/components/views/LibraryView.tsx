@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Shuffle,
@@ -39,8 +39,10 @@ import {
   shuffleArray,
 } from './_shared';
 import { UnifiedAlbumCard } from './editions/UnifiedAlbumCard';
+import type { AlbumGroup } from './editions/editionModel';
 import { LibraryTools } from './LibraryTools';
 import { useAlbumGroups } from './editions/useEditions';
+import { VirtualGrid, VirtualList } from '../common/VirtualWindow';
 
 export type LibraryTab = 'albums' | 'tracks' | 'playlists' | 'local' | 'history';
 
@@ -95,9 +97,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const favoriteTrackIds = usePlayerStore((s) => s.favoriteTrackIds);
   const playlists = usePlayerStore((s) => s.playlists);
   const providerStatus = usePlayerStore((s) => s.providerStatus);
-  const scanProgress = usePlayerStore((s) => s.scanProgress);
-  const currentTrackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
-  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  // Guard high-frequency live state while LibraryView is hidden via display:none in App.tsx
+  const scanProgress = usePlayerStore((s) => (isActive ? s.scanProgress : null));
+  const currentTrackId = usePlayerStore((s) => (isActive ? (s.currentTrack?.id ?? null) : null));
+  const isPlaying = usePlayerStore((s) => (isActive ? s.isPlaying : false));
 
   const playAlbum = usePlayerStore((s) => s.playAlbum);
   const playTrack = usePlayerStore((s) => s.playTrack);
@@ -188,6 +191,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }, [pushToast]);
 
+  const localTrackCount = providerStatus?.localTrackCount;
+  const localFoldersLen = providerStatus?.localFolders.length;
   useEffect(() => {
     if (!isActive) return;
     if (tab === 'local') {
@@ -196,23 +201,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     } else if (tab === 'history') {
       void loadHistory();
     }
-  }, [isActive, tab, loadLocalAlbums, loadDetectedFolders, loadHistory]);
+  }, [isActive, tab, localTrackCount, localFoldersLen, loadLocalAlbums, loadDetectedFolders, loadHistory]);
 
-  useEffect(() => {
-    if (tab === 'local') {
-      void loadLocalAlbums();
-      void loadDetectedFolders();
-    }
-  }, [
-    tab,
-    providerStatus?.localTrackCount,
-    providerStatus?.localFolders.length,
-    loadLocalAlbums,
-    loadDetectedFolders,
-  ]);
+  const deferredAlbumFilter = useDeferredValue(albumFilter);
+  const deferredTrackFilter = useDeferredValue(trackFilter);
+  const deferredLocalFilter = useDeferredValue(localFilter);
 
   const filteredSavedAlbums = useMemo(() => {
-    const q = albumFilter.trim().toLowerCase();
+    const q = deferredAlbumFilter.trim().toLowerCase();
     if (!q) return savedAlbums;
     return savedAlbums.filter(
       (a) =>
@@ -221,10 +217,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         (a.genre ?? '').toLowerCase().includes(q) ||
         (a.label ?? '').toLowerCase().includes(q)
     );
-  }, [savedAlbums, albumFilter]);
+  }, [savedAlbums, deferredAlbumFilter]);
 
   const filteredLikedTracks = useMemo(() => {
-    const q = trackFilter.trim().toLowerCase();
+    const q = deferredTrackFilter.trim().toLowerCase();
     if (!q) return favoriteTracks;
     return favoriteTracks.filter(
       (t) =>
@@ -232,10 +228,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         t.artistName.toLowerCase().includes(q) ||
         t.albumTitle.toLowerCase().includes(q)
     );
-  }, [favoriteTracks, trackFilter]);
+  }, [favoriteTracks, deferredTrackFilter]);
 
   const filteredLocalAlbums = useMemo(() => {
-    const q = localFilter.trim().toLowerCase();
+    const q = deferredLocalFilter.trim().toLowerCase();
     if (!q) return localAlbums;
     return localAlbums.filter(
       (a) =>
@@ -243,7 +239,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         a.artistName.toLowerCase().includes(q) ||
         (a.genre ?? '').toLowerCase().includes(q)
     );
-  }, [localAlbums, localFilter]);
+  }, [localAlbums, deferredLocalFilter]);
 
   const historyTracks = useMemo(() => history.map((h) => h.track), [history]);
 
@@ -279,11 +275,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     },
     [openArtist, openSearch]
   );
+  const savedAlbumIdSet = usePlayerStore((s) => s.savedAlbumIds);
   const handleRemoveSavedCard = useCallback(
     (album: AlbumSummary) => {
       void toggleSaveAlbum(album);
     },
     [toggleSaveAlbum]
+  );
+  const handleRemoveSavedGroup = useCallback(
+    (group: AlbumGroup) => {
+      // A grouped card may display a local copy. Only remove a single saved edition.
+      const saved = group.editions.filter((e) => savedAlbumIdSet.has(e.album.id));
+      const selected = saved.find((e) => e.album.id === group.primary.album.id);
+      if (selected) handleRemoveSavedCard(selected.album);
+      else if (saved.length === 1) handleRemoveSavedCard(saved[0].album);
+      else handleOpenAlbumCard(group.primary.album);
+    },
+    [savedAlbumIdSet, handleRemoveSavedCard, handleOpenAlbumCard]
   );
 
   const handleAddMusicFolder = async () => {
@@ -579,16 +587,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
             </div>
           ) : (
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))',
-                gap: 14,
-              }}
-            >
-              {savedGroups.map((group) => (
+            <VirtualGrid
+              items={savedGroups}
+              minColumnWidth={195}
+              gap={14}
+              footerHeightEstimate={92}
+              overscanRows={3}
+              getKey={(group) => group.key + group.primary.album.id}
+              renderItem={(group) => (
                 <UnifiedAlbumCard
-                  key={group.key + group.primary.album.id}
                   group={group}
                   saved
                   showDualActions
@@ -596,17 +603,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   onOpen={handleOpenAlbumCard}
                   onPlay={handlePlayAlbumCard}
                   onArtistClick={handleArtistCardClick}
-                  onRemoveSaved={() => {
-                    // A grouped card may display a local copy. Only remove a single saved edition.
-                    const saved = group.editions.filter(e => savedAlbums.some(a => a.id === e.album.id));
-                    const selected = saved.find(e => e.album.id === group.primary.album.id);
-                    if (selected) handleRemoveSavedCard(selected.album);
-                    else if (saved.length === 1) handleRemoveSavedCard(saved[0].album);
-                    else handleOpenAlbumCard(group.primary.album);
-                  }}
+                  onRemoveSaved={() => handleRemoveSavedGroup(group)}
                 />
-              ))}
-            </div>
+              )}
+            />
           )}
         </section>
       )}
@@ -667,12 +667,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             </div>
           ) : (
-            <div className="print-plate" style={{ border: '1px solid var(--border-strong)', overflow: 'visible' }}>
-              {filteredLikedTracks.map((track: Track, idx: number) => {
+            <VirtualList
+              className="print-plate"
+              style={{ border: '1px solid var(--border-strong)', overflow: 'visible' }}
+              items={filteredLikedTracks}
+              itemHeight={54}
+              overscan={10}
+              getKey={(track) => track.id}
+              renderItem={(track: Track, idx: number) => {
                 const isCurrent = currentTrackId === track.id;
                 return (
                   <div
-                    key={track.id}
                     className={`ledger-row ${isCurrent ? 'ledger-row--playing' : ''}`}
                     onClick={() => void playTrack(track, filteredLikedTracks, idx)}
                     style={{
@@ -680,7 +685,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         '36px 38px minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr) 54px 132px',
                       gap: 10,
                       padding: '8px 14px',
-                      minHeight: 48,
+                      minHeight: 54,
+                      height: 54,
+                      boxSizing: 'border-box',
                       cursor: 'pointer',
                     }}
                   >
@@ -788,8 +795,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     </div>
                   </div>
                 );
-              })}
-            </div>
+              }}
+            />
           )}
         </section>
       )}
@@ -1269,24 +1276,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))',
-                  gap: 14,
-                }}
-              >
-                {localGroups.map((group) => (
+              <VirtualGrid
+                items={localGroups}
+                minColumnWidth={195}
+                gap={14}
+                footerHeightEstimate={92}
+                overscanRows={3}
+                getKey={(group) => group.key + group.primary.album.id}
+                renderItem={(group) => (
                   <UnifiedAlbumCard
-                    key={group.key + group.primary.album.id}
                     group={group}
                     showProvider
                     onOpen={handleOpenAlbumCard}
                     onPlay={handlePlayAlbumCard}
                     onArtistClick={handleArtistCardClick}
                   />
-                ))}
-              </div>
+                )}
+              />
             )}
           </div>
         </section>
@@ -1319,14 +1325,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <div style={{ fontSize: 13.5, color: 'var(--ink-secondary)' }}>No playback history yet.</div>
             </div>
           ) : (
-            <div className="print-plate" style={{ border: '1px solid var(--border-strong)', overflow: 'visible' }}>
-              {history.map((entry, idx) => {
+            <VirtualList
+              className="print-plate"
+              style={{ border: '1px solid var(--border-strong)', overflow: 'visible' }}
+              items={history}
+              itemHeight={54}
+              overscan={10}
+              getKey={(entry, idx) => `${entry.id}-${idx}`}
+              renderItem={(entry, idx) => {
                 const track = entry.track;
                 const isCurrent = currentTrackId === track.id;
                 const isFav = favoriteTrackIds.has(track.id) || Boolean(track.isFavorite);
                 return (
                   <div
-                    key={`${entry.id}-${idx}`}
                     className={`ledger-row ${isCurrent ? 'ledger-row--playing' : ''}`}
                     onClick={() => void playTrack(track, historyTracks, idx)}
                     style={{
@@ -1334,7 +1345,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         '88px 38px minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr) 54px 132px',
                       gap: 10,
                       padding: '8px 14px',
-                      minHeight: 48,
+                      minHeight: 54,
+                      height: 54,
+                      boxSizing: 'border-box',
                       cursor: 'pointer',
                     }}
                   >
@@ -1435,8 +1448,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     </div>
                   </div>
                 );
-              })}
-            </div>
+              }}
+            />
           )}
         </section>
       )}

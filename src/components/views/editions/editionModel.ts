@@ -62,11 +62,22 @@ function fold(s: string): string {
     .replace(/\s+/g, ' ');
 }
 
+const NORMALIZE_ARTIST_CACHE = new Map<string, string>();
+const PARSE_TITLE_CACHE = new Map<string, ParsedTitle>();
+const MAX_PARSE_CACHE = 4096;
+
 export function normalizeArtist(name: string | null | undefined): string {
   if (!name) return '';
+  const hit = NORMALIZE_ARTIST_CACHE.get(name);
+  if (hit !== undefined) return hit;
   let s = name.split(/\s*(?:,|;|\/|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b)\s*/i)[0] ?? name;
-  s = fold(s);
-  return s.replace(/^the /, '');
+  s = fold(s).replace(/^the /, '');
+  if (NORMALIZE_ARTIST_CACHE.size >= MAX_PARSE_CACHE) {
+    const first = NORMALIZE_ARTIST_CACHE.keys().next().value;
+    if (first !== undefined) NORMALIZE_ARTIST_CACHE.delete(first);
+  }
+  NORMALIZE_ARTIST_CACHE.set(name, s);
+  return s;
 }
 
 const KIND_PATTERNS: Array<{ kind: EditionKind; re: RegExp }> = [
@@ -94,6 +105,8 @@ export interface ParsedTitle {
 }
 
 export function parseAlbumTitle(title: string): ParsedTitle {
+  const cached = PARSE_TITLE_CACHE.get(title);
+  if (cached) return cached;
   let rest = title.trim();
   const tags: string[] = [];
   // Peel descriptors repeatedly from the end: "(Deluxe) [2011 Remaster]", " - Remastered 2009".
@@ -117,13 +130,19 @@ export function parseAlbumTitle(title: string): ParsedTitle {
     }
   }
   const y = joined.match(/\b(19[5-9]\d|20[0-4]\d)\b/);
-  return {
+  const parsed: ParsedTitle = {
     base: rest,
     baseKey: fold(rest) || rest.toLowerCase(),
     tags,
     tagYear: y ? Number(y[1]) : null,
     kind,
   };
+  if (PARSE_TITLE_CACHE.size >= MAX_PARSE_CACHE) {
+    const first = PARSE_TITLE_CACHE.keys().next().value;
+    if (first !== undefined) PARSE_TITLE_CACHE.delete(first);
+  }
+  PARSE_TITLE_CACHE.set(title, parsed);
+  return parsed;
 }
 
 export function typeBucket(t: ReleaseType | null | undefined): 'long' | 'short' | 'other' {

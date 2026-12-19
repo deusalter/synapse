@@ -17,10 +17,13 @@ import {
 } from 'lucide-react';
 import type { Track } from '../../types/synapse';
 import { usePlayerStore } from '../../stores/playerStore';
+import { useCompactMode } from '../compact/compactMode';
+import { isLowPerf } from '../../services/perfTier';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { audioStreamBridge } from '../../services/audioStream';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
+import { VirtualList } from '../common/VirtualWindow';
 import { AddToPlaylistButton } from '../views/_shared';
 import { QualityBadge, usePlaybackStatus } from './PlaybackPath';
 import {
@@ -42,27 +45,9 @@ const SIDEBAR_ADD_TO_PLAYLIST_STYLE: React.CSSProperties = {
   background: '#252538',
 };
 
-/** Stabilizes queue array reference across 10Hz playback snapshots when track order is unchanged */
+/** Queue reference is structurally stabilized in playerStore.applySnapshot/applyTick */
 function useStableQueue(): Track[] {
-  const prevRef = useRef<Track[]>([]);
-  return usePlayerStore((s) => {
-    const next = s.queue;
-    const prev = prevRef.current;
-    if (
-      prev.length === next.length &&
-      prev.every(
-        (t, i) =>
-          t.id === next[i].id &&
-          t.artworkUrl === next[i].artworkUrl &&
-          t.title === next[i].title &&
-          t.durationMs === next[i].durationMs
-      )
-    ) {
-      return prev;
-    }
-    prevRef.current = next;
-    return next;
-  });
+  return usePlayerStore((s) => s.queue);
 }
 
 const NOUS_QUALITY_STYLE: React.CSSProperties = {
@@ -101,6 +86,7 @@ function formatTotalDuration(ms: number): string {
 const MiniPixelSpectrum: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlaying }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
+  const isCompact = useCompactMode((s) => s.mode !== 'normal');
   const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
   const playingRef = useRef(isPlaying);
   playingRef.current = isPlaying;
@@ -121,18 +107,46 @@ const MiniPixelSpectrum: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlay
     const peaks = new Float32Array(BANDS);
     const levels = new Float32Array(BANDS);
 
+    const drawResting = () => {
+      ctx.fillStyle = '#090912';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+      for (let y = 2; y < H; y += 4) ctx.fillRect(0, y, W, 1);
+      const gap = 4;
+      const barW = Math.floor((W - (BANDS + 1) * gap) / BANDS);
+      const totalUsed = BANDS * barW + (BANDS - 1) * gap;
+      const startX = Math.floor((W - totalUsed) / 2);
+      const segH = 3;
+      const segGap = 1;
+      for (let i = 0; i < BANDS; i++) {
+        const x = startX + i * (barW + gap);
+        ctx.fillStyle = '#415fd6';
+        ctx.fillRect(x, H - 2 - (segH + segGap), barW, segH);
+      }
+    };
+
+    // Dormant when paused, hidden, compact, calm/hyperfocus, or low-perf -> 0 rAF/sec idle!
+    if (!isPlaying || isCompact || sensoryLevel === 'hyperfocus' || isLowPerf()) {
+      drawResting();
+      return;
+    }
+
     let rafId = 0;
     let lastDraw = 0;
 
     const drawFrame = (now: number) => {
+      if (document.hidden || !playingRef.current) {
+        rafId = 0;
+        drawResting();
+        return;
+      }
       rafId = requestAnimationFrame(drawFrame);
       if (now - lastDraw < 33) return; // ~30fps
       const dt = Math.min(0.1, (now - (lastDraw || now)) / 1000);
       lastDraw = now;
 
       const frame = audioStreamBridge.sampleFrame(dt);
-      const snap = audioStreamBridge.getLatestSnapshot();
-      const playing = playingRef.current;
+      const energy = audioStreamBridge.getLatestEnergy();
       const t = now * 0.0022;
 
       ctx.fillStyle = '#090912';
@@ -156,18 +170,8 @@ const MiniPixelSpectrum: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlay
         // Pair 32 Bark bands (indices 32..63) into 16 visual bands
         const barkA = frame[32 + i * 2] ?? 0;
         const barkB = frame[32 + i * 2 + 1] ?? 0;
-        let target = (barkA + barkB) * 0.55 + snap.energy * 0.16;
-
-        if (!playing || sensoryLevel === 'hyperfocus') {
-          // Gentle calm idle breathing pulse when paused
-          const wave = 0.5 + 0.5 * Math.sin(t * 1.15 + i * 0.42);
-          const centerBell = 1 - Math.abs((i - 7.5) / 8.5) * 0.6;
-          target = playing ? Math.min(1, target) : 0.08 + 0.14 * wave * centerBell;
-        } else {
-          // Subtle musical presence lift so bars stay lively even on quiet passages
-          const ripple = 0.04 * (0.5 + 0.5 * Math.sin(t * 3.1 + i * 0.7));
-          target = Math.min(1, Math.max(0.06, target * 1.15 + ripple));
-        }
+        const ripple = 0.04 * (0.5 + 0.5 * Math.sin(t * 3.1 + i * 0.7));
+        const target = Math.min(1, Math.max(0.06, ((barkA + barkB) * 0.55 + energy * 0.16) * 1.15 + ripple));
 
         const smooth = target > levels[i] ? 0.45 : 0.22;
         levels[i] += (target - levels[i]) * smooth;
@@ -195,18 +199,26 @@ const MiniPixelSpectrum: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlay
         }
 
         // Crisp peak hold pixel
-        if (playing) {
-          const peakSeg = Math.min(maxSegs - 1, Math.max(litSegs, Math.round(peaks[i] * maxSegs)));
-          const py = H - 2 - (peakSeg + 1) * (segH + segGap);
-          ctx.fillStyle = '#f3f1ff';
-          ctx.fillRect(x, py, barW, 2);
-        }
+        const peakSeg = Math.min(maxSegs - 1, Math.max(litSegs, Math.round(peaks[i] * maxSegs)));
+        const py = H - 2 - (peakSeg + 1) * (segH + segGap);
+        ctx.fillStyle = '#f3f1ff';
+        ctx.fillRect(x, py, barW, 2);
       }
     };
 
-    rafId = requestAnimationFrame(drawFrame);
-    return () => cancelAnimationFrame(rafId);
-  }, [fullscreenOpen, sensoryLevel]);
+    const onVis = () => {
+      if (!document.hidden && !rafId && playingRef.current) {
+        lastDraw = 0;
+        rafId = requestAnimationFrame(drawFrame);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    if (!document.hidden) rafId = requestAnimationFrame(drawFrame);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [fullscreenOpen, isCompact, isPlaying, sensoryLevel]);
 
   return (
     <div
@@ -772,14 +784,21 @@ const SidebarQueueSection: React.FC = React.memo(() => {
               </div>
             </div>
 
-            {priorityEntries.map(({ track, index }) => (
+            <VirtualList
+              items={priorityEntries}
+              itemHeight={42}
+              overscan={6}
+              threshold={30}
+              getKey={({ track, index }) => `${track.id}-prio-${index}`}
+              renderItem={({ track, index }) => (
               <div
-                key={`${track.id}-prio-${index}`}
                 className="ledger-row"
                 style={{
                   gridTemplateColumns: '28px 1fr auto',
                   gap: 8,
                   padding: '6px 8px',
+                  height: 42,
+                  boxSizing: 'border-box',
                   background: 'rgba(242, 184, 75, 0.06)',
                   borderBottom: '1px dashed rgba(255,255,255,0.08)',
                 }}
@@ -862,7 +881,8 @@ const SidebarQueueSection: React.FC = React.memo(() => {
                   </button>
                 </div>
               </div>
-            ))}
+              )}
+            />
           </div>
         )}
 
@@ -916,14 +936,21 @@ const SidebarQueueSection: React.FC = React.memo(() => {
             End of queue after priority tracks.
           </div>
         ) : (
-          laterEntries.map(({ track, index }) => (
+          <VirtualList
+            items={laterEntries}
+            itemHeight={42}
+            overscan={8}
+            threshold={30}
+            getKey={({ track, index }) => `${track.id}-${index}`}
+            renderItem={({ track, index }) => (
             <div
-              key={`${track.id}-${index}`}
               className="ledger-row"
               style={{
                 gridTemplateColumns: '28px 1fr auto',
                 gap: 8,
                 padding: '6px 8px',
+                height: 42,
+                boxSizing: 'border-box',
                 borderBottom: '1px dashed rgba(255,255,255,0.08)',
               }}
             >
@@ -992,7 +1019,8 @@ const SidebarQueueSection: React.FC = React.memo(() => {
                 </button>
               </div>
             </div>
-          ))
+            )}
+          />
         )}
       </div>
     </section>

@@ -21,7 +21,7 @@ import { useThemeStore } from '../../stores/themeStore';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { GlyphStage, GlyphSynapseMark } from '../visual/SynapseIcons';
 import { QualityBadge } from './PlaybackPath';
-import { CompactModeButtons } from '../compact/CompactPlayer';
+import { CompactModeButtons } from '../compact/CompactModeButtons';
 import { isMac, shortcutLabel } from '../../services/platform';
 
 type SearchProviderTab = 'all' | 'spotify' | 'local' | 'deezer' | 'netease';
@@ -213,6 +213,7 @@ export const TitleBar: React.FC = () => {
 
   useEffect(() => {
     let mounted = true;
+    let resizeTimer: number | null = null;
     const syncMax = () => {
       void bridge.windowIsMaximized().then((val) => {
         if (mounted) setIsMaximized(val);
@@ -221,11 +222,19 @@ export const TitleBar: React.FC = () => {
         if (mounted) setIsFullscreen(val);
       });
     };
+    const onResize = () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        syncMax();
+      }, 150);
+    };
     syncMax();
-    window.addEventListener('resize', syncMax);
+    window.addEventListener('resize', onResize, { passive: true });
     return () => {
       mounted = false;
-      window.removeEventListener('resize', syncMax);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      window.removeEventListener('resize', onResize);
     };
   }, []);
 

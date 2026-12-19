@@ -77,7 +77,7 @@ impl Database {
                 PRAGMA query_only = ON;
                 PRAGMA temp_store = MEMORY;
                 PRAGMA mmap_size = 268435456;
-                PRAGMA cache_size = -64000;
+                PRAGMA cache_size = -16000;
                 PRAGMA busy_timeout = 5000;
                 ",
             )
@@ -158,7 +158,8 @@ impl Database {
             );
 
             CREATE INDEX IF NOT EXISTS idx_local_albums_title ON local_albums(album_title);
-            CREATE INDEX IF NOT EXISTS idx_local_albums_artist ON local_albums(artist_name);
+            DROP INDEX IF EXISTS idx_local_albums_artist;
+            CREATE INDEX IF NOT EXISTS idx_local_albums_artist_nocase ON local_albums(artist_name COLLATE NOCASE);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS local_tracks_fts USING fts5(
                 title,
@@ -169,23 +170,6 @@ impl Database {
                 content_rowid='rowid',
                 tokenize='unicode61 remove_diacritics 2'
             );
-
-            CREATE TRIGGER IF NOT EXISTS local_tracks_ai AFTER INSERT ON local_tracks BEGIN
-                INSERT INTO local_tracks_fts(rowid, title, artist_name, album_title, album_artist)
-                VALUES (new.rowid, new.title, new.artist_name, new.album_title, COALESCE(new.album_artist, ''));
-            END;
-
-            CREATE TRIGGER IF NOT EXISTS local_tracks_ad AFTER DELETE ON local_tracks BEGIN
-                INSERT INTO local_tracks_fts(local_tracks_fts, rowid, title, artist_name, album_title, album_artist)
-                VALUES ('delete', old.rowid, old.title, old.artist_name, old.album_title, COALESCE(old.album_artist, ''));
-            END;
-
-            CREATE TRIGGER IF NOT EXISTS local_tracks_au AFTER UPDATE ON local_tracks BEGIN
-                INSERT INTO local_tracks_fts(local_tracks_fts, rowid, title, artist_name, album_title, album_artist)
-                VALUES ('delete', old.rowid, old.title, old.artist_name, old.album_title, COALESCE(old.album_artist, ''));
-                INSERT INTO local_tracks_fts(rowid, title, artist_name, album_title, album_artist)
-                VALUES (new.rowid, new.title, new.artist_name, new.album_title, COALESCE(new.album_artist, ''));
-            END;
 
             CREATE TABLE IF NOT EXISTS saved_albums (
                 id TEXT PRIMARY KEY,
@@ -279,28 +263,64 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
-        // One-time FTS5 backfill & materialized local_albums sync for pre-existing databases
-        let fts_done: Option<String> = conn
+        // One-time FTS5 backfill & materialized local_albums sync for pre-existing databases,
+        // performed BEFORE installing FTS triggers so legacy match-key updates never touch an
+        // unpopulated FTS5 index, and propagating errors atomically in a transaction.
+        let fts_ver: Option<String> = conn
             .query_row(
                 "SELECT value FROM kv_store WHERE key = ?1",
                 [KV_FTS5_INITIALIZED],
                 |r| r.get(0),
             )
             .optional()
-            .unwrap_or(None);
-        if fts_done.is_none() {
-            let has_tracks: bool = conn
-                .query_row("SELECT EXISTS(SELECT 1 FROM local_tracks)", [], |r| r.get(0))
-                .unwrap_or(false);
-            if has_tracks {
-                let _ = conn.execute("INSERT INTO local_tracks_fts(local_tracks_fts) VALUES('rebuild')", []);
-                let _ = Self::rebuild_local_albums_conn(&conn);
+            .map_err(|e| format!("read fts migration version: {e}"))?;
+        if fts_ver.as_deref() != Some("2") {
+            conn.execute_batch("BEGIN")
+                .map_err(|e| format!("begin fts migration: {e}"))?;
+            let mig_res = (|| -> rusqlite::Result<()> {
+                conn.execute_batch(
+                    "DROP TRIGGER IF EXISTS local_tracks_ai;
+                     DROP TRIGGER IF EXISTS local_tracks_ad;
+                     DROP TRIGGER IF EXISTS local_tracks_au;",
+                )?;
+                let has_tracks: bool =
+                    conn.query_row("SELECT EXISTS(SELECT 1 FROM local_tracks)", [], |r| r.get(0))?;
+                if has_tracks {
+                    conn.execute("INSERT INTO local_tracks_fts(local_tracks_fts) VALUES('rebuild')", [])?;
+                    Self::rebuild_local_albums_conn(&conn)?;
+                }
+                conn.execute_batch(
+                    "CREATE TRIGGER local_tracks_ai AFTER INSERT ON local_tracks BEGIN
+                         INSERT INTO local_tracks_fts(rowid, title, artist_name, album_title, album_artist)
+                         VALUES (new.rowid, new.title, new.artist_name, new.album_title, COALESCE(new.album_artist, ''));
+                     END;
+                     CREATE TRIGGER local_tracks_ad AFTER DELETE ON local_tracks BEGIN
+                         INSERT INTO local_tracks_fts(local_tracks_fts, rowid, title, artist_name, album_title, album_artist)
+                         VALUES ('delete', old.rowid, old.title, old.artist_name, old.album_title, COALESCE(old.album_artist, ''));
+                     END;
+                     CREATE TRIGGER local_tracks_au AFTER UPDATE OF title, artist_name, album_title, album_artist ON local_tracks BEGIN
+                         INSERT INTO local_tracks_fts(local_tracks_fts, rowid, title, artist_name, album_title, album_artist)
+                         VALUES ('delete', old.rowid, old.title, old.artist_name, old.album_title, COALESCE(old.album_artist, ''));
+                         INSERT INTO local_tracks_fts(rowid, title, artist_name, album_title, album_artist)
+                         VALUES (new.rowid, new.title, new.artist_name, new.album_title, COALESCE(new.album_artist, ''));
+                     END;",
+                )?;
+                conn.execute(
+                    "INSERT INTO kv_store (key, value, updated_at) VALUES (?1, '2', ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    params![KV_FTS5_INITIALIZED, Utc::now().timestamp()],
+                )?;
+                Ok(())
+            })();
+            match mig_res {
+                Ok(()) => conn
+                    .execute_batch("COMMIT")
+                    .map_err(|e| format!("commit fts migration: {e}"))?,
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    return Err(format!("fts migration failed: {e}"));
+                }
             }
-            let _ = conn.execute(
-                "INSERT INTO kv_store (key, value, updated_at) VALUES (?1, '1', ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                params![KV_FTS5_INITIALIZED, Utc::now().timestamp()],
-            );
         }
 
         // Prune expired metadata_cache rows on startup to prevent unbounded DB growth
@@ -323,8 +343,8 @@ impl Database {
         Ok(())
     }
 
-    fn refresh_local_albums_conn(conn: &Connection, album_ids: &HashSet<&str>) -> rusqlite::Result<()> {
-        if album_ids.len() > 250 {
+    fn refresh_local_albums_conn(conn: &Connection, album_ids: &HashSet<String>) -> rusqlite::Result<()> {
+        if album_ids.len() > 600 {
             return Self::rebuild_local_albums_conn(conn);
         }
         let mut del = conn.prepare_cached("DELETE FROM local_albums WHERE album_id = ?1")?;
@@ -336,8 +356,8 @@ impl Database {
              GROUP BY album_id",
         )?;
         for aid in album_ids {
-            del.execute([*aid])?;
-            ins.execute([*aid])?;
+            del.execute([aid.as_str()])?;
+            ins.execute([aid.as_str()])?;
         }
         Ok(())
     }
@@ -587,18 +607,18 @@ impl Database {
             })
             .collect::<Result<Vec<_>, String>>()?;
 
-        let mut affected_albums: HashSet<&str> = HashSet::with_capacity(tracks.len().min(4096));
-        for (t, _, _, _, _, _) in &prepared {
-            affected_albums.insert(t.album_id.as_deref().unwrap_or("local:album:unknown"));
-        }
-
-        // Commit in chunks so long imports never hold the writer lock for multi-second bursts
+        // Commit in chunks so long imports never hold the writer lock for multi-second bursts.
+        // Each chunk atomically tracks both previous (re-tagged) and incoming album_ids and
+        // refreshes `local_albums` within the same transaction so readers never see stale/ghost albums.
         const CHUNK_SIZE: usize = 2_500;
-        let last_chunk_idx = (prepared.len() - 1) / CHUNK_SIZE;
-        for (chunk_idx, chunk) in prepared.chunks(CHUNK_SIZE).enumerate() {
+        for chunk in prepared.chunks(CHUNK_SIZE) {
             let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
             let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let mut chunk_albums: HashSet<String> = HashSet::with_capacity(chunk.len().min(512));
             {
+                let mut prev_album_stmt = tx
+                    .prepare_cached("SELECT album_id FROM local_tracks WHERE id = ?1")
+                    .map_err(|e| e.to_string())?;
                 let mut stmt = tx
                     .prepare_cached(
                         "INSERT INTO local_tracks (
@@ -619,6 +639,15 @@ impl Database {
                     .map_err(|e| e.to_string())?;
                 for (t, path, mtime, raw, tk, ik) in chunk {
                     let album_id = t.album_id.as_deref().unwrap_or("local:album:unknown");
+                    if let Ok(Some(old_aid)) = prev_album_stmt
+                        .query_row([t.id.as_str()], |r| r.get::<_, String>(0))
+                        .optional()
+                    {
+                        if old_aid != album_id {
+                            chunk_albums.insert(old_aid);
+                        }
+                    }
+                    chunk_albums.insert(album_id.to_string());
                     stmt.execute(params![
                         t.id,
                         *path,
@@ -643,10 +672,8 @@ impl Database {
                     .map_err(|e| e.to_string())?;
                 }
             }
-            if chunk_idx == last_chunk_idx {
-                Self::refresh_local_albums_conn(&tx, &affected_albums)
-                    .map_err(|e| e.to_string())?;
-            }
+            Self::refresh_local_albums_conn(&tx, &chunk_albums)
+                .map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -832,15 +859,85 @@ impl Database {
     }
 
     pub fn search_local(&self, query: &str) -> (Vec<AlbumSummary>, Vec<Track>) {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
         // Build safe FTS5 prefix match expression: every alphanumeric token becomes `"token"*`
-        let tokens: Vec<String> = query
+        let tokens: Vec<String> = trimmed
             .split(|c: char| !c.is_alphanumeric())
             .filter(|t| !t.is_empty())
             .map(|t| format!("\"{}\"*", t.replace('"', "")))
             .collect();
-        if tokens.is_empty() {
-            return (Vec::new(), Vec::new());
+        let has_cjk = trimmed.chars().any(is_cjk_char);
+
+        // Symbol-only queries (e.g. "!!!", "+", "÷") or CJK substring queries (where unicode61
+        // treats contiguous ideographs as one token) use a targeted LIKE query for full recall.
+        if tokens.is_empty() || has_cjk {
+            let pattern = format!("%{}%", escape_sql_like(&trimmed.to_lowercase()));
+            let (raw_tracks, albums): (Vec<String>, Vec<AlbumSummary>) = {
+                let conn = match self.read_conn() {
+                    Ok(c) => c,
+                    Err(_) => return (Vec::new(), Vec::new()),
+                };
+                let mut raw_tracks = Vec::new();
+                if let Ok(mut stmt) = conn.prepare_cached(
+                    "SELECT track_json FROM local_tracks
+                     WHERE LOWER(title) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(artist_name) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(album_title) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(COALESCE(album_artist, '')) LIKE ?1 ESCAPE '\\'
+                     LIMIT 40",
+                ) {
+                    if let Ok(rows) = stmt.query_map([&pattern], |row| row.get::<_, String>(0)) {
+                        raw_tracks = rows.filter_map(Result::ok).collect();
+                    }
+                }
+                let mut albums = Vec::new();
+                if let Ok(mut stmt) = conn.prepare_cached(
+                    "SELECT album_id, album_title, artist_name, artwork_url, release_year, track_count
+                     FROM local_albums
+                     WHERE LOWER(album_title) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(artist_name) LIKE ?1 ESCAPE '\\'
+                     LIMIT 24",
+                ) {
+                    if let Ok(rows) = stmt.query_map([&pattern], |row| {
+                        let album_id: String = row.get(0)?;
+                        let title: String = row.get(1)?;
+                        let artist_name: String = row.get(2)?;
+                        let artwork_url: Option<String> = row.get(3)?;
+                        let release_year: Option<i32> = row.get(4)?;
+                        let track_count: u32 = row.get(5)?;
+                        Ok(AlbumSummary {
+                            id: album_id.clone(),
+                            provider: ProviderKind::Local,
+                            provider_id: album_id,
+                            title,
+                            artist_name,
+                            artist_id: None,
+                            artwork_url,
+                            release_date: release_year.map(|y| y.to_string()),
+                            release_year,
+                            release_type: ReleaseType::Album,
+                            track_count: Some(track_count),
+                            genre: None,
+                            label: Some("LOCAL ARCHIVE".to_string()),
+                            catalog_number: None,
+                            is_saved: true,
+                        })
+                    }) {
+                        albums = rows.filter_map(Result::ok).collect();
+                    }
+                }
+                (raw_tracks, albums)
+            };
+            let tracks = raw_tracks
+                .into_iter()
+                .filter_map(|s| serde_json::from_str::<Track>(&s).ok())
+                .collect();
+            return (albums, tracks);
         }
+
         let fts_query = tokens.join(" ");
 
         let (raw_tracks, albums): (Vec<String>, Vec<AlbumSummary>) = {
@@ -1832,6 +1929,18 @@ fn infer_playlist_provider(playlist_id: &str) -> ProviderKind {
     } else {
         ProviderKind::Local
     }
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF // Hiragana & Katakana
+            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xAC00..=0xD7AF // Hangul Syllables
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0xFF66..=0xFF9F // Halfwidth Katakana
+    )
 }
 
 fn escape_sql_like(input: &str) -> String {

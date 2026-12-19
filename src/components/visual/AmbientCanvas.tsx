@@ -564,8 +564,12 @@ export const AmbientCanvas: React.FC = () => {
         needsRedraw = true;
       }
 
-      // New cover: the old one moves to the "previous" unit and the field cross-fades to the new one
-      if (st.backdropVersion !== artVersion) {
+      // New cover (or backdrop intensity raised from 0 -> >0 on the current cover):
+      // the old texture moves to the "previous" unit and the field cross-fades to the new one.
+      const needsArtUpload =
+        st.backdropVersion !== artVersion ||
+        (st.backdropAmt > 0 && st.backdropArt !== null && !hasArt);
+      if (needsArtUpload) {
         artVersion = st.backdropVersion;
         if (st.backdropArt && st.backdropAmt > 0) {
           const swap = artPrevTex;

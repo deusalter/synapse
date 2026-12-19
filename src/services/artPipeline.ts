@@ -25,9 +25,11 @@ export interface DitherOptions {
 class LRUCache<K, V> {
   private readonly maxEntries: number;
   private readonly map = new Map<K, V>();
+  private readonly onEvict?: (key: K, value: V) => void;
 
-  constructor(maxEntries: number) {
+  constructor(maxEntries: number, onEvict?: (key: K, value: V) => void) {
     this.maxEntries = maxEntries;
+    this.onEvict = onEvict;
   }
 
   get(key: K): V | undefined {
@@ -40,18 +42,31 @@ class LRUCache<K, V> {
   }
 
   set(key: K, value: V): void {
-    if (this.map.has(key)) {
+    const existing = this.map.get(key);
+    if (existing !== undefined) {
       this.map.delete(key);
+      if (existing !== value) {
+        this.onEvict?.(key, existing);
+      }
     } else if (this.map.size >= this.maxEntries) {
       const oldestKey = this.map.keys().next().value;
       if (oldestKey !== undefined) {
+        const oldestVal = this.map.get(oldestKey);
         this.map.delete(oldestKey);
+        if (oldestVal !== undefined) {
+          this.onEvict?.(oldestKey, oldestVal);
+        }
       }
     }
     this.map.set(key, value);
   }
 
   clear(): void {
+    if (this.onEvict) {
+      for (const [k, v] of this.map.entries()) {
+        this.onEvict(k, v);
+      }
+    }
     this.map.clear();
   }
 
@@ -67,9 +82,18 @@ class LRUCache<K, V> {
 const MAX_CACHE_ENTRIES = 120;
 const PALETTE_STORAGE_KEY = 'synapse_oklab_palette_cache_v1';
 
+function revokeBlobUrlSafe(url: string): void {
+  if (url.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 const paletteCache = new LRUCache<string, AlbumPalette>(MAX_CACHE_ENTRIES);
-const ditherCache = new LRUCache<string, string>(MAX_CACHE_ENTRIES);
-const ditherBlobUrls = new Map<string, string>();
+const ditherCache = new LRUCache<string, string>(MAX_CACHE_ENTRIES, (_k, url) => revokeBlobUrlSafe(url));
 const inflightImages = new Map<string, Promise<HTMLImageElement>>();
 const inflightPalettes = new Map<string, Promise<AlbumPalette>>();
 const inflightDithers = new Map<string, Promise<string>>();
@@ -82,10 +106,16 @@ for (let i = 0; i < 256; i++) {
   SRGB_TO_LINEAR_LUT[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-// Budgeted concurrency queue so 32-60 dithered cards never freeze the main thread
+// Budgeted concurrency queue + exclusive per-slot canvas pool so 32-60 dithered cards
+// never freeze the main thread AND two concurrent toBlob() calls never share one canvas.
 const MAX_CONCURRENT_DITHERS = 2;
+interface DitherCanvasSlot {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+}
 let activeDithers = 0;
 const ditherWaiters: Array<() => void> = [];
+const freeDitherSlots: DitherCanvasSlot[] = [];
 
 function acquireDitherSlot(): Promise<void> {
   if (activeDithers < MAX_CONCURRENT_DITHERS) {
@@ -109,40 +139,24 @@ function releaseDitherSlot(): void {
   }
 }
 
-let sharedDitherCanvas: HTMLCanvasElement | null = null;
-let sharedDitherCtx: CanvasRenderingContext2D | null = null;
-
-function getDitherCanvas(size: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
-  if (!sharedDitherCanvas) {
-    sharedDitherCanvas = document.createElement('canvas');
-    sharedDitherCtx = sharedDitherCanvas.getContext('2d', { willReadFrequently: true });
+function checkoutDitherCanvas(size: number): DitherCanvasSlot | null {
+  let slot = freeDitherSlots.pop();
+  if (!slot) {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    slot = { canvas, ctx };
   }
-  if (!sharedDitherCtx) return null;
-  if (sharedDitherCanvas.width !== size || sharedDitherCanvas.height !== size) {
-    sharedDitherCanvas.width = size;
-    sharedDitherCanvas.height = size;
+  if (slot.canvas.width !== size || slot.canvas.height !== size) {
+    slot.canvas.width = size;
+    slot.canvas.height = size;
   }
-  return { canvas: sharedDitherCanvas, ctx: sharedDitherCtx };
+  return slot;
 }
 
-function storeDitherResult(key: string, url: string): void {
-  const prevSize = ditherCache.size;
-  if (prevSize >= MAX_CACHE_ENTRIES && !ditherCache.get(key)) {
-    const oldest = ditherBlobUrls.keys().next().value;
-    if (oldest !== undefined) {
-      const oldUrl = ditherBlobUrls.get(oldest);
-      ditherBlobUrls.delete(oldest);
-      if (oldUrl && oldUrl.startsWith('blob:')) {
-        try {
-          URL.revokeObjectURL(oldUrl);
-        } catch {}
-      }
-    }
-  }
-  ditherCache.set(key, url);
-  if (url.startsWith('blob:')) {
-    ditherBlobUrls.delete(key);
-    ditherBlobUrls.set(key, url);
+function returnDitherCanvas(slot: DitherCanvasSlot): void {
+  if (freeDitherSlots.length < MAX_CONCURRENT_DITHERS) {
+    freeDitherSlots.push(slot);
   }
 }
 
@@ -1066,56 +1080,59 @@ export async function renderDitheredArtwork(
   if (inflight) return inflight;
 
   const task = (async (): Promise<string> => {
-    await acquireDitherSlot();
     try {
       const [img, palette] = await Promise.all([
         loadImage(imageUrl),
         options.palette ? Promise.resolve(options.palette) : extractAlbumPalette(imageUrl),
       ]);
 
-      const target = getDitherCanvas(size);
-      if (!target) return imageUrl;
-      const { canvas, ctx } = target;
+      await acquireDitherSlot();
+      const slot = checkoutDitherCanvas(size);
+      try {
+        if (!slot) return imageUrl;
+        const { canvas, ctx } = slot;
 
-      drawCover(ctx, img, size, size);
-      const srcImg = ctx.getImageData(0, 0, size, size);
-      const outImg = ctx.createImageData(size, size);
+        drawCover(ctx, img, size, size);
+        const srcImg = ctx.getImageData(0, 0, size, size);
+        const outImg = ctx.createImageData(size, size);
 
-      if (mode === 'bayer') {
-        applyBayer4x4(srcImg.data, outImg.data, size, size, palette, theme);
-      } else if (mode === 'xerox') {
-        applyAtkinsonXerox(srcImg.data, outImg.data, size, size, theme);
-      } else if (mode === 'riso_2p') {
-        const spotA = options.spotA ?? palette.spotA;
-        const spotB = options.spotB ?? palette.spotB;
-        applyRiso2Pass(srcImg.data, outImg.data, size, size, spotA, spotB, theme);
-      } else {
-        return imageUrl;
-      }
-
-      ctx.putImageData(outImg, 0, 0);
-
-      // Async off-main-thread PNG encoding + Blob URL (avoids sync toDataURL stall & base64 heap bloat)
-      const resultUrl = await new Promise<string>((resolve) => {
-        if (typeof canvas.toBlob === 'function') {
-          canvas.toBlob((blob) => {
-            if (blob) {
-              resolve(URL.createObjectURL(blob));
-            } else {
-              resolve(canvas.toDataURL('image/png'));
-            }
-          }, 'image/png');
+        if (mode === 'bayer') {
+          applyBayer4x4(srcImg.data, outImg.data, size, size, palette, theme);
+        } else if (mode === 'xerox') {
+          applyAtkinsonXerox(srcImg.data, outImg.data, size, size, theme);
+        } else if (mode === 'riso_2p') {
+          const spotA = options.spotA ?? palette.spotA;
+          const spotB = options.spotB ?? palette.spotB;
+          applyRiso2Pass(srcImg.data, outImg.data, size, size, spotA, spotB, theme);
         } else {
-          resolve(canvas.toDataURL('image/png'));
+          return imageUrl;
         }
-      });
 
-      storeDitherResult(cacheKey, resultUrl);
-      return resultUrl;
+        ctx.putImageData(outImg, 0, 0);
+
+        // Async off-main-thread PNG encoding + Blob URL (avoids sync toDataURL stall & base64 heap bloat)
+        const resultUrl = await new Promise<string>((resolve) => {
+          if (typeof canvas.toBlob === 'function') {
+            canvas.toBlob((blob) => {
+              if (blob) {
+                resolve(URL.createObjectURL(blob));
+              } else {
+                resolve(canvas.toDataURL('image/png'));
+              }
+            }, 'image/png');
+          } else {
+            resolve(canvas.toDataURL('image/png'));
+          }
+        });
+
+        ditherCache.set(cacheKey, resultUrl);
+        return resultUrl;
+      } finally {
+        if (slot) returnDitherCanvas(slot);
+        releaseDitherSlot();
+      }
     } catch {
       return imageUrl;
-    } finally {
-      releaseDitherSlot();
     }
   })();
 
@@ -1130,14 +1147,6 @@ export async function renderDitheredArtwork(
 export function clearArtPipelineCache(): void {
   paletteCache.clear();
   ditherCache.clear();
-  for (const url of ditherBlobUrls.values()) {
-    if (url.startsWith('blob:')) {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {}
-    }
-  }
-  ditherBlobUrls.clear();
   persistentPaletteKeys.clear();
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
@@ -1174,7 +1183,12 @@ const BACKDROP_CACHE_MAX = 6;
 export async function loadArtworkCanvas(imageUrl: string, size = 512): Promise<HTMLCanvasElement> {
   const key = `${size}|${imageUrl}`;
   const cached = backdropCanvasCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU recency so actively displayed artwork stays hot
+    backdropCanvasCache.delete(key);
+    backdropCanvasCache.set(key, cached);
+    return cached;
+  }
   const img = await loadImage(imageUrl);
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -1187,12 +1201,8 @@ export async function loadArtworkCanvas(imageUrl: string, size = 512): Promise<H
   if (backdropCanvasCache.size > BACKDROP_CACHE_MAX) {
     const oldest = backdropCanvasCache.keys().next().value;
     if (oldest !== undefined) {
-      const oldCanvas = backdropCanvasCache.get(oldest);
+      // Remove from cache without mutating width/height in case the store still references it
       backdropCanvasCache.delete(oldest);
-      if (oldCanvas) {
-        oldCanvas.width = 0;
-        oldCanvas.height = 0;
-      }
     }
   }
   return canvas;

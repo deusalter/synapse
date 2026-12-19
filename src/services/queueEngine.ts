@@ -333,7 +333,8 @@ export function addNext(s: QueueState, tracks: Track[]): void {
     key: base + step * (idx + 1),
     next: true,
   }));
-  m.entries.splice(at, 0, ...inserted);
+  // Avoid `splice(at, 0, ...inserted)` which throws RangeError on very large (>65k) insertions
+  m.entries = m.entries.slice(0, at).concat(inserted, m.entries.slice(at));
   implode(s, m);
 }
 

@@ -225,7 +225,8 @@ export function VirtualGrid<T>({
         prev.columns === columns &&
         prev.rowStride === rowStride &&
         prev.startRow === startRow &&
-        prev.endRow === endRow
+        prev.endRow === endRow &&
+        Math.abs(prev.width - width) < 2
           ? prev
           : { columns, rowStride, startRow, endRow, width }
       );
@@ -254,16 +255,30 @@ export function VirtualGrid<T>({
 
   const { columns, rowStride, width } = gridRange;
 
-  // Measure the real rendered card height once per column-width change so spacing is exact across all 6 themes.
+  // Measure the real rendered card height only when column count or container width changes,
+  // avoiding mid-scroll height churn when titles wrap differently across rows.
+  const lastMeasuredLayoutRef = useRef<{ columns: number; width: number }>({ columns: 0, width: 0 });
   useLayoutEffect(() => {
     if (!enabled) return;
+    const prev = lastMeasuredLayoutRef.current;
+    if (
+      measuredRowHeightRef.current > 40 &&
+      prev.columns === columns &&
+      Math.abs(prev.width - width) < 2
+    ) {
+      return;
+    }
     const cell = sampleCellRef.current;
     if (!cell) return;
     const h = cell.getBoundingClientRect().height;
-    if (h > 40 && Math.abs(h - measuredRowHeight) >= 2) {
-      setMeasuredRowHeight(Math.ceil(h));
+    if (h > 40) {
+      lastMeasuredLayoutRef.current = { columns, width };
+      const nextH = Math.ceil(h);
+      if (Math.abs(nextH - measuredRowHeightRef.current) >= 2) {
+        setMeasuredRowHeight(nextH);
+      }
     }
-  }, [enabled, columns, width, items.length, measuredRowHeight]);
+  }, [enabled, columns, width, items.length]);
 
   if (!enabled) {
     return (
@@ -294,18 +309,16 @@ export function VirtualGrid<T>({
   const padTop = startRow * rowStride;
   const padBottom = Math.max(0, (totalRows - endRow) * rowStride);
 
+  // Wrap every grid item consistently in a <div> so scrolling never changes an item's
+  // element type (Fragment <-> div), avoiding card unmount/remount flicker.
   const slice: React.ReactNode[] = [];
   for (let i = startIdx; i < endIdx; i++) {
     const key = getKey(items[i], i);
-    if (i === startIdx) {
-      slice.push(
-        <div key={key} ref={sampleCellRef} style={{ minWidth: 0 }}>
-          {renderItem(items[i], i)}
-        </div>
-      );
-    } else {
-      slice.push(<React.Fragment key={key}>{renderItem(items[i], i)}</React.Fragment>);
-    }
+    slice.push(
+      <div key={key} ref={i === startIdx ? sampleCellRef : undefined} style={{ minWidth: 0 }}>
+        {renderItem(items[i], i)}
+      </div>
+    );
   }
 
   return (

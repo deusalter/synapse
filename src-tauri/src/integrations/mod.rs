@@ -67,8 +67,21 @@ impl IntegrationsHub {
     where
         F: Fn(SmtcCommand) + Send + Sync + 'static,
     {
-        let instance =
-            smtc::WindowsSmtc::new(hwnd, Some(self.db.art_cache_dir.clone()), on_command);
+        self.attach_smtc_with_ready(hwnd, on_command, |_| {})
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn attach_smtc_with_ready<F, R>(&self, hwnd: isize, on_command: F, on_ready: R) -> bool
+    where
+        F: Fn(SmtcCommand) + Send + Sync + 'static,
+        R: FnOnce(bool) + Send + 'static,
+    {
+        let instance = smtc::WindowsSmtc::new_with_ready(
+            hwnd,
+            Some(self.db.art_cache_dir.clone()),
+            on_command,
+            on_ready,
+        );
         let active = instance.is_active();
         if let Ok(mut guard) = self.smtc.write() {
             *guard = Some(instance);

@@ -1,7 +1,7 @@
 /**
  * Shared font catalog for theme typography and visualizer lyrics.
- * Every family listed here is bundled via @fontsource (imported in fontCatalog.css),
- * so it works offline. Add new fonts here, not ad hoc in components.
+ * Core theme fonts are bundled in main.tsx; optional catalog fonts are lazy-loaded on demand
+ * via `@fontsource/*` dynamic imports so every family works offline. Add new fonts here.
  */
 
 export type FontRole = 'display' | 'body' | 'lyrics';

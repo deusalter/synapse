@@ -417,19 +417,26 @@ pub fn run() {
             library_tools::start_library_monitor(handle.clone(), Arc::clone(&app_state_setup));
             app_state_setup.attach_app(handle);
 
-            // Attach native Windows WinRT SMTC to main window HWND
+            // Attach native Windows WinRT SMTC to main window HWND (binds asynchronously on MTA thread)
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(hwnd) = window.hwnd() {
                     let st_smtc = Arc::clone(&app_state_setup);
-                    let active = app_state_setup.integrations.attach_smtc(hwnd.0 as isize, move |cmd| {
-                        st_smtc.handle_smtc_command(cmd);
-                    });
-                    if active {
-                        info!("Windows WinRT SMTC attached to main window");
-                    } else {
-                        warn!("Windows WinRT SMTC unavailable; continuing without OS overlay");
-                    }
+                    let st_ready = Arc::clone(&app_state_setup);
+                    let _ = app_state_setup.integrations.attach_smtc_with_ready(
+                        hwnd.0 as isize,
+                        move |cmd| {
+                            st_smtc.handle_smtc_command(cmd);
+                        },
+                        move |active| {
+                            if active {
+                                tauri::async_runtime::spawn(async move {
+                                    st_ready.emit_provider_status().await;
+                                });
+                            }
+                        },
+                    );
+                    info!("Windows WinRT SMTC attachment scheduled for main window");
                 }
             }
 

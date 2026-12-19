@@ -792,7 +792,8 @@ interface DragState {
 
 const DRAG_START_PX = 5;
 const ROW_EXIT_MS = 200;
-const VIRTUAL_ROW_H = 58;
+// .qd-row height (58px: 44px art + 14px vertical padding) + .qd-list gap (1px) = 59px exact stride
+const VIRTUAL_ROW_H = 59;
 const VIRTUAL_THRESHOLD = 36;
 const VIRTUAL_OVERSCAN = 8;
 
@@ -860,18 +861,27 @@ const ReorderableList: React.FC<{
     scroller.addEventListener('scroll', onScroll, { passive: true });
     const ro = new ResizeObserver(() => update(true));
     ro.observe(scroller);
+    if (scroller.firstElementChild) ro.observe(scroller.firstElementChild);
+    if (listEl.parentElement && listEl.parentElement !== scroller) ro.observe(listEl.parentElement);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
       scroller.removeEventListener('scroll', onScroll);
       ro.disconnect();
     };
-  }, [virtualized, entries.length]);
+  }, [virtualized, entries.length, numberFrom]);
 
   const entriesKey = useMemo(() => {
     if (entries.length > 120) {
-      let h = entries.length;
+      // Full FNV-1a hash over every entry's index + complete track.id to avoid swap collisions
+      let h = 2166136261 >>> 0;
       for (let i = 0; i < entries.length; i++) {
-        h = (Math.imul(h, 31) + entries[i].index + entries[i].track.id.charCodeAt(entries[i].track.id.length - 1)) | 0;
+        h ^= entries[i].index;
+        h = Math.imul(h, 16777619) >>> 0;
+        const id = entries[i].track.id;
+        for (let j = 0; j < id.length; j++) {
+          h ^= id.charCodeAt(j);
+          h = Math.imul(h, 16777619) >>> 0;
+        }
       }
       return `${entries.length}:${h}`;
     }
@@ -1049,10 +1059,6 @@ const ReorderableList: React.FC<{
     startPos = Math.max(0, Math.floor(relScroll / VIRTUAL_ROW_H) - VIRTUAL_OVERSCAN);
     const vis = Math.ceil(scrollWindow.viewportH / VIRTUAL_ROW_H) + VIRTUAL_OVERSCAN * 2;
     endPos = Math.min(entries.length, startPos + Math.max(vis, 14));
-    if (drag) {
-      startPos = Math.min(startPos, drag.from);
-      endPos = Math.max(endPos, drag.from + 1);
-    }
     padTop = startPos * VIRTUAL_ROW_H;
     padBottom = Math.max(0, (entries.length - endPos) * VIRTUAL_ROW_H);
   }
@@ -1080,13 +1086,51 @@ const ReorderableList: React.FC<{
     );
   }
 
+  // Keep an out-of-viewport dragged row mounted in an absolute overlay slot without expanding
+  // [startPos, endPos) and de-virtualizing hundreds of intermediate rows during auto-scroll.
+  const detachedDraggedRow =
+    virtualized && drag && (drag.from < startPos || drag.from >= endPos) && drag.from < entries.length
+      ? (() => {
+          const pos = drag.from;
+          const entry = entries[pos];
+          return (
+            <div
+              key={`drag-ghost-${keys[pos]}`}
+              style={{
+                position: 'absolute',
+                top: pos * VIRTUAL_ROW_H,
+                left: 0,
+                right: 0,
+                pointerEvents: 'none',
+              }}
+            >
+              <QueueRow
+                pos={pos}
+                registerRowRef={registerRowRef}
+                entry={entry}
+                number={numberFrom + slotFor(pos)}
+                isNext={entry.index === queueIndex + 1}
+                queueIndex={queueIndex}
+                cumulativeOffsetMs={startOffsets.get(entry.index) ?? 0}
+                priority={priority}
+                dragging={!drag.released}
+                offsetY={offsetFor(pos)}
+                animateOffset={!settling && drag.released}
+                onRowPointerDown={beginPress}
+              />
+            </div>
+          );
+        })()
+      : null;
+
   return (
     <div
       ref={listRef}
       className="qd-list"
-      style={virtualized ? { paddingTop: padTop, paddingBottom: padBottom } : undefined}
+      style={virtualized ? { position: 'relative', paddingTop: padTop, paddingBottom: padBottom } : undefined}
     >
       {rows}
+      {detachedDraggedRow}
     </div>
   );
 });

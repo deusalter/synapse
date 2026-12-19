@@ -112,9 +112,21 @@ fn cache_art_bytes(
     if !already_known {
         let target = art_cache_dir.join(&filename);
         if !target.exists() {
-            if let Err(e) = std::fs::write(&target, bytes) {
-                warn!("Failed to write cached album art {}: {e}", target.display());
+            // Atomic temp-file + rename so parallel scanner workers never race on the same
+            // embedded cover hash (avoids Windows ERROR_SHARING_VIOLATION and 0-byte reads).
+            static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = art_cache_dir.join(format!(".{filename}.{}.{seq}.tmp", std::process::id()));
+            if let Err(e) = std::fs::write(&tmp_path, bytes) {
+                warn!("Failed to stage cached album art {}: {e}", tmp_path.display());
                 return None;
+            }
+            if let Err(e) = std::fs::rename(&tmp_path, &target) {
+                let _ = std::fs::remove_file(&tmp_path);
+                if !target.exists() {
+                    warn!("Failed to commit cached album art {}: {e}", target.display());
+                    return None;
+                }
             }
         }
         if let Some(m) = seen_art {
@@ -358,14 +370,23 @@ pub fn scan_folders(
 }
 
 fn path_is_inside_folder(file_path: &str, folder: &str) -> bool {
-    let trimmed = folder.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
+    #[cfg(target_os = "windows")]
+    let (fp, root) = (
+        file_path.replace('/', "\\").to_ascii_lowercase(),
+        folder.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase(),
+    );
+    #[cfg(not(target_os = "windows"))]
+    let (fp, root) = (
+        file_path.to_string(),
+        folder.trim_end_matches('/').to_string(),
+    );
+    if root.is_empty() {
         return false;
     }
-    if file_path == trimmed {
+    if fp == root {
         return true;
     }
-    if let Some(rest) = file_path.strip_prefix(trimmed) {
+    if let Some(rest) = fp.strip_prefix(&root) {
         return rest.starts_with('/') || rest.starts_with('\\');
     }
     false
@@ -379,6 +400,7 @@ fn scan_folders_internal(
 ) -> Result<(ScanReport, Vec<Track>), String> {
     let started = Instant::now();
     let mut discovered: Vec<(PathBuf, String, i64)> = Vec::new();
+    let mut folder_art_mtimes: HashMap<PathBuf, i64> = HashMap::new();
     let mut scanned_roots: Vec<String> = Vec::new();
     let mut folders_scanned = 0usize;
 
@@ -399,38 +421,64 @@ fn scan_folders_internal(
                 continue;
             }
             let p = entry.path();
-            if !is_supported_audio_file(p) {
-                continue;
+            if is_supported_audio_file(p) {
+                let mtime = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let path_str = p.to_string_lossy().to_string();
+                discovered.push((p.to_path_buf(), path_str, mtime));
+            } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_ascii_lowercase();
+                if FOLDER_ART_NAMES.iter().any(|&c| c == lower) {
+                    if let (Some(parent), Some(art_mtime)) = (
+                        p.parent(),
+                        entry
+                            .metadata()
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64),
+                    ) {
+                        let slot = folder_art_mtimes.entry(parent.to_path_buf()).or_insert(0);
+                        if art_mtime > *slot {
+                            *slot = art_mtime;
+                        }
+                    }
+                }
             }
-            let mtime = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let path_str = p.to_string_lossy().to_string();
-            discovered.push((p.to_path_buf(), path_str, mtime));
         }
     }
 
     // Incremental diff against previously indexed (file_path, mtime) in SQLite.
-    // Unchanged files skip lofty probing, disk reads, and SQLite upserts entirely.
+    // Unchanged files skip lofty probing, disk reads, and SQLite upserts entirely,
+    // unless a folder cover image in the same directory was added/modified more recently.
     let existing_mtimes: HashMap<String, i64> = db.local_track_file_mtimes().into_iter().collect();
     let mut seen_paths: HashSet<String> = HashSet::with_capacity(discovered.len());
     let mut to_parse: Vec<(PathBuf, i64)> = Vec::new();
     let mut unchanged_count = 0usize;
 
     for (path, path_str, mtime) in discovered {
-        seen_paths.insert(path_str.clone());
+        if !seen_paths.insert(path_str.clone()) {
+            continue; // deduplicate overlapping folders or symlinks
+        }
+        let dir_art_mtime = path
+            .parent()
+            .and_then(|d| folder_art_mtimes.get(d))
+            .copied()
+            .unwrap_or(0);
+        let effective_mtime = mtime.max(dir_art_mtime);
         if existing_mtimes
             .get(&path_str)
             .copied()
-            .is_some_and(|prev| prev == mtime && mtime != 0)
+            .is_some_and(|prev| prev == effective_mtime && effective_mtime != 0)
         {
             unchanged_count += 1;
         } else {
-            to_parse.push((path, mtime));
+            to_parse.push((path, effective_mtime));
         }
     }
 

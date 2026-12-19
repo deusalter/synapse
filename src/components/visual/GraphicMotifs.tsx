@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { audioStreamBridge } from '../../services/audioStream';
 import { useThemeStore } from '../../stores/themeStore';
 import { useNavigationStore } from '../../stores/navigationStore';
+import { usePlayerStore } from '../../stores/playerStore';
+import { useCompactMode } from '../compact/compactMode';
+import { isLowPerf } from '../../services/perfTier';
 
 // ============================================================================
 // PROCEDURAL GRAPHIC ART ARTIFACTS FOR SYNAPSE
@@ -204,6 +207,8 @@ export const SpineAudioFilament: React.FC = () => {
   const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
   const theme = useThemeStore((s) => s.theme);
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
+  const isCompact = useCompactMode((s) => s.mode !== 'normal');
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -233,7 +238,7 @@ export const SpineAudioFilament: React.FC = () => {
       ctx.globalAlpha = 1;
     };
 
-    if (fullscreenOpen || sensoryLevel === 'hyperfocus') {
+    if (!isPlaying || isCompact || fullscreenOpen || sensoryLevel === 'hyperfocus' || isLowPerf()) {
       drawStatic();
       return;
     }
@@ -248,13 +253,16 @@ export const SpineAudioFilament: React.FC = () => {
     ];
 
     const loop = (now: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(loop);
       if (now - lastDraw < 42) return; // ~24fps
       const dt = Math.min(0.1, (now - (lastDraw || now)) / 1000);
       lastDraw = now;
 
       const frame = audioStreamBridge.sampleFrame(dt);
-      const bands = [frame[8], frame[9], frame[10], frame[11], frame[12], frame[13]];
       const energy = Math.min(1, frame[5] * 0.9 + frame[4] * 0.45);
       const t = now * 0.0018;
 
@@ -264,7 +272,7 @@ export const SpineAudioFilament: React.FC = () => {
       for (let y = 0; y < H; y += 2) {
         const ny = y / H;
         const bIdx = Math.min(5, Math.floor((1 - ny) * 6));
-        const bandVal = bands[bIdx] ?? 0;
+        const bandVal = frame[8 + bIdx] ?? 0;
         const wave = 0.5 + 0.5 * Math.sin(ny * 10.0 - t * 2.2 + bandVal * 3.0);
         const level = Math.min(1, 0.14 + energy * 0.45 + bandVal * 0.72 * wave);
 
@@ -278,9 +286,19 @@ export const SpineAudioFilament: React.FC = () => {
       }
     };
 
-    rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, [sensoryLevel, theme, fullscreenOpen]);
+    const onVis = () => {
+      if (!document.hidden && !rafId) {
+        lastDraw = 0;
+        rafId = requestAnimationFrame(loop);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    if (!document.hidden) rafId = requestAnimationFrame(loop);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [sensoryLevel, theme, fullscreenOpen, isCompact, isPlaying]);
 
   return (
     <canvas

@@ -52,6 +52,15 @@ function markArtUrlLoaded(url: string): void {
   }
 }
 
+function markArtUrlPrewarmed(url: string): void {
+  if (!url) return;
+  prewarmedArtUrls.add(url);
+  if (prewarmedArtUrls.size > MAX_LOADED_ART_URLS) {
+    const oldest = prewarmedArtUrls.values().next().value;
+    if (oldest !== undefined) prewarmedArtUrls.delete(oldest);
+  }
+}
+
 function drainPrewarmQueue(): void {
   if (typeof window === 'undefined' || typeof Image === 'undefined') {
     prewarmQueue.length = 0;
@@ -144,7 +153,7 @@ export function prewarmArtworkUrls(
     if (!resolved || prewarmedArtUrls.has(resolved) || loadedArtUrls.has(resolved)) {
       continue;
     }
-    prewarmedArtUrls.add(resolved);
+    markArtUrlPrewarmed(resolved);
     prewarmQueue.push(resolved);
     enqueued += 1;
   }
@@ -274,12 +283,23 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
     return () => clearTimeout(timer);
   }, [displaySrc, fadeArt]);
 
+  const fadeClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (fadeClearTimerRef.current) clearTimeout(fadeClearTimerRef.current);
+    };
+  }, []);
+
   const handleImgLoad = useCallback(() => {
     if (displaySrc) {
       markArtUrlLoaded(displaySrc);
       lastRevealedRef.current = displaySrc;
       setRevealedSrc(displaySrc);
-      setTimeout(() => setUnderSrc(null), ART_FADE_MS + 40);
+      if (fadeClearTimerRef.current) clearTimeout(fadeClearTimerRef.current);
+      fadeClearTimerRef.current = setTimeout(() => {
+        fadeClearTimerRef.current = null;
+        setUnderSrc(null);
+      }, ART_FADE_MS + 40);
     }
   }, [displaySrc]);
 
@@ -341,7 +361,7 @@ const ArtworkPlateInner: React.FC<ArtworkPlateProps> = ({
           src={displaySrc!}
           alt={alt}
           draggable={false}
-          decoding={isAlreadyLoaded ? 'sync' : 'async'}
+          decoding="async"
           loading={eager || isLocalProxied || isAlreadyLoaded ? 'eager' : 'lazy'}
           onLoad={handleImgLoad}
           onError={handleImgError}

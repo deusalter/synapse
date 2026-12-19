@@ -268,17 +268,24 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 
   const hudAwakeRef = useRef(true);
   hudAwakeRef.current = hudAwake;
+  const lastMoveWakeRef = useRef(0);
   const moveTrailRef = useRef<{ x: number; y: number; start: number; travel: number } | null>(null);
   const handleStageMouseMove = useCallback(
     (e: React.MouseEvent) => {
-      // Full HUD up, or the dock already peeking: keep it alive.
+      const now = performance.now();
+      // Full HUD up, or the dock already peeking: keep it alive (throttled so per-pixel moves don't churn timers).
       if (!settledRef.current || hudAwakeRef.current) {
         moveTrailRef.current = null;
-        wakeHud();
+        if (now - lastMoveWakeRef.current >= 160) {
+          lastMoveWakeRef.current = now;
+          wakeHud();
+        }
         return;
       }
-      showCursorOnly();
-      const now = performance.now();
+      if (now - lastMoveWakeRef.current >= 160) {
+        lastMoveWakeRef.current = now;
+        showCursorOnly();
+      }
       const trail = moveTrailRef.current;
       if (!trail || now - trail.start > WAKE_WINDOW_MS) {
         moveTrailRef.current = { x: e.clientX, y: e.clientY, start: now, travel: 0 };
@@ -361,6 +368,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     const settings = usePlayerStore.getState().settings;
     engine.setAlbumArtAmount(backdropAmount(settings?.albumBackdrop, settings?.albumBackdropIntensity));
 
+    // Pull audio frames directly inside Engine.tick() so there is only ONE rAF loop for the stage.
+    engine.setAudioSampler((dtSec) => {
+      const frame = audioStreamBridge.sampleFrame(dtSec);
+      latestFrameRef.current = frame;
+      return frame;
+    });
     engine.start();
 
     // Reveal the canvas only after the first real frame (shaders compile off the main thread).
@@ -374,25 +387,13 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     const unsubscribeReady = engine.onReady(reveal);
     const revealFallback = setTimeout(reveal, 2500);
 
-    let rafId = 0;
-    let lastPerf = performance.now();
-    const feedAudioLoop = (nowPerf: number) => {
-      rafId = requestAnimationFrame(feedAudioLoop);
-      const dtSec = Math.min(0.1, Math.max(0.001, (nowPerf - lastPerf) * 0.001));
-      lastPerf = nowPerf;
-      const frame = audioStreamBridge.sampleFrame(dtSec);
-      latestFrameRef.current = frame;
-      engine.pushAudioFrame(frame);
-    };
-    rafId = requestAnimationFrame(feedAudioLoop);
-
     return () => {
       unsubscribeReady();
       unsubscribeArt();
       unsubscribeConfig();
       unsubscribePalette();
       clearTimeout(revealFallback);
-      cancelAnimationFrame(rafId);
+      engine.setAudioSampler(null);
       engine.dispose();
       engineRef.current = null;
     };

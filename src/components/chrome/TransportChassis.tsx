@@ -7,6 +7,8 @@ import { Heart, ListOrdered, Volume2, VolumeX } from 'lucide-react';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { useThemeStore } from '../../stores/themeStore';
+import { useCompactMode } from '../compact/compactMode';
+import { isLowPerf } from '../../services/perfTier';
 import { audioStreamBridge } from '../../services/audioStream';
 import { ArtworkPlate } from '../visual/ArtworkPlate';
 import { AddToPlaylistButton } from '../views/_shared';
@@ -244,11 +246,13 @@ function formatTimecode(ms: number): string {
 const TeOledSpectrum: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlaying }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
+  const isCompact = useCompactMode((s) => s.mode !== 'normal');
+  const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
   const playingRef = useRef(isPlaying);
   playingRef.current = isPlaying;
 
   useEffect(() => {
-    if (fullscreenOpen) return;
+    if (fullscreenOpen || isCompact) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -262,11 +266,33 @@ const TeOledSpectrum: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlaying
     const BARS = 16;
     const vals = new Float32Array(BARS);
     const peaks = new Float32Array(BARS);
+    const gap = 2;
+    const bw = Math.floor((W - (BARS - 1) * gap) / BARS);
+
+    const drawResting = () => {
+      ctx.clearRect(0, 0, W, H);
+      for (let i = 0; i < BARS; i++) {
+        const x = i * (bw + gap);
+        ctx.fillStyle = '#00c4a7';
+        ctx.fillRect(x, H - 2, bw, 2);
+      }
+    };
+
+    // Completely dormant (0 rAF/s) when paused, calm, compact, or low-perf
+    if (!isPlaying || sensoryLevel === 'hyperfocus' || isLowPerf()) {
+      drawResting();
+      return;
+    }
 
     let rafId = 0;
     let last = 0;
 
     const tick = (now: number) => {
+      if (document.hidden || !playingRef.current) {
+        rafId = 0;
+        drawResting();
+        return;
+      }
       rafId = requestAnimationFrame(tick);
       if (now - last < 40) return;
       const dt = Math.min(0.1, (now - (last || now)) / 1000);
@@ -274,17 +300,12 @@ const TeOledSpectrum: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlaying
 
       const frame = audioStreamBridge.sampleFrame(dt);
       const t = now * 0.0025;
-      const playing = playingRef.current;
 
       ctx.clearRect(0, 0, W, H);
-      const gap = 2;
-      const bw = Math.floor((W - (BARS - 1) * gap) / BARS);
 
       for (let i = 0; i < BARS; i++) {
         const b = ((frame[32 + i * 2] ?? 0) + (frame[32 + i * 2 + 1] ?? 0)) * 0.6;
-        const target = playing
-          ? Math.min(1, Math.max(0.12, b * 1.2 + 0.08 * Math.sin(t * 2.5 + i)))
-          : 0.14 + 0.1 * Math.sin(t + i * 0.5);
+        const target = Math.min(1, Math.max(0.12, b * 1.2 + 0.08 * Math.sin(t * 2.5 + i)));
 
         vals[i] += (target - vals[i]) * (target > vals[i] ? 0.5 : 0.25);
         peaks[i] = vals[i] >= peaks[i] ? vals[i] : Math.max(vals[i], peaks[i] - dt * 0.6);
@@ -300,9 +321,19 @@ const TeOledSpectrum: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlaying
       }
     };
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [fullscreenOpen]);
+    const onVis = () => {
+      if (!document.hidden && !rafId && playingRef.current) {
+        last = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    if (!document.hidden) rafId = requestAnimationFrame(tick);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [fullscreenOpen, isCompact, isPlaying, sensoryLevel]);
 
   return (
     <canvas
@@ -509,37 +540,77 @@ const TeRotaryKnob: React.FC<{
   );
 });
 
-/** Live Stereo L/R LED VU Bars for tDR Y2K */
+/** Live Stereo L/R LED VU Bars for tDR Y2K (direct DOM ref updates — zero React re-renders & dormant when paused) */
 const TdrStereoVu: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlaying }) => {
-  const [levels, setLevels] = useState<[number, number]>([0, 0]);
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
-  const playingRef = useRef(isPlaying);
-  playingRef.current = isPlaying;
+  const isCompact = useCompactMode((s) => s.mode !== 'normal');
+  const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
+  const ledsRef = useRef<Array<HTMLSpanElement | null>>([]);
+  const prevLevelsRef = useRef<[number, number]>([-1, -1]);
 
   useEffect(() => {
-    if (fullscreenOpen) return;
+    const paint = (l: number, r: number) => {
+      if (prevLevelsRef.current[0] === l && prevLevelsRef.current[1] === r) return;
+      prevLevelsRef.current[0] = l;
+      prevLevelsRef.current[1] = r;
+      const lvls = [l, r];
+      for (let row = 0; row < 2; row++) {
+        const level = lvls[row];
+        for (let idx = 0; idx < 10; idx++) {
+          const el = ledsRef.current[row * 10 + idx];
+          if (!el) continue;
+          const on = idx < level;
+          el.style.background = !on
+            ? 'rgba(244,246,250,0.10)'
+            : idx >= 8
+              ? 'var(--accent-tertiary)'
+              : idx >= 5
+                ? 'var(--accent-primary)'
+                : 'var(--accent-secondary)';
+        }
+      }
+    };
+
+    if (!isPlaying || fullscreenOpen || isCompact || sensoryLevel === 'hyperfocus' || isLowPerf()) {
+      paint(0, 0);
+      return;
+    }
+
     let rafId = 0;
     let last = 0;
     const tick = (now: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(tick);
       if (now - last < 65) return;
       const dt = Math.min(0.1, (now - (last || now)) / 1000);
       last = now;
-      if (!playingRef.current) {
-        setLevels((prev) => (prev[0] === 0 && prev[1] === 0 ? prev : [0, 0]));
-        return;
-      }
-      audioStreamBridge.sampleFrame(dt);
-      const snap = audioStreamBridge.getLatestSnapshot();
-      const base = Math.min(1, snap.energy * 1.15 + snap.bass * 0.35);
+      const frame = audioStreamBridge.sampleFrame(dt);
+      const energy = frame[5] ?? 0;
+      const bass = frame[9] ?? 0;
+      const stereoWidth = frame[23] ?? 0;
+      const base = Math.min(1, energy * 1.15 + bass * 0.35);
       const wobble = 0.08 * Math.sin(now * 0.008);
       const l = Math.min(10, Math.max(1, Math.round((base + wobble) * 10)));
-      const r = Math.min(10, Math.max(1, Math.round((base - wobble + snap.stereoWidth * 0.1) * 10)));
-      setLevels((prev) => (prev[0] === l && prev[1] === r ? prev : [l, r]));
+      const r = Math.min(10, Math.max(1, Math.round((base - wobble + stereoWidth * 0.1) * 10)));
+      paint(l, r);
     };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [fullscreenOpen]);
+
+    const onVis = () => {
+      if (!document.hidden && !rafId) {
+        last = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    if (!document.hidden) rafId = requestAnimationFrame(tick);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [fullscreenOpen, isCompact, isPlaying, sensoryLevel]);
 
   return (
     <div
@@ -559,22 +630,15 @@ const TdrStereoVu: React.FC<{ isPlaying: boolean }> = React.memo(({ isPlaying })
             {ch}
           </span>
           <div style={{ display: 'flex', gap: 2 }}>
-            {Array.from({ length: 10 }, (_, idx) => {
-              const on = idx < levels[rowIdx];
-              const bg = !on
-                ? 'rgba(244,246,250,0.10)'
-                : idx >= 8
-                  ? 'var(--accent-tertiary)'
-                  : idx >= 5
-                    ? 'var(--accent-primary)'
-                    : 'var(--accent-secondary)';
-              return (
-                <span
-                  key={idx}
-                  style={{ width: 4, height: 7, background: bg, display: 'block' }}
-                />
-              );
-            })}
+            {Array.from({ length: 10 }, (_, idx) => (
+              <span
+                key={idx}
+                ref={(el) => {
+                  ledsRef.current[rowIdx * 10 + idx] = el;
+                }}
+                style={{ width: 4, height: 7, background: 'rgba(244,246,250,0.10)', display: 'block' }}
+              />
+            ))}
           </div>
         </div>
       ))}

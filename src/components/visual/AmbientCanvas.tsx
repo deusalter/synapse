@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { useThemeStore } from '../../stores/themeStore';
+import { usePlayerStore } from '../../stores/playerStore';
+import { useCompactMode } from '../compact/compactMode';
 import { useNavigationStore } from '../../stores/navigationStore';
 import { audioStreamBridge } from '../../services/audioStream';
 import { ditherField } from '../../services/ditherField';
@@ -361,6 +363,8 @@ export const AmbientCanvas: React.FC = () => {
   const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
   const albumPalette5 = useThemeStore((s) => s.activeAlbumPalette5);
   const fullscreenOpen = useNavigationStore((s) => s.fullscreenOpen);
+  const isCompact = useCompactMode((s) => s.mode !== 'normal');
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const backdropArt = useAlbumBackdropStore((s) => s.art);
   const backdropVersion = useAlbumBackdropStore((s) => s.version);
   const backdropAmt = useBackdropAmount();
@@ -373,6 +377,8 @@ export const AmbientCanvas: React.FC = () => {
     sensoryLevel,
     albumPalette5,
     fullscreenOpen,
+    isCompact,
+    isPlaying,
     backdropArt,
     backdropVersion,
     backdropAmt,
@@ -387,7 +393,7 @@ export const AmbientCanvas: React.FC = () => {
 
   useEffect(() => {
     syncControlRef.current?.(true);
-  }, [fullscreenOpen, theme, sensoryLevel, albumPalette5, backdropVersion, backdropAmt, customStops]);
+  }, [fullscreenOpen, isCompact, isPlaying, theme, sensoryLevel, albumPalette5, backdropVersion, backdropAmt, customStops]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -504,8 +510,9 @@ export const AmbientCanvas: React.FC = () => {
     let maxDiff = 0;
     const ease = (cur: number, target: number, alpha: number, eps: number): number => {
       const diff = Math.abs(target - cur);
+      if (diff <= eps) return target;
       if (diff > maxDiff) maxDiff = diff;
-      return diff > eps ? cur + (target - cur) * alpha : target;
+      return cur + (target - cur) * alpha;
     };
 
     const stopLoop = () => {
@@ -528,7 +535,11 @@ export const AmbientCanvas: React.FC = () => {
       }, delayMs);
     };
 
-    const shouldPause = (): boolean => stateRef.current.fullscreenOpen || document.hidden || gl.isContextLost();
+    const shouldPause = (): boolean =>
+      stateRef.current.fullscreenOpen ||
+      stateRef.current.isCompact ||
+      document.hidden ||
+      gl.isContextLost();
 
     const renderFrame = (now: number): void => {
       rafId = 0;
@@ -556,7 +567,7 @@ export const AmbientCanvas: React.FC = () => {
       // New cover: the old one moves to the "previous" unit and the field cross-fades to the new one
       if (st.backdropVersion !== artVersion) {
         artVersion = st.backdropVersion;
-        if (st.backdropArt) {
+        if (st.backdropArt && st.backdropAmt > 0) {
           const swap = artPrevTex;
           artPrevTex = artCurTex;
           artCurTex = swap;
@@ -616,9 +627,13 @@ export const AmbientCanvas: React.FC = () => {
       gl.uniform4f(locArt, artAmountCur, artMix * artMix * (3 - 2 * artMix), 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // ~60fps on live interaction, ~20fps calm drift; static modes keep going only until settled
+      // ~60fps on live interaction, ~20fps calm drift while playing; go dormant (0 rAF/s) when paused & settled!
       if (!isStatic) {
-        scheduleFrame(dSnap.hasActiveMotion ? 0 : 46);
+        if (dSnap.hasActiveMotion) {
+          scheduleFrame(0);
+        } else if (st.isPlaying || !settled) {
+          scheduleFrame(46);
+        }
       } else if (!settled) {
         scheduleFrame(isHyperfocus ? 242 : 0);
       }

@@ -141,6 +141,52 @@ mod native {
     use tokio::sync::{Mutex as AsyncMutex, Semaphore};
     use tokio::task::JoinSet;
 
+    /// Lock-free real-time clock telemetry shared between `SynapseTapSink` and `AppState`.
+    /// Measures exact live ring-buffer fill, live OS/hardware output latency, and actual
+    /// rendered audio time (immune to buffer underruns and hardcoded latency guesses).
+    pub struct SpotifySinkClock {
+        /// Exact frames currently queued in the sink's rtrb ring, converted to ms.
+        ring_queued_ms: AtomicU32,
+        /// Live hardware/OS output latency from `OutputHost` (ms).
+        output_latency_ms: AtomicU32,
+        /// Monotonic rendered audio time in microseconds (advances ONLY when real PCM plays).
+        rendered_us: AtomicU64,
+        /// True once the output stream has rendered at least one callback.
+        initialized: AtomicBool,
+    }
+
+    impl Default for SpotifySinkClock {
+        fn default() -> Self {
+            Self {
+                ring_queued_ms: AtomicU32::new(0),
+                output_latency_ms: AtomicU32::new(0),
+                rendered_us: AtomicU64::new(0),
+                initialized: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl SpotifySinkClock {
+        /// Total delay (ms) between librespot's write cursor and what leaves the speakers.
+        pub fn heard_latency_ms(&self) -> u64 {
+            if !self.initialized.load(Ordering::Acquire) {
+                return 150;
+            }
+            let ring = self.ring_queued_ms.load(Ordering::Relaxed) as u64;
+            let hw = self.output_latency_ms.load(Ordering::Relaxed) as u64;
+            ring.saturating_add(hw).min(2_500)
+        }
+
+        pub fn output_latency_ms(&self) -> u32 {
+            self.output_latency_ms.load(Ordering::Relaxed)
+        }
+
+        /// Monotonic rendered audio clock in milliseconds (pauses during underruns/stalls).
+        pub fn rendered_ms(&self) -> u64 {
+            self.rendered_us.load(Ordering::Relaxed) / 1_000
+        }
+    }
+
     /// Custom `librespot_playback::audio_backend::Sink` that plays through Synapse's
     /// self-healing output host (chosen device, Bluetooth/USB recovery, optional WASAPI
     /// exclusive mode, parametric EQ) AND taps raw PCM into SYNAPSE's DSP engine.
@@ -148,6 +194,7 @@ mod native {
     /// audio callback, using the configured resampler quality.
     pub struct SynapseTapSink {
         output: Arc<std::sync::OnceLock<crate::audio::OutputInfo>>,
+        clock: Arc<SpotifySinkClock>,
         tap: Arc<RwLock<Option<PcmTapCallback>>>,
         active: Arc<AtomicBool>,
         drain_ring: Arc<AtomicBool>,
@@ -163,15 +210,17 @@ mod native {
 
     impl SynapseTapSink {
         pub fn new(tap: Arc<RwLock<Option<PcmTapCallback>>>) -> Self {
-            Self::with_output(tap, Arc::default())
+            Self::with_output(tap, Arc::default(), Arc::default())
         }
 
         fn with_output(
             tap: Arc<RwLock<Option<PcmTapCallback>>>,
             output: Arc<std::sync::OnceLock<crate::audio::OutputInfo>>,
+            clock: Arc<SpotifySinkClock>,
         ) -> Self {
             let mut sink = Self {
                 output,
+                clock,
                 tap,
                 active: Arc::new(AtomicBool::new(false)),
                 drain_ring: Arc::new(AtomicBool::new(false)),
@@ -200,7 +249,9 @@ mod native {
             let (producer, mut consumer) = rtrb::RingBuffer::<f32>::new(SINK_RING_FLOATS);
             let active_flag = self.active.clone();
             let drain_flag = self.drain_ring.clone();
+            let clock = Arc::clone(&self.clock);
             let mut chain = crate::audio::eq::ProcessingChain::new(false);
+            let mut frac_us_rem: u64 = 0;
 
             // Real-time callback: zero allocations, zero blocking locks.
             let render: crate::audio::output::RenderFn = Box::new(move |data: &mut [f32], rate: u32| {
@@ -211,6 +262,7 @@ mod native {
                             chunk.commit_all();
                         }
                     }
+                    clock.ring_queued_ms.store(0, Ordering::Relaxed);
                 }
                 if !active_flag.load(Ordering::Acquire) {
                     data.fill(0.0);
@@ -224,7 +276,20 @@ mod native {
                         data[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
                         chunk.commit_all();
                     }
+                    // Rational accumulation avoids ~4-10 ms/min integer truncation drift at 44.1/48 kHz
+                    let taken_frames = (take / 2) as u64;
+                    let rate_u64 = rate.max(1) as u64;
+                    let total_num = taken_frames
+                        .saturating_mul(1_000_000)
+                        .saturating_add(frac_us_rem);
+                    let delta_us = total_num / rate_u64;
+                    frac_us_rem = total_num % rate_u64;
+                    clock.rendered_us.fetch_add(delta_us, Ordering::Relaxed);
                 }
+                let rem_frames = (consumer.slots() / 2) as u64;
+                let rem_ms = ((rem_frames * 1000) / (rate.max(1) as u64)).min(1_000) as u32;
+                clock.ring_queued_ms.store(rem_ms, Ordering::Relaxed);
+                clock.initialized.store(true, Ordering::Release);
                 data[take..].fill(0.0);
                 chain.process(&mut data[..take], rate);
             });
@@ -245,6 +310,9 @@ mod native {
                 sample_rate: Some(host.sample_rate()),
                 source_rate: Some(SAMPLE_RATE),
             });
+            self.clock
+                .output_latency_ms
+                .store(host.latency_ms(), Ordering::Relaxed);
             self.producer = Some(producer);
             self.host = Some(host);
             Ok(())
@@ -253,6 +321,7 @@ mod native {
         fn release_output(&mut self) {
             self.host = None;
             self.producer = None;
+            self.clock.ring_queued_ms.store(0, Ordering::Relaxed);
         }
     }
 
@@ -269,6 +338,7 @@ mod native {
         fn stop(&mut self) -> SinkResult<()> {
             self.active.store(false, Ordering::Release);
             self.drain_ring.store(true, Ordering::Release);
+            self.clock.ring_queued_ms.store(0, Ordering::Relaxed);
             // Shared mode stays warm across track switches (<1 ms restart); exclusive mode
             // releases the device so local playback and other apps can use it.
             if self.host.as_ref().is_some_and(|h| h.is_exclusive()) {
@@ -302,6 +372,11 @@ mod native {
 
             // 2. Resample 44.1 kHz -> live device rate on this (non-real-time) thread.
             let device_rate = self.host.as_ref().map(|h| h.sample_rate()).unwrap_or(SAMPLE_RATE);
+            if let Some(ref host) = self.host {
+                self.clock
+                    .output_latency_ms
+                    .store(host.latency_ms(), Ordering::Relaxed);
+            }
             self.resampler.configure(
                 SAMPLE_RATE,
                 device_rate,
@@ -337,6 +412,9 @@ mod native {
                 if let Ok(chunk) = producer.write_chunk_uninit(n) {
                     chunk.fill_from_iter(samples[offset..offset + n].iter().copied());
                     offset += n;
+                    let queued_frames = ((SINK_RING_FLOATS - producer.slots()) / 2) as u64;
+                    let q_ms = ((queued_frames * 1000) / (device_rate.max(1) as u64)).min(1_000) as u32;
+                    self.clock.ring_queued_ms.store(q_ms, Ordering::Relaxed);
                 } else {
                     std::thread::sleep(Duration::from_millis(1));
                 }
@@ -405,6 +483,7 @@ mod native {
         pathfinder_http: reqwest::Client,
         data_dir: PathBuf,
         tap: Arc<RwLock<Option<PcmTapCallback>>>,
+        sink_clock: Arc<SpotifySinkClock>,
         state: AsyncMutex<Option<ActiveSpotifySession>>,
         connected_flag: AtomicBool,
         last_volume_bits: AtomicU32,
@@ -435,6 +514,7 @@ mod native {
                 pathfinder_http,
                 data_dir,
                 tap: Arc::new(RwLock::new(None)),
+                sink_clock: Arc::new(SpotifySinkClock::default()),
                 state: AsyncMutex::new(None),
                 connected_flag: AtomicBool::new(false),
                 last_volume_bits: AtomicU32::new(u32::MAX),
@@ -449,6 +529,21 @@ mod native {
                 report_sequence: std::sync::atomic::AtomicI64::new(0),
                 report_clock: Instant::now(),
             }
+        }
+
+        /// Live delay (ms) between librespot's write cursor and heard speaker output.
+        pub fn heard_latency_ms(&self) -> u64 {
+            self.sink_clock.heard_latency_ms()
+        }
+
+        /// Live OS/hardware output delivery latency (ms) for Spotify's OutputHost.
+        pub fn output_latency_ms(&self) -> u32 {
+            self.sink_clock.output_latency_ms()
+        }
+
+        /// Monotonic rendered audio time (ms) actually played by SynapseTapSink.
+        pub fn rendered_ms(&self) -> u64 {
+            self.sink_clock.rendered_ms()
         }
 
         /// Reports a finished listen to the account's listening history (Recently played,
@@ -689,13 +784,14 @@ mod native {
             };
 
             let tap_clone = self.tap.clone();
+            let clock_clone = Arc::clone(&self.sink_clock);
             let output = Arc::new(std::sync::OnceLock::new());
             let sink_output = output.clone();
             let player = Player::new(
                 player_config,
                 session.clone(),
                 mixer.get_soft_volume(),
-                move || Box::new(SynapseTapSink::with_output(tap_clone, sink_output)),
+                move || Box::new(SynapseTapSink::with_output(tap_clone, sink_output, clock_clone)),
             );
 
             let event_channel = Some(player.get_player_event_channel());
@@ -3501,6 +3597,18 @@ mod stub {
 
         pub fn is_connected_fast(&self) -> bool {
             false
+        }
+
+        pub fn heard_latency_ms(&self) -> u64 {
+            150
+        }
+
+        pub fn output_latency_ms(&self) -> u32 {
+            0
+        }
+
+        pub fn rendered_ms(&self) -> u64 {
+            0
         }
 
         pub async fn ensure_session(

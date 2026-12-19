@@ -4,8 +4,14 @@ use lofty::prelude::{Accessor, ItemKey, TaggedFileExt};
 use pinyin::ToPinyin;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 use wana_kana::ConvertJapanese;
+
+static ALIGN_SEMAPHORE: Semaphore = Semaphore::const_new(1);
+static ACTIVE_ALIGN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 const LRCLIB_USER_AGENT: &str = "SYNAPSE/0.1.0 (https://synapse.local)";
 const NETEASE_USER_AGENT: &str =
@@ -32,6 +38,8 @@ pub async fn fetch_lyrics(
     }
 
     // 1. Local sidecar (.lrc / .ttml) & embedded audio tags via lofty
+    //    Local sidecars are user-supplied or authored for this exact file — return immediately
+    //    without acoustic rewriting.
     if track.provider == ProviderKind::Local {
         if let Some(stream_uri) = track.stream_uri.as_deref() {
             let path = PathBuf::from(stream_uri);
@@ -124,12 +132,107 @@ pub async fn fetch_lyrics(
     }
 }
 
+/// Cancels any currently running local-audio alignment job (e.g., on rapid track skip).
+pub fn cancel_active_audio_alignment() {
+    if let Ok(mut guard) = ACTIVE_ALIGN_CANCEL.lock() {
+        if let Some(prev) = guard.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Schedules non-blocking, serialized (`Semaphore(1)`), cancellable acoustic alignment for a
+/// local track whose lyrics came from an online provider (LRCLIB / NetEase).
+///
+/// - Never blocks initial lyrics delivery.
+/// - Never rewrites user-supplied local sidecar (`.lrc`/`.ttml`) or embedded lyrics (`source == "local"`).
+/// - Cancels any older in-flight alignment when a newer track is requested.
+/// - Persists aligned results to SQLite (marked via KV so each track is aligned at most once)
+///   and invokes `on_updated` so the UI refreshes seamlessly.
+pub fn schedule_local_audio_alignment<F>(
+    db: Arc<Database>,
+    track: Track,
+    doc: LyricsDocument,
+    on_updated: F,
+) where
+    F: FnOnce(LyricsDocument) + Send + 'static,
+{
+    if track.provider != ProviderKind::Local
+        || doc.source == "local"
+        || doc.is_instrumental
+        || (!doc.has_line_sync && !doc.has_word_sync)
+        || doc.lines.len() < 4
+    {
+        return;
+    }
+    let Some(path) = track.stream_uri.as_deref().map(PathBuf::from) else {
+        return;
+    };
+    if !path.is_file() {
+        return;
+    }
+
+    let cache_key = lyrics_cache_key(&track);
+    let align_marker_key = format!("lyrics_aligned:v4:{}", cache_key);
+    if db.get_kv(&align_marker_key).is_some() {
+        return;
+    }
+
+    // Cancel any previously running alignment job before starting a new one
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = ACTIVE_ALIGN_CANCEL.lock() {
+        if let Some(prev) = guard.replace(Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+
+    tokio::spawn(async move {
+        let Ok(_permit) = ALIGN_SEMAPHORE.acquire().await else {
+            return;
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+
+        let mut cloned = doc;
+        let cancel_bg = Arc::clone(&cancel);
+        let res = tokio::task::spawn_blocking(move || {
+            let rep = crate::integrations::lyric_align::align_document_with_audio_file_cancellable(
+                &mut cloned,
+                &path,
+                Some(&cancel_bg),
+            );
+            (cloned, rep)
+        })
+        .await;
+
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok((aligned_doc, report)) = res else {
+            return;
+        };
+
+        // Record that we already analyzed this track so cache hits don't re-decode on every play
+        let _ = db.set_kv(&align_marker_key, if report.applied { "1" } else { "0" });
+
+        if report.applied {
+            debug!(
+                "Async audio-aligned lyrics for {} (offset={}ms, scale={:.5}, z={:.2}, q_refined={})",
+                track.id, report.offset_ms, report.scale, report.z_score, report.quantized_refined
+            );
+            db.set_cached_lyrics(&cache_key, &aligned_doc);
+            on_updated(aligned_doc);
+        }
+    });
+}
+
 fn lyrics_cache_key(track: &Track) -> String {
     if !track.id.is_empty() {
-        format!("lyrics:v3:{}", track.id)
+        format!("lyrics:v4:{}", track.id)
     } else {
         format!(
-            "lyrics:v3:{}:{}",
+            "lyrics:v4:{}:{}",
             normalize_for_match(&track.artist_name),
             normalize_for_match(&track.title)
         )
@@ -426,6 +529,16 @@ async fn search_netease_song_id(client: &reqwest::Client, track: &Track) -> Opti
             // `transNames` / `alias` (`tns` / `alia` on newer endpoints). Match any of them.
             let mut raw_titles: Vec<String> = vec![name.to_string()];
             raw_titles.extend(json_str_list(song, &["transNames", "tns", "alias", "alia"]));
+            let target_ed = extract_edition_tags(&track.title, &track.album_title);
+            let cand_album = song
+                .pointer("/album/name")
+                .or_else(|| song.pointer("/al/name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cand_ed = extract_edition_tags(name, cand_album);
+            if !editions_compatible_for_sync(target_ed, cand_ed) {
+                continue;
+            }
             if !target_is_inst && raw_titles.iter().any(|t| is_instrumental_variant(t)) {
                 continue;
             }
@@ -650,9 +763,341 @@ async fn lrclib_search_candidates(
     }
 }
 
+// ============================================================================
+// Edition / Recording Compatibility Guards (prevents live/remix/edit mismatches)
+// ============================================================================
+
+const ED_LIVE: u16 = 1 << 0;
+const ED_REMIX: u16 = 1 << 1;
+const ED_EDIT: u16 = 1 << 2;
+const ED_EXTENDED: u16 = 1 << 3;
+const ED_ACOUSTIC: u16 = 1 << 4;
+const ED_DEMO: u16 = 1 << 5;
+const ED_SPEED: u16 = 1 << 6;
+const ED_COVER: u16 = 1 << 7;
+const ED_INSTRUMENTAL: u16 = 1 << 8;
+const ED_ACAPELLA: u16 = 1 << 9;
+
+/// Extracts timing-altering edition tags from a track title and album title.
+/// Benign mastering/release markers (Remaster, Deluxe, Mono, Stereo, Explicit, Bonus)
+/// return 0 because they preserve the studio recording's structure.
+pub fn extract_edition_tags(title: &str, album: &str) -> u16 {
+    let mut tags = scan_edition_text(title, false);
+    if !album.trim().is_empty() {
+        let a = scan_edition_text(album, true);
+        // Album-level live/cover/instrumental markers imply every track on the disc shares them.
+        tags |= a & (ED_LIVE | ED_COVER | ED_INSTRUMENTAL);
+    }
+    tags
+}
+
+fn scan_edition_text(raw: &str, is_album: bool) -> u16 {
+    let lower = raw.to_ascii_lowercase();
+    // Collect `(segment, is_full_album_text)`: for albums, scan full album text conservatively
+    // (requiring explicit live-release phrasing) while scanning parenthetical/dash suffixes strictly.
+    let mut segments: Vec<(String, bool)> = Vec::new();
+    if is_album {
+        segments.push((lower.clone(), true));
+    }
+    let mut depth = 0usize;
+    let mut cur = String::new();
+    let mut base = String::new();
+    for ch in lower.chars() {
+        match ch {
+            '(' | '[' | '{' | '（' | '【' => {
+                if depth == 0 {
+                    cur.clear();
+                } else {
+                    cur.push(ch);
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' | '）' | '】' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    segments.push((std::mem::take(&mut cur), false));
+                } else {
+                    cur.push(ch);
+                }
+            }
+            _ if depth > 0 => cur.push(ch),
+            _ => base.push(ch),
+        }
+    }
+    if depth > 0 && !cur.is_empty() {
+        segments.push((cur, false));
+    }
+    for sep in [" - ", " – ", " — ", " -- "] {
+        if let Some(idx) = base.find(sep) {
+            if idx > 0 {
+                segments.push((base[idx + sep.len()..].to_string(), false));
+            }
+        }
+    }
+
+    let mut tags = 0u16;
+    for (seg, is_full_album) in segments {
+        let clean: String = seg
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect();
+        let words: Vec<&str> = clean.split_whitespace().collect();
+        let padded = format!(" {} ", words.join(" "));
+        let has = |w: &str| words.contains(&w);
+        let phrase = |p: &str| padded.contains(&format!(" {p} "));
+
+        let live_match = if is_full_album {
+            // Require explicit live-release phrasing on full album titles so studio albums like
+            // "Long.Live.A$AP" or "Live Forever" are never misclassified as live recordings.
+            phrase("live at")
+                || phrase("live in")
+                || phrase("live from")
+                || phrase("live on")
+                || phrase("in concert")
+                || phrase("en vivo")
+                || phrase("ao vivo")
+                || has("concert")
+                || words.as_slice() == ["live"]
+        } else {
+            has("live")
+                || has("concert")
+                || phrase("in concert")
+                || phrase("en vivo")
+                || phrase("ao vivo")
+        };
+        if live_match {
+            tags |= ED_LIVE;
+        }
+        if has("unplugged") {
+            tags |= ED_LIVE | ED_ACOUSTIC;
+        }
+        if has("acoustic") || has("stripped") || phrase("piano version") {
+            tags |= ED_ACOUSTIC;
+        }
+        if has("remix")
+            || has("remixed")
+            || has("rmx")
+            || has("rework")
+            || has("dub")
+            || phrase("club mix")
+            || phrase("club edit")
+            || phrase("club version")
+            || phrase("club remix")
+            || has("bootleg")
+            || has("vip")
+        {
+            tags |= ED_REMIX;
+        }
+        if has("mix") {
+            let benign = ["original", "album", "main", "stereo", "mono", "single"]
+                .iter()
+                .any(|q| phrase(&format!("{q} mix")));
+            if !benign {
+                tags |= ED_REMIX;
+            }
+        }
+        if has("edit")
+            || phrase("radio edit")
+            || phrase("radio version")
+            || phrase("single version")
+            || phrase("short version")
+        {
+            tags |= ED_EDIT;
+        }
+        if has("extended") || phrase("long version") || phrase("12 inch") {
+            tags |= ED_EXTENDED;
+        }
+        if has("demo")
+            || has("outtake")
+            || has("rehearsal")
+            || has("alternate")
+            || phrase("early version")
+            || phrase("rough mix")
+        {
+            tags |= ED_DEMO;
+        }
+        if has("sped")
+            || has("slowed")
+            || has("nightcore")
+            || has("daycore")
+            || phrase("speed up")
+            || phrase("slowed down")
+            || phrase("reverb") && (has("slowed") || has("sped"))
+        {
+            tags |= ED_SPEED;
+        }
+        if has("karaoke")
+            || has("cover")
+            || has("tribute")
+            || phrase("in the style of")
+            || phrase("made famous")
+        {
+            tags |= ED_COVER;
+        }
+        if has("instrumental")
+            || has("inst")
+            || phrase("off vocal")
+            || phrase("backing track")
+            || has("karaoke")
+        {
+            tags |= ED_INSTRUMENTAL;
+        }
+        if has("acapella") || has("cappella") || phrase("vocals only") {
+            tags |= ED_ACAPELLA;
+        }
+    }
+    tags
+}
+
+/// True when two recordings belong to the same structural edition so their synced
+/// timestamps can safely align (Remaster/Deluxe/Explicit match ordinary studio cuts;
+/// Live/Acoustic/Remix/Edit/Extended/Demo/Speed/Cover/Instrumental must agree).
+pub fn editions_compatible_for_sync(target_tags: u16, cand_tags: u16) -> bool {
+    if target_tags == cand_tags {
+        return true;
+    }
+    // An acoustic track from an Unplugged album (`ED_LIVE | ED_ACOUSTIC`) can safely match
+    // a candidate tagged simply `ED_ACOUSTIC` (duration gate still guards different takes).
+    (target_tags ^ cand_tags) == ED_LIVE
+        && (target_tags & ED_ACOUSTIC) != 0
+        && (cand_tags & ED_ACOUSTIC) != 0
+}
+
+/// Maximum duration difference (seconds) tolerated for synced lyrics of a track of length `dur_sec`.
+fn synced_duration_tolerance_sec(dur_sec: i64) -> i64 {
+    ((dur_sec as f64 * 0.04).round() as i64).clamp(10, 18)
+}
+
+/// Scores an LRCLIB JSON candidate against `track`. Returns `Some((score, allow_synced))`,
+/// where `allow_synced == false` means the candidate's edition or duration is incompatible
+/// for synchronized timestamps (though its plain text may still be used as a fallback).
+pub fn score_lrclib_candidate(track: &Track, item: &Value) -> Option<(i32, bool)> {
+    let clean_title = clean_track_title_for_lyrics(&track.title);
+    let primary_artist = primary_artist_for_lyrics(&track.artist_name);
+    let target_title_raw = normalize_for_match(&track.title);
+    let target_title = normalize_for_match(&clean_title);
+    let target_title_alt = clean_title
+        .split(" / ")
+        .nth(1)
+        .map(normalize_for_match)
+        .unwrap_or_default();
+    let target_artist_raw = normalize_for_match(&track.artist_name);
+    let target_artist = normalize_for_match(&primary_artist);
+    let target_album = normalize_for_match(&track.album_title);
+    let target_dur_sec = (track.duration_ms / 1000) as i64;
+    let target_ed = extract_edition_tags(&track.title, &track.album_title);
+
+    let name = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+    let artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+    let album = item.get("albumName").and_then(|v| v.as_str()).unwrap_or("");
+    let dur_sec = item
+        .get("duration")
+        .and_then(|v| v.as_f64())
+        .map(|d| d.round() as i64)
+        .unwrap_or(0);
+
+    let has_synced = item
+        .get("syncedLyrics")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_plain = item
+        .get("plainLyrics")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let is_inst = item
+        .get("instrumental")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if !has_synced && !has_plain && !is_inst {
+        return None;
+    }
+
+    let norm_t = normalize_for_match(name);
+    let norm_t_clean = normalize_for_match(&clean_track_title_for_lyrics(name));
+    let norm_a = normalize_for_match(artist);
+    let norm_alb = normalize_for_match(album);
+    let cand_ed = extract_edition_tags(name, album);
+
+    let mut score = 0i32;
+    if norm_t == target_title_raw
+        || norm_t_clean == target_title
+        || (!target_title_alt.is_empty() && norm_t == target_title_alt)
+    {
+        score += 55;
+    } else if (!target_title.is_empty()
+        && (norm_t_clean.contains(&target_title) || target_title.contains(&norm_t_clean)))
+        || (!target_title_alt.is_empty()
+            && (norm_t.contains(&target_title_alt) || target_title_alt.contains(&norm_t)))
+    {
+        score += 28;
+    } else {
+        return None;
+    }
+
+    if norm_a == target_artist_raw
+        || norm_a == target_artist
+        || (!target_artist.is_empty()
+            && (norm_a.contains(&target_artist) || target_artist.contains(&norm_a)))
+    {
+        score += 45;
+    } else {
+        return None;
+    }
+
+    let edition_ok = editions_compatible_for_sync(target_ed, cand_ed);
+    let mut duration_ok_for_sync = true;
+
+    if target_dur_sec > 0 && dur_sec > 0 {
+        let diff = (target_dur_sec - dur_sec).abs();
+        let tol = synced_duration_tolerance_sec(target_dur_sec);
+        if diff <= 2 {
+            score += 38;
+        } else if diff <= 5 {
+            score += 32 - (diff as i32 * 2);
+        } else if diff <= tol {
+            score += 14 - diff as i32;
+        } else {
+            duration_ok_for_sync = false;
+            score -= 30;
+        }
+    }
+
+    if !target_album.is_empty()
+        && !norm_alb.is_empty()
+        && (norm_alb == target_album || norm_alb.contains(&target_album) || target_album.contains(&norm_alb))
+    {
+        score += 25;
+    }
+
+    let allow_synced = edition_ok && duration_ok_for_sync;
+    if !edition_ok {
+        // Wrong edition (e.g. Live/Acoustic/Remix/Sped-Up vs Studio): never trust its timestamps!
+        score -= 40;
+    }
+
+    if has_synced && allow_synced {
+        score += 35;
+    } else if has_plain {
+        score += 10;
+    } else if is_inst && edition_ok {
+        score += 15;
+    }
+
+    if score >= 60 && (allow_synced || has_plain) {
+        Some((score, allow_synced))
+    } else {
+        None
+    }
+}
+
 async fn fetch_lrclib_lyrics(client: &reqwest::Client, track: &Track) -> Option<LyricsDocument> {
     let clean_title = clean_track_title_for_lyrics(&track.title);
     let primary_artist = primary_artist_for_lyrics(&track.artist_name);
+    let target_ed = extract_edition_tags(&track.title, &track.album_title);
+    let mut plain_fallback: Option<LyricsDocument> = None;
 
     // 3a. Exact lookup: /api/get (raw first, then cleaned if different)
     let mut exact_attempts: Vec<(&str, &str)> = vec![(&track.title, &track.artist_name)];
@@ -682,8 +1127,20 @@ async fn fetch_lrclib_lyrics(client: &reqwest::Client, track: &Track) -> Option<
         {
             if resp.status().is_success() {
                 if let Ok(json) = resp.json::<Value>().await {
-                    if let Some(doc) = parse_lrclib_entry(&track.id, &json) {
-                        return Some(doc);
+                    let c_name = json.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+                    let c_album = json.get("albumName").and_then(|v| v.as_str()).unwrap_or("");
+                    let ed_ok = editions_compatible_for_sync(
+                        target_ed,
+                        extract_edition_tags(c_name, c_album),
+                    );
+                    if let Some(doc) = parse_lrclib_entry(&track.id, &json, ed_ok) {
+                        if doc.has_line_sync || doc.has_word_sync || doc.is_instrumental {
+                            return Some(doc);
+                        }
+                        // Plain-only hit on /api/get: keep as fallback, still search for synced!
+                        if plain_fallback.is_none() {
+                            plain_fallback = Some(doc);
+                        }
                     }
                 }
             }
@@ -701,7 +1158,6 @@ async fn fetch_lrclib_lyrics(client: &reqwest::Client, track: &Track) -> Option<
     .await;
 
     if candidates.is_empty() {
-        // Dual-language titles like "Autumn: Nebulous You / 겨울: 대나무꽃" -> try first part + primary artist
         let q_title = clean_title
             .split(" / ")
             .next()
@@ -719,110 +1175,72 @@ async fn fetch_lrclib_lyrics(client: &reqwest::Client, track: &Track) -> Option<
         }
     }
 
-    let target_title_raw = normalize_for_match(&track.title);
-    let target_title = normalize_for_match(&clean_title);
-    let target_title_alt = clean_title
-        .split(" / ")
-        .nth(1)
-        .map(normalize_for_match)
-        .unwrap_or_default();
-    let target_artist_raw = normalize_for_match(&track.artist_name);
-    let target_artist = normalize_for_match(&primary_artist);
-    let target_dur_sec = (track.duration_ms / 1000) as i64;
+    if let Some((entry, allow_synced)) = select_best_lrclib_candidate(track, &candidates) {
+        if let Some(doc) = parse_lrclib_entry(&track.id, entry, allow_synced) {
+            if doc.has_line_sync || doc.has_word_sync || doc.is_instrumental {
+                return Some(doc);
+            }
+            if plain_fallback.is_none() {
+                plain_fallback = Some(doc);
+            }
+        }
+    }
 
-    let mut best: Option<(i32, &Value)> = None;
-    for item in &candidates {
-        let name = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
-        let artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
-        let dur_sec = item
-            .get("duration")
-            .and_then(|v| v.as_f64())
-            .map(|d| d.round() as i64)
-            .unwrap_or(0);
+    plain_fallback
+}
 
-        let has_synced = item
-            .get("syncedLyrics")
-            .and_then(|v| v.as_str())
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
+/// Selects the best LRCLIB search candidate, strictly preferring any valid synced/instrumental
+/// candidate over plain-only entries (even if a plain-only entry has a slightly higher album score).
+pub fn select_best_lrclib_candidate<'a>(
+    track: &Track,
+    candidates: &'a [Value],
+) -> Option<(&'a Value, bool)> {
+    let mut best_synced: Option<(i32, &'a Value)> = None;
+    let mut best_plain: Option<(i32, &'a Value)> = None;
+
+    for item in candidates {
+        let Some((score, allow_synced)) = score_lrclib_candidate(track, item) else {
+            continue;
+        };
+        let has_synced = allow_synced
+            && (item
+                .get("syncedLyrics")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+                || item
+                    .get("instrumental")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false));
         let has_plain = item
             .get("plainLyrics")
             .and_then(|v| v.as_str())
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        let is_inst = item
-            .get("instrumental")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        if !has_synced && !has_plain && !is_inst {
-            continue;
-        }
-
-        let norm_t = normalize_for_match(name);
-        let norm_t_clean = normalize_for_match(&clean_track_title_for_lyrics(name));
-        let norm_a = normalize_for_match(artist);
-
-        let mut score = 0i32;
-        if norm_t == target_title_raw
-            || norm_t_clean == target_title
-            || (!target_title_alt.is_empty() && norm_t == target_title_alt)
-        {
-            score += 55;
-        } else if (!target_title.is_empty()
-            && (norm_t_clean.contains(&target_title) || target_title.contains(&norm_t_clean)))
-            || (!target_title_alt.is_empty()
-                && (norm_t.contains(&target_title_alt) || target_title_alt.contains(&norm_t)))
-        {
-            score += 30;
-        } else {
-            continue;
-        }
-
-        if norm_a == target_artist_raw
-            || norm_a == target_artist
-            || (!target_artist.is_empty()
-                && (norm_a.contains(&target_artist) || target_artist.contains(&norm_a)))
-        {
-            score += 45;
-        }
-
-        if target_dur_sec > 0 && dur_sec > 0 {
-            let diff = (target_dur_sec - dur_sec).abs();
-            if diff <= 6 {
-                score += 30 - (diff as i32 * 3);
-            } else if diff <= 20 {
-                score += 8;
-            } else if diff > 45 {
-                score -= 25;
-            }
-        }
+            .is_some_and(|s| !s.trim().is_empty());
 
         if has_synced {
-            score += 25;
+            if best_synced.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                best_synced = Some((score, item));
+            }
         } else if has_plain {
-            score += 10;
-        }
-
-        if score >= 50 && best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-            best = Some((score, item));
+            if best_plain.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                best_plain = Some((score, item));
+            }
         }
     }
 
-    if let Some((_, entry)) = best {
-        return parse_lrclib_entry(&track.id, entry);
+    if let Some((_, entry)) = best_synced {
+        Some((entry, true))
+    } else {
+        best_plain.map(|(_, entry)| (entry, false))
     }
-
-    None
 }
 
-fn parse_lrclib_entry(track_id: &str, json: &Value) -> Option<LyricsDocument> {
+fn parse_lrclib_entry(track_id: &str, json: &Value, allow_synced: bool) -> Option<LyricsDocument> {
     let instrumental = json
         .get("instrumental")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    if instrumental {
+    if instrumental && allow_synced {
         return Some(LyricsDocument {
             track_id: track_id.to_string(),
             source: "lrclib".to_string(),
@@ -841,14 +1259,16 @@ fn parse_lrclib_entry(track_id: &str, json: &Value) -> Option<LyricsDocument> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    if let Some(synced) = json
-        .get("syncedLyrics")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-    {
-        let lines = parse_lrc(synced);
-        if !lines.is_empty() {
-            return Some(build_doc(track_id, "lrclib", lines, plain, false));
+    if allow_synced {
+        if let Some(synced) = json
+            .get("syncedLyrics")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            let lines = parse_lrc(synced);
+            if !lines.is_empty() {
+                return Some(build_doc(track_id, "lrclib", lines, plain, false));
+            }
         }
     }
 
@@ -1005,15 +1425,17 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
             continue;
         }
 
-        // Check for [offset:+/-ms]
-        if let Some(rest) = trimmed
-            .strip_prefix("[offset:")
-            .and_then(|s| s.strip_suffix(']'))
-        {
-            if let Ok(val) = rest.trim().parse::<i64>() {
-                offset_ms = val;
+        // Check for case-insensitive [offset:+/-ms]
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let inner = &trimmed[1..trimmed.len() - 1];
+            if let Some(colon) = inner.find(':') {
+                if inner[..colon].trim().eq_ignore_ascii_case("offset") {
+                    if let Ok(val) = inner[colon + 1..].trim().parse::<i64>() {
+                        offset_ms = val;
+                    }
+                    continue;
+                }
             }
-            continue;
         }
 
         // Collect all leading [mm:ss.xx] timestamps on this line
@@ -1047,8 +1469,11 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
             continue;
         }
 
-        // Parse Enhanced LRC inline `<mm:ss.xx>word` timestamps if present
-        let (clean_text, parsed_syllables) = parse_enhanced_lrc_body(body, offset_ms);
+        // Parse Enhanced LRC inline `<mm:ss.xx>word` timestamps if present.
+        // Leading untagged text uses the line's first timestamp so `[00:10.50]Wake <00:11.00>up`
+        // preserves `"Wake "` instead of dropping the first word!
+        let (clean_text, parsed_syllables) =
+            parse_enhanced_lrc_body(body, offset_ms, timestamps[0]);
         if clean_text.is_empty() {
             continue;
         }
@@ -1092,7 +1517,11 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
 }
 
 /// Parses inline Enhanced LRC tags `<mm:ss.xx>word` into clean text + `Option<Vec<LyricSyllable>>`.
-fn parse_enhanced_lrc_body(body: &str, offset_ms: i64) -> (String, Option<Vec<LyricSyllable>>) {
+fn parse_enhanced_lrc_body(
+    body: &str,
+    offset_ms: i64,
+    line_start_ms: u64,
+) -> (String, Option<Vec<LyricSyllable>>) {
     if !body.contains('<') {
         return (body.trim().to_string(), None);
     }
@@ -1139,10 +1568,8 @@ fn parse_enhanced_lrc_body(body: &str, offset_ms: i64) -> (String, Option<Vec<Ly
                 timed_items.push((t, text));
             }
         } else if !text.trim().is_empty() {
-            // Prefix text before first `<ts>` — attach to first known timestamp if any
-            if let Some((first_t, _)) = timed_items.first() {
-                timed_items.push((*first_t, text));
-            }
+            // Prefix text before the first inline `<ts>` belongs to the line's `[mm:ss.xx]` start!
+            timed_items.push((line_start_ms, text));
         }
     }
 
@@ -1169,7 +1596,9 @@ fn parse_enhanced_lrc_body(body: &str, offset_ms: i64) -> (String, Option<Vec<Ly
     )
 }
 
-/// Parses TTML sidecar files (`<p begin="..." end="...">` with optional word `<span>` children).
+/// Parses TTML sidecar files (`<p begin="..." end="..."|dur="...">` with optional word `<span>`
+/// children, preserving inter-span spaces and properly descending into Apple Music nested
+/// `<span ttm:role="x-bg">` background spans).
 pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
     let mut lines = Vec::new();
     let mut rest = ttml;
@@ -1190,72 +1619,257 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
         rest = &after_open[close_idx + 4..];
 
         let begin = extract_xml_attr(open_tag, "begin").and_then(|s| parse_ttml_time(&s));
-        let end = extract_xml_attr(open_tag, "end").and_then(|s| parse_ttml_time(&s));
+        let end = extract_xml_attr(open_tag, "end")
+            .and_then(|s| parse_ttml_time(&s))
+            .or_else(|| {
+                let b = begin?;
+                let d = extract_xml_attr(open_tag, "dur").and_then(|s| parse_ttml_time(&s))?;
+                Some(b.saturating_add(d))
+            });
+        let p_is_bg = extract_xml_attr(open_tag, "ttm:role")
+            .or_else(|| extract_xml_attr(open_tag, "role"))
+            .is_some_and(|r| r.eq_ignore_ascii_case("x-bg"));
+
+        // Split nested `<span ttm:role="x-bg">` blocks into separate `is_background: true` lines
+        // so overlapping background vocals stay monotonic and never corrupt lead syllables!
+        let (lead_xml, bg_blocks) = if p_is_bg {
+            (inner.to_string(), Vec::new())
+        } else {
+            split_ttml_xbg_blocks(inner)
+        };
 
         let mut syllables = Vec::new();
-        let mut span_rest = inner;
-        while let Some(s_start) = find_tag_start(span_rest, "span") {
-            let after_s = &span_rest[s_start..];
-            let Some(s_open_end) = after_s.find('>') else {
-                break;
-            };
-            let s_open_tag = &after_s[..s_open_end + 1];
-            let s_after = &after_s[s_open_end + 1..];
-            let Some(s_close) = s_after.find("</span>") else {
-                break;
-            };
-            let s_text = unescape_xml(&strip_xml_tags(&s_after[..s_close]));
-            span_rest = &s_after[s_close + 7..];
+        collect_ttml_spans(&lead_xml, &mut syllables);
 
-            if let Some(sb) = extract_xml_attr(s_open_tag, "begin").and_then(|s| parse_ttml_time(&s))
-            {
-                let se = extract_xml_attr(s_open_tag, "end")
-                    .and_then(|s| parse_ttml_time(&s))
-                    .unwrap_or(sb + 250);
-                if !s_text.is_empty() {
-                    syllables.push(LyricSyllable {
-                        start_ms: sb,
-                        end_ms: se.max(sb + 40),
-                        text: s_text,
-                    });
-                }
-            }
-        }
-
-        let clean_text = unescape_xml(&strip_xml_tags(inner))
+        let clean_text = unescape_xml(&strip_xml_tags(&lead_xml))
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
 
-        if clean_text.is_empty() {
+        if !clean_text.is_empty() {
+            let start_ms = begin
+                .or_else(|| syllables.first().map(|s| s.start_ms))
+                .unwrap_or(0);
+            let end_ms = end
+                .or_else(|| syllables.last().map(|s| s.end_ms))
+                .unwrap_or(start_ms + 3_000);
+
+            lines.push(LyricLine {
+                start_ms,
+                end_ms,
+                text: clean_text,
+                translation: None,
+                romanization: None,
+                syllables: if syllables.is_empty() {
+                    None
+                } else {
+                    Some(syllables)
+                },
+                is_background: p_is_bg,
+            });
+        }
+
+        for (bg_open, bg_inner) in bg_blocks {
+            let bg_begin = extract_xml_attr(&bg_open, "begin").and_then(|s| parse_ttml_time(&s));
+            let bg_end = extract_xml_attr(&bg_open, "end")
+                .and_then(|s| parse_ttml_time(&s))
+                .or_else(|| {
+                    let b = bg_begin?;
+                    let d = extract_xml_attr(&bg_open, "dur").and_then(|s| parse_ttml_time(&s))?;
+                    Some(b.saturating_add(d))
+                });
+            let mut bg_syls = Vec::new();
+            collect_ttml_spans(&bg_inner, &mut bg_syls);
+            let bg_text = unescape_xml(&strip_xml_tags(&bg_inner))
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if bg_text.is_empty() {
+                continue;
+            }
+            let bg_start_ms = bg_syls
+                .first()
+                .map(|s| s.start_ms)
+                .or(bg_begin)
+                .or(begin)
+                .unwrap_or(0);
+            let bg_end_ms = bg_syls
+                .last()
+                .map(|s| s.end_ms)
+                .or(bg_end)
+                .or(end)
+                .unwrap_or(bg_start_ms + 1_500);
+            lines.push(LyricLine {
+                start_ms: bg_start_ms,
+                end_ms: bg_end_ms.max(bg_start_ms + 80),
+                text: bg_text,
+                translation: None,
+                romanization: None,
+                syllables: if bg_syls.is_empty() {
+                    None
+                } else {
+                    Some(bg_syls)
+                },
+                is_background: true,
+            });
+        }
+    }
+
+    lines.sort_by_key(|l| (l.start_ms, l.is_background));
+    fill_line_end_times_and_bg(&mut lines);
+    sanitize_syllables(&mut lines);
+    lines
+}
+
+/// Extracts top-level `<span ttm:role="x-bg">...</span>` blocks out of a `<p>`'s inner XML,
+/// returning `(lead_only_xml, Vec<(bg_open_tag, bg_inner_xml)>)`.
+fn split_ttml_xbg_blocks(xml: &str) -> (String, Vec<(String, String)>) {
+    let mut lead = String::with_capacity(xml.len());
+    let mut bgs: Vec<(String, String)> = Vec::new();
+    let mut cursor = xml;
+
+    while let Some(s_start) = find_tag_start(cursor, "span") {
+        let after_s = &cursor[s_start..];
+        let Some(s_open_end) = after_s.find('>') else {
+            lead.push_str(cursor);
+            return (lead, bgs);
+        };
+        let s_open_tag = &after_s[..s_open_end + 1];
+        let body_start = &after_s[s_open_end + 1..];
+
+        if s_open_tag.ends_with("/>") {
+            lead.push_str(&cursor[..s_start + s_open_end + 1]);
+            cursor = body_start;
             continue;
         }
 
-        let start_ms = begin
-            .or_else(|| syllables.first().map(|s| s.start_ms))
-            .unwrap_or(0);
-        let end_ms = end
-            .or_else(|| syllables.last().map(|s| s.end_ms))
-            .unwrap_or(start_ms + 3_000);
+        let Some((inner_end, after_close)) = find_matching_close_span(body_start) else {
+            lead.push_str(cursor);
+            return (lead, bgs);
+        };
 
-        lines.push(LyricLine {
-            start_ms,
-            end_ms,
-            text: clean_text,
-            translation: None,
-            romanization: None,
-            syllables: if syllables.is_empty() {
-                None
-            } else {
-                Some(syllables)
-            },
-            is_background: false,
-        });
+        let is_xbg = extract_xml_attr(s_open_tag, "ttm:role")
+            .or_else(|| extract_xml_attr(s_open_tag, "role"))
+            .is_some_and(|r| r.eq_ignore_ascii_case("x-bg"));
+
+        if is_xbg {
+            lead.push_str(&cursor[..s_start]);
+            bgs.push((
+                s_open_tag.to_string(),
+                body_start[..inner_end].to_string(),
+            ));
+        } else {
+            let full_end = s_start + s_open_end + 1 + after_close;
+            lead.push_str(&cursor[..full_end]);
+        }
+        cursor = &body_start[after_close..];
     }
 
-    lines.sort_by_key(|l| l.start_ms);
-    fill_line_end_times_and_bg(&mut lines);
-    lines
+    lead.push_str(cursor);
+    (lead, bgs)
+}
+
+/// Recursively collects timed `<span>` leaves from TTML `<p>` inner XML, preserving
+/// inter-span whitespace and correctly handling nested container spans (`<span ttm:role="x-bg">`).
+fn collect_ttml_spans(xml: &str, out: &mut Vec<LyricSyllable>) {
+    let mut cursor = xml;
+    while let Some(s_start) = find_tag_start(cursor, "span") {
+        let gap_before = &cursor[..s_start];
+        if !gap_before.is_empty() && gap_before.chars().any(char::is_whitespace) {
+            if let Some(prev) = out.last_mut() {
+                if !prev.text.ends_with(char::is_whitespace) {
+                    prev.text.push(' ');
+                }
+            }
+        }
+        let after_s = &cursor[s_start..];
+        let Some(s_open_end) = after_s.find('>') else {
+            break;
+        };
+        let s_open_tag = &after_s[..s_open_end + 1];
+        let body_start = &after_s[s_open_end + 1..];
+
+        // Self-closing `<span .../>`
+        if s_open_tag.ends_with("/>") {
+            cursor = body_start;
+            continue;
+        }
+
+        let Some((inner_end, after_close)) = find_matching_close_span(body_start) else {
+            break;
+        };
+        let span_inner = &body_start[..inner_end];
+        cursor = &body_start[after_close..];
+
+        let sb = extract_xml_attr(s_open_tag, "begin").and_then(|s| parse_ttml_time(&s));
+        let se = extract_xml_attr(s_open_tag, "end")
+            .and_then(|s| parse_ttml_time(&s))
+            .or_else(|| {
+                let b = sb?;
+                let d = extract_xml_attr(s_open_tag, "dur").and_then(|s| parse_ttml_time(&s))?;
+                Some(b.saturating_add(d))
+            });
+
+        // If this span wraps nested timed `<span>` children (e.g. Apple Music `ttm:role="x-bg"`),
+        // descend into its children instead of flattening them!
+        if find_tag_start(span_inner, "span").is_some() {
+            let before_len = out.len();
+            collect_ttml_spans(span_inner, out);
+            if out.len() > before_len {
+                continue;
+            }
+        }
+
+        if let Some(sb) = sb {
+            let s_text = unescape_xml(&strip_xml_tags(span_inner));
+            if !s_text.is_empty() {
+                let end_ms = se.unwrap_or(sb + 250).max(sb + 40);
+                out.push(LyricSyllable {
+                    start_ms: sb,
+                    end_ms,
+                    text: s_text,
+                });
+            }
+        }
+    }
+}
+
+/// Finds the matching `</span>` for an already-opened `<span>`, respecting nested `<span>` depth.
+fn find_matching_close_span(s: &str) -> Option<(usize, usize)> {
+    let mut depth = 1usize;
+    let mut idx = 0usize;
+    let bytes = s.as_bytes();
+    while idx < bytes.len() {
+        let Some(rel) = s[idx..].find('<') else {
+            return None;
+        };
+        let pos = idx + rel;
+        let tail = &s[pos..];
+        if tail.starts_with("</span>") {
+            depth -= 1;
+            if depth == 0 {
+                return Some((pos, pos + 7));
+            }
+            idx = pos + 7;
+        } else if tail.starts_with("<span")
+            && matches!(
+                tail[5..].chars().next(),
+                Some(' ' | '\t' | '\n' | '\r' | '>' | '/')
+            )
+        {
+            if let Some(gt) = tail.find('>') {
+                if !tail[..=gt].ends_with("/>") {
+                    depth += 1;
+                }
+                idx = pos + gt + 1;
+            } else {
+                return None;
+            }
+        } else {
+            idx = pos + 1;
+        }
+    }
+    None
 }
 
 /// Aligns auxiliary translation (`tlyric`) or romanization (`romalrc`) lines onto primary `lines`
@@ -1432,13 +2046,13 @@ pub fn is_cjk_credit_line(text: &str) -> bool {
     t.contains("纯音乐，请欣赏") || t.contains("纯音乐,请欣赏")
 }
 
-/// Validates per-syllable word timestamps and strips broken syllables (such as NetEase YRC
-/// anomalies where a single short word is given a 5-second duration across an intro).
+/// Validates per-syllable word timestamps, repairs minor non-monotonicity, and strips
+/// broken syllables (such as NetEase YRC anomalies where a single short word spans 5+ seconds).
 fn sanitize_syllables(lines: &mut [LyricLine]) {
     let mut bad_lines = 0usize;
     let mut word_lines = 0usize;
     for line in lines.iter_mut() {
-        if let Some(ref syls) = line.syllables {
+        if let Some(ref mut syls) = line.syllables {
             word_lines += 1;
             let suspicious = syls.len() > 1
                 && syls.iter().any(|s| {
@@ -1448,6 +2062,18 @@ fn sanitize_syllables(lines: &mut [LyricLine]) {
             if suspicious {
                 bad_lines += 1;
                 line.syllables = None;
+                continue;
+            }
+            // Enforce monotonic starts and sane minimum duration
+            let mut prev_start = line.start_ms;
+            for (idx, s) in syls.iter_mut().enumerate() {
+                if idx > 0 && s.start_ms < prev_start {
+                    s.start_ms = prev_start;
+                }
+                if s.end_ms <= s.start_ms {
+                    s.end_ms = s.start_ms.saturating_add(50);
+                }
+                prev_start = s.start_ms;
             }
         }
     }
@@ -1457,6 +2083,16 @@ fn sanitize_syllables(lines: &mut [LyricLine]) {
             line.syllables = None;
         }
     }
+}
+
+/// Detects whether a lyric sheet's line timestamps are quantized to whole seconds (`*.00`),
+/// a common artifact in community LRC repositories that introduces ±500 ms rounding error.
+pub fn is_quantized_1s(lines: &[LyricLine]) -> bool {
+    if lines.len() < 6 {
+        return false;
+    }
+    let whole_sec = lines.iter().filter(|l| l.start_ms % 1000 == 0).count();
+    whole_sec * 100 >= lines.len() * 85
 }
 
 /// Revised Romanization of Korean via mathematical Hangul syllable decomposition
@@ -1614,69 +2250,229 @@ fn group_syllables_into_words(syls: &[LyricSyllable]) -> Vec<(u64, u64)> {
     out
 }
 
-/// Copies word-by-word timing from `source` (NetEase YRC) onto the line-synced `target` (LRCLIB),
-/// but only after verifying both timelines agree on one consistent offset. The target's text and
-/// line timing stay authoritative; word timing is shifted onto its timeline.
-/// Returns the number of lines that received word timing.
-fn adopt_aligned_word_timing(target: &mut LyricsDocument, source: &LyricsDocument) -> usize {
-    const PAIR_WINDOW_MS: i64 = 4_000;
-    const MAX_OFFSET_MS: i64 = 2_500;
-    const CONSISTENCY_MS: i64 = 450;
+/// Similarity in `[0.0, 1.0]` between two fingerprinted lyric lines using exact match or
+/// character-bigram Dice coefficient (fast, script-agnostic, robust to contractions/typos).
+fn lyric_similarity(a: &str, b: &str) -> f32 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    if a == b {
+        return 1.0;
+    }
+    let ca: Vec<char> = a.chars().collect();
+    let cb: Vec<char> = b.chars().collect();
+    let len_ratio = ca.len().min(cb.len()) as f32 / ca.len().max(cb.len()) as f32;
+    if len_ratio < 0.65 {
+        return 0.0;
+    }
+    if ca.len() < 2 || cb.len() < 2 {
+        return 0.0;
+    }
+    let mut ba: Vec<(char, char)> = ca.windows(2).map(|w| (w[0], w[1])).collect();
+    let mut bb: Vec<(char, char)> = cb.windows(2).map(|w| (w[0], w[1])).collect();
+    ba.sort_unstable();
+    bb.sort_unstable();
+    let (mut i, mut j, mut matches) = (0usize, 0usize, 0usize);
+    while i < ba.len() && j < bb.len() {
+        match ba[i].cmp(&bb[j]) {
+            std::cmp::Ordering::Equal => {
+                matches += 1;
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    (2.0 * matches as f32) / (ba.len() + bb.len()) as f32
+}
+
+/// Copies word-by-word timing from `source` (NetEase YRC) onto the line-synced `target` (LRCLIB)
+/// using:
+/// 1. Monotonic DP sequence alignment with fuzzy bigram similarity (handles spelling/contraction
+///    differences and repeated short refrains without double-pairing).
+/// 2. Robust Theil-Sen linear fit (`t_target = scale * t_source + offset`) to correct both
+///    global intro offsets and subtle remaster clock/speed drift (`|scale - 1| <= 1.5%`).
+/// 3. Line-to-syllable start/end reconciliation (upgrading 1-second quantized target timestamps
+///    to millisecond precision and preventing line/first-word desync).
+///
+/// Strictly rejects mismatched masters (inlier ratio < 75%, excessive drift, or excessive offset).
+pub fn adopt_aligned_word_timing(target: &mut LyricsDocument, source: &LyricsDocument) -> usize {
+    const PAIR_WINDOW_MS: i64 = 5_000;
+    const MAX_OFFSET_MS: f64 = 3_500.0;
+    const MAX_DRIFT_RATIO: f64 = 0.015; // ±1.5% max speed difference between masters
+    const MIN_SIMILARITY: f32 = 0.78;
 
     if !source.has_word_sync || target.lines.is_empty() || source.lines.is_empty() {
         return 0;
     }
-    let src_prints: Vec<String> = source.lines.iter().map(|l| lyric_fingerprint(&l.text)).collect();
+    let target_quantized = is_quantized_1s(&target.lines);
+    let consistency_ms: f64 = if target_quantized { 650.0 } else { 450.0 };
 
-    // 1. Pair lines with identical text inside a generous window, collecting timeline offsets
-    let mut pairs: Vec<(usize, usize, i64)> = Vec::new();
-    let mut text_lines = 0usize;
-    for (ti, line) in target.lines.iter().enumerate() {
-        let fp = lyric_fingerprint(&line.text);
-        if fp.is_empty() {
-            continue;
-        }
-        text_lines += 1;
-        let mut best: Option<(usize, i64)> = None;
-        for (si, sfp) in src_prints.iter().enumerate() {
-            if *sfp != fp
-                || source.lines[si].syllables.as_ref().map_or(true, |s| s.is_empty())
-            {
-                continue;
+    let tgt_prints: Vec<String> = target.lines.iter().map(|l| lyric_fingerprint(&l.text)).collect();
+    let src_prints: Vec<String> = source.lines.iter().map(|l| lyric_fingerprint(&l.text)).collect();
+    let text_lines = tgt_prints.iter().filter(|p| !p.is_empty()).count();
+    if text_lines < 3 {
+        return 0;
+    }
+
+    // 1. Monotonic DP sequence alignment (prevents repeated refrains from colliding on one source line)
+    let nt = target.lines.len();
+    let ns = source.lines.len();
+    let cols = ns + 1;
+    let mut dp = vec![0.0_f32; (nt + 1) * cols];
+    let mut bt = vec![0u8; (nt + 1) * cols]; // 1 = skip target, 2 = skip source, 3 = match
+
+    for ti in 0..nt {
+        let tfp = &tgt_prints[ti];
+        let t_ms = target.lines[ti].start_ms as i64;
+        for si in 0..ns {
+            let idx = (ti + 1) * cols + (si + 1);
+            let mut best_val = dp[ti * cols + (si + 1)];
+            let mut best_dir = 1u8;
+
+            let skip_s = dp[(ti + 1) * cols + si];
+            if skip_s > best_val {
+                best_val = skip_s;
+                best_dir = 2;
             }
-            let delta = line.start_ms as i64 - source.lines[si].start_ms as i64;
-            if delta.abs() <= PAIR_WINDOW_MS && best.map_or(true, |(_, d)| delta.abs() < d.abs()) {
-                best = Some((si, delta));
+
+            let s_has_syls = source.lines[si]
+                .syllables
+                .as_ref()
+                .is_some_and(|s| !s.is_empty());
+            if s_has_syls && !tfp.is_empty() && !src_prints[si].is_empty() {
+                let delta = t_ms - source.lines[si].start_ms as i64;
+                if delta.abs() <= PAIR_WINDOW_MS {
+                    let sim = lyric_similarity(tfp, &src_prints[si]);
+                    if sim >= MIN_SIMILARITY {
+                        // Slight tie-breaker favoring closer timestamps
+                        let prox = 1.0 - (delta.abs() as f32 / (PAIR_WINDOW_MS as f32 * 4.0));
+                        let cand = dp[ti * cols + si] + sim + 0.15 * prox;
+                        if cand > best_val {
+                            best_val = cand;
+                            best_dir = 3;
+                        }
+                    }
+                }
             }
-        }
-        if let Some((si, delta)) = best {
-            pairs.push((ti, si, delta));
+            dp[idx] = best_val;
+            bt[idx] = best_dir;
         }
     }
+
+    let mut pairs: Vec<(usize, usize, f64, f64)> = Vec::new(); // (ti, si, src_ms, tgt_ms)
+    let (mut ti, mut si) = (nt, ns);
+    while ti > 0 && si > 0 {
+        match bt[ti * cols + si] {
+            3 => {
+                pairs.push((
+                    ti - 1,
+                    si - 1,
+                    source.lines[si - 1].start_ms as f64,
+                    target.lines[ti - 1].start_ms as f64,
+                ));
+                ti -= 1;
+                si -= 1;
+            }
+            1 => ti -= 1,
+            _ => si -= 1,
+        }
+    }
+    pairs.reverse();
+
     if pairs.len() < 3 || pairs.len() * 2 < text_lines {
         return 0;
     }
 
-    // 2. Both timelines must agree on a single offset (regional masters may be shifted)
-    let mut deltas: Vec<i64> = pairs.iter().map(|p| p.2).collect();
-    deltas.sort_unstable();
-    let median = deltas[deltas.len() / 2];
-    if median.abs() > MAX_OFFSET_MS {
-        return 0;
+    // 2. Robust Theil-Sen linear fit: t_target = scale * t_source + offset
+    let iqr_mean = |vals: &mut [f64]| -> f64 {
+        vals.sort_by(|a, b| a.total_cmp(b));
+        if vals.len() >= 4 {
+            let lo = vals.len() / 4;
+            let hi = (vals.len() - lo).max(lo + 1);
+            vals[lo..hi].iter().sum::<f64>() / (hi - lo) as f64
+        } else if vals.len() % 2 == 0 {
+            0.5 * (vals[vals.len() / 2 - 1] + vals[vals.len() / 2])
+        } else {
+            vals[vals.len() / 2]
+        }
+    };
+
+    let mut unit_intercepts: Vec<f64> = pairs.iter().map(|p| p.3 - p.2).collect();
+    let unit_offset = iqr_mean(&mut unit_intercepts);
+    let unit_mad = {
+        let mut r: Vec<f64> = pairs.iter().map(|p| (p.3 - (p.2 + unit_offset)).abs()).collect();
+        r.sort_by(|a, b| a.total_cmp(b));
+        r[r.len() / 2]
+    };
+
+    let min_dx = if target_quantized { 20_000.0 } else { 8_000.0 };
+    let total_span = pairs.last().unwrap().2 - pairs.first().unwrap().2;
+    let mut slopes: Vec<f64> = Vec::new();
+    if !target_quantized || (pairs.len() >= 8 && total_span >= 45_000.0) {
+        for i in 0..pairs.len() {
+            for j in (i + 1)..pairs.len() {
+                let dx = pairs[j].2 - pairs[i].2;
+                if dx >= min_dx {
+                    slopes.push((pairs[j].3 - pairs[i].3) / dx);
+                }
+            }
+        }
     }
-    let consistent = deltas
-        .iter()
-        .filter(|d| (**d - median).abs() <= CONSISTENCY_MS)
-        .count();
-    if consistent * 4 < deltas.len() * 3 {
+
+    let mut scale = 1.0_f64;
+    let mut offset = unit_offset;
+    if slopes.len() >= 3 {
+        slopes.sort_by(|a, b| a.total_cmp(b));
+        let cand_scale = slopes[slopes.len() / 2];
+        if (cand_scale - 1.0).abs() >= 0.0008 && (cand_scale - 1.0).abs() <= MAX_DRIFT_RATIO {
+            let mut lin_intercepts: Vec<f64> =
+                pairs.iter().map(|p| p.3 - cand_scale * p.2).collect();
+            let cand_offset = iqr_mean(&mut lin_intercepts);
+            let lin_mad = {
+                let mut r: Vec<f64> = pairs
+                    .iter()
+                    .map(|p| (p.3 - (cand_scale * p.2 + cand_offset)).abs())
+                    .collect();
+                r.sort_by(|a, b| a.total_cmp(b));
+                r[r.len() / 2]
+            };
+            let improves = if target_quantized {
+                lin_mad + 25.0 < unit_mad * 0.72
+            } else {
+                lin_mad + 5.0 < unit_mad
+            };
+            if improves {
+                scale = cand_scale;
+                offset = cand_offset;
+            }
+        } else if (cand_scale - 1.0).abs() > MAX_DRIFT_RATIO {
+            return 0;
+        }
+    }
+    if offset.abs() > MAX_OFFSET_MS {
         return 0;
     }
 
-    // 3. Transfer word timing onto the target timeline
-    let shift = |ms: u64| (ms as i64 + median).max(0) as u64;
+    let residuals: Vec<f64> = pairs
+        .iter()
+        .map(|p| p.3 - (scale * p.2 + offset))
+        .collect();
+    let consistent = residuals
+        .iter()
+        .filter(|r| r.abs() <= consistency_ms)
+        .count();
+    if consistent * 4 < residuals.len() * 3 {
+        return 0;
+    }
+
+    // 3. Transform source word timings onto target timeline and reconcile line bounds
+    let transform = |ms: u64| ((ms as f64 * scale + offset).round()).max(0.0) as u64;
     let mut adopted = 0usize;
-    for (ti, si, delta) in pairs {
-        if (delta - median).abs() > CONSISTENCY_MS {
+
+    for (&(ti, si, _, _), &res) in pairs.iter().zip(residuals.iter()) {
+        if res.abs() > consistency_ms {
             continue;
         }
         let Some(src_syls) = source.lines[si].syllables.as_ref() else {
@@ -1686,35 +2482,52 @@ fn adopt_aligned_word_timing(target: &mut LyricsDocument, source: &LyricsDocumen
         let words: Vec<&str> = line.text.split_whitespace().collect();
         let groups = group_syllables_into_words(src_syls);
         let new_syls: Vec<LyricSyllable> = if words.len() > 1 && groups.len() == words.len() {
-            // Same word count: keep the target's spelling, take source timing per word
             words
                 .iter()
                 .zip(groups.iter())
                 .enumerate()
-                .map(|(i, (word, &(start, end)))| LyricSyllable {
-                    start_ms: shift(start),
-                    end_ms: shift(end).max(shift(start) + 40),
-                    text: if i + 1 < words.len() {
-                        format!("{word} ")
-                    } else {
-                        (*word).to_string()
-                    },
+                .map(|(i, (word, &(start, end)))| {
+                    let ns = transform(start);
+                    let ne = transform(end).max(ns + 40);
+                    LyricSyllable {
+                        start_ms: ns,
+                        end_ms: ne,
+                        text: if i + 1 < words.len() {
+                            format!("{word} ")
+                        } else {
+                            (*word).to_string()
+                        },
+                    }
                 })
                 .collect()
         } else {
             src_syls
                 .iter()
-                .map(|s| LyricSyllable {
-                    start_ms: shift(s.start_ms),
-                    end_ms: shift(s.end_ms).max(shift(s.start_ms) + 40),
-                    text: s.text.clone(),
+                .map(|s| {
+                    let ns = transform(s.start_ms);
+                    let ne = transform(s.end_ms).max(ns + 40);
+                    LyricSyllable {
+                        start_ms: ns,
+                        end_ms: ne,
+                        text: s.text.clone(),
+                    }
                 })
                 .collect()
         };
+
+        if let (Some(first), Some(last)) = (new_syls.first(), new_syls.last()) {
+            // Reconcile line start/end with high-resolution syllable bounds so line activation
+            // and first-word sweep never disagree (and 1s-quantized targets get ms precision!).
+            line.start_ms = first.start_ms;
+            line.end_ms = last.end_ms.max(first.start_ms + 80);
+        }
         line.syllables = Some(new_syls);
         adopted += 1;
     }
+
     if adopted > 0 {
+        target.lines.sort_by_key(|l| l.start_ms);
+        fill_line_end_times_and_bg(&mut target.lines);
         target.has_word_sync = true;
     }
     adopted
@@ -2136,5 +2949,120 @@ mod tests {
         sanitize_syllables(&mut lines);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].syllables.is_none());
+    }
+
+    #[test]
+    fn test_edition_tags_avoid_false_positives_on_studio_albums_and_titles() {
+        // Studio albums containing the word "live" or soundtrack "(From Fight Club)"
+        assert_eq!(extract_edition_tags("Goldie", "Long.Live.A$AP"), 0);
+        assert_eq!(extract_edition_tags("Live Forever", "Live Forever"), 0);
+        assert_eq!(extract_edition_tags("Where Is My Mind? (From Fight Club)", "Surfer Rosa"), 0);
+        assert!(editions_compatible_for_sync(
+            extract_edition_tags("Goldie", "Long.Live.A$AP"),
+            extract_edition_tags("Goldie", "Goldie - Single")
+        ));
+        // Genuine live & club-mix markers still detected cleanly
+        assert_ne!(extract_edition_tags("Creep", "Live at Astoria") & ED_LIVE, 0);
+        assert_ne!(extract_edition_tags("Dreams (Club Mix)", "Rumours") & ED_REMIX, 0);
+        assert!(!editions_compatible_for_sync(
+            extract_edition_tags("Creep", "Live at Astoria"),
+            extract_edition_tags("Creep", "Pablo Honey")
+        ));
+    }
+
+    #[test]
+    fn test_lrclib_search_prefers_synced_over_higher_scoring_plain_entry() {
+        let track = Track {
+            id: "tr-dreams".into(),
+            provider: ProviderKind::Local,
+            provider_id: "local-dreams".into(),
+            title: "Dreams".into(),
+            artist_name: "Fleetwood Mac".into(),
+            artist_id: None,
+            album_title: "Rumours".into(),
+            album_id: None,
+            album_artist: None,
+            duration_ms: 257_000,
+            track_number: None,
+            disc_number: None,
+            artwork_url: None,
+            public_artwork_url: None,
+            preview_url: None,
+            stream_uri: None,
+            isrc: None,
+            release_year: None,
+            explicit: false,
+            bitrate_kbps: None,
+            format: None,
+            is_favorite: false,
+            is_preview_only: false,
+        };
+        let candidates = vec![
+            serde_json::json!({
+                "trackName": "Dreams",
+                "artistName": "Fleetwood Mac",
+                "albumName": "Rumours",
+                "duration": 257.0,
+                "syncedLyrics": null,
+                "plainLyrics": "Now here you go again...",
+                "instrumental": false
+            }),
+            serde_json::json!({
+                "trackName": "Dreams",
+                "artistName": "Fleetwood Mac",
+                "albumName": "Greatest Hits",
+                "duration": 254.0,
+                "syncedLyrics": "[00:10.00]Now here you go again\n",
+                "plainLyrics": "Now here you go again",
+                "instrumental": false
+            }),
+        ];
+        let (picked, allow_synced) =
+            select_best_lrclib_candidate(&track, &candidates).expect("must pick candidate");
+        assert!(allow_synced);
+        assert!(picked.get("syncedLyrics").and_then(|v| v.as_str()).is_some());
+    }
+
+    #[test]
+    fn test_parse_ttml_splits_overlapping_nested_xbg_into_background_line() {
+        let ttml = r#"<tt><body><div>
+          <p begin="00:10.000" end="00:12.500">
+            <span begin="00:10.000" end="00:11.000">Hold</span>
+            <span begin="00:11.000" end="00:12.500">on</span>
+            <span ttm:role="x-bg">(<span begin="00:10.800" end="00:12.000">yeah</span>)</span>
+          </p>
+        </div></body></tt>"#;
+        let lines = parse_ttml(ttml);
+        assert_eq!(lines.len(), 2, "nested x-bg must become a separate background line");
+        let lead = &lines[0];
+        let bg = &lines[1];
+        assert!(!lead.is_background);
+        assert_eq!(lead.text, "Hold on");
+        let lead_syls = lead.syllables.as_ref().unwrap();
+        assert_eq!(lead_syls.len(), 2);
+        assert_eq!(lead_syls[0].start_ms, 10_000);
+        assert_eq!(lead_syls[1].start_ms, 11_000);
+
+        assert!(bg.is_background);
+        assert_eq!(bg.text, "(yeah)");
+        assert_eq!(bg.start_ms, 10_800);
+        let bg_syls = bg.syllables.as_ref().unwrap();
+        assert_eq!(bg_syls.len(), 1);
+        assert_eq!(bg_syls[0].start_ms, 10_800);
+        assert_eq!(bg_syls[0].end_ms, 12_000);
+    }
+
+    #[test]
+    fn test_parse_lrc_uppercase_offset_and_leading_untagged_enhanced_word() {
+        let lrc = "[OFFSET:+250]\n[00:10.50]Wake <00:11.00>up <00:11.60>now\n";
+        let lines = parse_lrc(lrc);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].start_ms, 10_250);
+        assert_eq!(lines[0].text, "Wake up now");
+        let syls = lines[0].syllables.as_ref().unwrap();
+        assert_eq!(syls.len(), 3);
+        assert_eq!(syls[0].text.trim(), "Wake");
+        assert_eq!(syls[0].start_ms, 10_250);
+        assert_eq!(syls[1].start_ms, 10_750);
     }
 }

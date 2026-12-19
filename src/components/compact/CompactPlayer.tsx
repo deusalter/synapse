@@ -20,6 +20,7 @@ import { AudioPulse } from './AudioPulse';
 import { findActiveLineIndex, miniLyricPair } from './compactGeometry';
 import { useCompactMode } from './compactMode';
 import { formatClock, usePlaybackClock, useLyricTick } from './useCompactPlayback';
+import { useEffectiveLyricOffset } from '../fullscreen/lyrics/lyricSync';
 import './compact.css';
 
 /* ------------------------------------------------------------------ shared */
@@ -178,7 +179,22 @@ export const MiniPlayer: React.FC = () => {
   const synced = Boolean(lyrics && (lyrics.hasLineSync || lyrics.hasWordSync) && lyrics.lines.length);
   const pair = useLyricTick(
     (ms) => (synced && lyrics ? miniLyricPair(lyrics.lines, ms) : null),
-    [lyrics, synced]
+    [lyrics, synced],
+    90,
+    (ms) => {
+      if (!synced || !lyrics) return null;
+      const idx = findActiveLineIndex(lyrics.lines, ms);
+      const cur = idx >= 0 ? lyrics.lines[idx] : null;
+      const next = lyrics.lines[idx + 1] ?? null;
+      const candidates: number[] = [];
+      if (cur && cur.endMs > 0 && cur.endMs + 4000 > ms) {
+        candidates.push(cur.endMs + 4000);
+      }
+      if (next && next.startMs > ms) {
+        candidates.push(next.startMs);
+      }
+      return candidates.length > 0 ? Math.min(...candidates) : null;
+    }
   );
 
   // Layout follows the window shape when the user drags an edge.
@@ -240,10 +256,25 @@ export const LyricsWindow: React.FC = () => {
   const userScrollUntil = useRef(0);
 
   const synced = Boolean(lyrics && (lyrics.hasLineSync || lyrics.hasWordSync) && lyrics.lines.length);
+  const syncOffset = useEffectiveLyricOffset(track?.id ?? null);
   const active = useLyricTick(
     (ms) => (synced && lyrics ? findActiveLineIndex(lyrics.lines, ms) : -1),
     [lyrics, synced],
-    80
+    80,
+    (ms) => {
+      if (!synced || !lyrics) return null;
+      const idx = findActiveLineIndex(lyrics.lines, ms);
+      const cur = idx >= 0 ? lyrics.lines[idx] : null;
+      const next = lyrics.lines[idx + 1] ?? null;
+      const candidates: number[] = [];
+      if (cur && cur.endMs > 0 && cur.endMs + 4000 > ms) {
+        candidates.push(cur.endMs + 4000);
+      }
+      if (next && next.startMs > ms) {
+        candidates.push(next.startMs);
+      }
+      return candidates.length > 0 ? Math.min(...candidates) : null;
+    }
   );
 
   useEffect(() => {
@@ -288,7 +319,7 @@ export const LyricsWindow: React.FC = () => {
               className="cmp-lyrics__seek"
               onClick={() => {
                 userScrollUntil.current = 0;
-                void usePlayerStore.getState().seek(line.startMs);
+                void usePlayerStore.getState().seek(Math.max(0, line.startMs - syncOffset));
               }}
             >
               {line.text || '♪'}

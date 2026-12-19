@@ -1,5 +1,6 @@
 pub mod discord_rpc;
 pub mod lastfm;
+pub mod lyric_align;
 pub mod lyric_translate;
 pub mod lyrics;
 #[cfg(target_os = "macos")]
@@ -107,9 +108,18 @@ impl IntegrationsHub {
         }
     }
 
-    /// Fetches lyrics through the cached multi-source waterfall.
+    /// Fetches lyrics through the cached multi-source waterfall (non-blocking).
     pub async fn get_lyrics(&self, track: &Track) -> LyricsDocument {
         lyrics::fetch_lyrics(&self.db, &self.http, track).await
+    }
+
+    /// Schedules serialized, cancellable background acoustic alignment for online-fetched
+    /// lyrics on a local track, invoking `on_updated` if timestamps were refined.
+    pub fn schedule_local_lyrics_alignment<F>(&self, track: Track, doc: LyricsDocument, on_updated: F)
+    where
+        F: FnOnce(LyricsDocument) + Send + 'static,
+    {
+        lyrics::schedule_local_audio_alignment(Arc::clone(&self.db), track, doc, on_updated);
     }
 
     /// Synchronizes integration toggles and API credentials when `AppSettings` changes.

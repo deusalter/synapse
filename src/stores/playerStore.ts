@@ -20,6 +20,7 @@ import {
 } from '../services/bridge';
 import { extractAlbumPalette } from '../services/artPipeline';
 import { audioStreamBridge } from '../services/audioStream';
+import { SeekReconciler } from '../services/seekReconcile';
 import { useThemeStore } from './themeStore';
 import { useVisualizerStore } from './visualizerStore';
 import { useNavigationStore } from './navigationStore';
@@ -203,36 +204,12 @@ export interface PlayerStoreState {
   dismissToast: (id: string) => void;
 }
 
-/**
- * Seek guard: after a seek, playback ticks emitted before the backend applied it still carry
- * the OLD position, which made the progress bar snap back (and made repeated arrow-key seeks
- * fail to accumulate). Until a tick lands near the expected position, report the target instead.
- */
-const SEEK_GUARD_MAX_MS = 2500;
-const SEEK_SETTLE_TOLERANCE_MS = 1200;
 /** Rapid seeks (held arrow key, wheel) are coalesced into one backend call. */
-const SEEK_COALESCE_MS = 70;
+const SEEK_COALESCE_MS = 55;
 
-let seekGuard: { trackId: string | null; targetMs: number; atPerf: number } | null = null;
+const seekReconciler = new SeekReconciler();
 let pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSeekResolvers: (() => void)[] = [];
-
-function reconcileSeekPosition(snap: PlaybackSnapshot): number {
-  const guard = seekGuard;
-  if (!guard) return snap.positionMs;
-  const now = performance.now();
-  const trackId = snap.currentTrack?.id ?? null;
-  if (trackId !== guard.trackId || now - guard.atPerf > SEEK_GUARD_MAX_MS) {
-    seekGuard = null;
-    return snap.positionMs;
-  }
-  const expected = guard.targetMs + (snap.isPlaying ? now - guard.atPerf : 0);
-  if (Math.abs(snap.positionMs - expected) <= SEEK_SETTLE_TOLERANCE_MS) {
-    seekGuard = null;
-    return snap.positionMs;
-  }
-  return Math.round(expected);
-}
 
 export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   const handleTrackChanged = (track: Track | null) => {
@@ -293,7 +270,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       queue: Array.isArray(snap.queue) ? snap.queue : [],
       error: snap.error ?? null,
     };
-    normalized.positionMs = reconcileSeekPosition(normalized);
+    seekReconciler.reconcile(normalized, performance.now());
 
     const prevState = get();
 
@@ -416,7 +393,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           });
 
           // 3. Subscribe to backend events (Tauri events or preview emitter)
-          const [unsubPlayback, unsubProvider, unsubScan, unsubToast, unsubLibrary] =
+          const [unsubPlayback, unsubProvider, unsubScan, unsubToast, unsubLibrary, unsubLyrics] =
             await Promise.all([
               bridge.onPlaybackState((snap) => applySnapshot(snap)),
               bridge.onProviderStatus((status) => set({ providerStatus: status })),
@@ -433,6 +410,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
               }),
               bridge.onToast((toast) => get().pushToast(toast.level, toast.message)),
               bridge.onLibraryUpdated(() => void get().refreshLibrary()),
+              bridge.onLyricsUpdated((doc) => {
+                const activeId = get().snapshot.currentTrack?.id;
+                if (activeId && doc.trackId === activeId) {
+                  set({ lyrics: doc, lyricsLoading: false });
+                }
+              }),
             ]);
 
           unsubscribers = [
@@ -442,6 +425,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             unsubScan,
             unsubToast,
             unsubLibrary,
+            unsubLyrics,
           ];
 
           // 4. Start 60Hz binary audio stream bridge
@@ -563,11 +547,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         Math.max(0, durationMs > 0 ? Math.min(durationMs, positionMs) : positionMs)
       );
 
-      // Optimistically update every position consumer immediately for zero-lag scrubbing
-      seekGuard = { trackId: state.currentTrack?.id ?? null, targetMs: target, atPerf: performance.now() };
+      // Optimistically update every position consumer immediately for zero-lag scrubbing.
+      // Clear `clockMonoMs` so PlaybackClock never adds old IPC transit delay onto `target`.
+      seekReconciler.arm(
+        state.currentTrack?.id ?? null,
+        target,
+        performance.now(),
+        state.snapshot.seekSeq
+      );
       set((s) => ({
         positionMs: target,
-        snapshot: { ...s.snapshot, positionMs: target },
+        snapshot: { ...s.snapshot, positionMs: target, clockMonoMs: undefined },
       }));
 
       if (pendingSeekTimer) clearTimeout(pendingSeekTimer);
@@ -582,7 +572,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             .then((snap) => applySnapshot(snap))
             .catch(() => {
               // a corrective snapshot arrives with the next playback tick
-              seekGuard = null;
+              seekReconciler.clear();
             })
             .finally(() => resolvers.forEach((fn) => fn()));
         }, SEEK_COALESCE_MS);

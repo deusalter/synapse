@@ -262,6 +262,18 @@ pub struct PlaybackSnapshot {
     pub current_track: Option<Track>,
     pub position_ms: u64,
     pub duration_ms: u64,
+    /// Live measured OS/hardware output delivery latency (ms) already subtracted from `position_ms`
+    /// where applicable, exposed for diagnostics and calibration.
+    #[serde(default, skip_deserializing)]
+    pub output_latency_ms: u32,
+    /// Backend monotonic timestamp (ms since process boot) captured alongside `position_ms`,
+    /// enabling NTP-style IPC transport delay removal in the frontend clock.
+    #[serde(default, skip_deserializing)]
+    pub clock_mono_ms: u64,
+    /// Monotonic seek generation incremented when the backend accepts/completes a seek,
+    /// allowing frontend seek guards to settle immediately even on coarse seeks.
+    #[serde(default, skip_deserializing)]
+    pub seek_seq: u64,
     pub volume: f32,
     pub muted: bool,
     pub shuffle: bool,
@@ -300,6 +312,9 @@ impl Default for PlaybackSnapshot {
             current_track: None,
             position_ms: 0,
             duration_ms: 0,
+            output_latency_ms: 0,
+            clock_mono_ms: 0,
+            seek_seq: 0,
             volume: 0.8,
             muted: false,
             shuffle: false,

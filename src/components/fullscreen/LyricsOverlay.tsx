@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useTrackLyricOffset } from './lyrics/lyricSync';
+import { useEffectiveLyricOffset } from './lyrics/lyricSync';
+import { PlaybackClock } from '../../services/playbackClock';
 import type { LyricLine, LyricsDocument, ThemeId } from '../../types/synapse';
 import { useThemeStore } from '../../stores/themeStore';
 import { usePlayerStore } from '../../stores/playerStore';
@@ -34,7 +35,26 @@ export interface LyricsOverlayProps {
 
 const CJK_REGEX = /[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
 
-function findActiveLineIndex(lines: LyricLine[], ms: number): number {
+/**
+ * Perceptual visual lead (ms): accounts for DWM/WebView2 swapchain + display half-frame +
+ * auditory-visual simultaneity window so the sweep visually hits right as the voice lands.
+ */
+export const VISUAL_ONSET_LEAD_MS = 45;
+/**
+ * Anticipatory scroll lead (ms): begins gliding the upcoming line toward the focal position
+ * slightly before vocal onset (clamped so an actively sung previous line is never cut short).
+ */
+export const SCROLL_ANTICIPATION_MS = 180;
+
+/**
+ * Finds the active line index at `ms`, preserving an actively singing primary line if an
+ * overlapping parenthesized background vocal starts before the primary line's vocal ends.
+ */
+export function findActiveLineIndex(
+  lines: LyricLine[],
+  ms: number,
+  timeline?: readonly TimedLine[]
+): number {
   const n = lines.length;
   if (n === 0) return -1;
   if (ms < lines[0].startMs) return -1;
@@ -51,7 +71,49 @@ function findActiveLineIndex(lines: LyricLine[], ms: number): number {
       hi = mid - 1;
     }
   }
+
+  // If the latest started line is a background vocal overlapping an actively singing lead line,
+  // keep the lead line focused until its vocal finishes so its sweep is not cut off prematurely.
+  if (lines[result].isBackground && result > 0) {
+    for (let k = result - 1; k >= 0 && k >= result - 3; k--) {
+      if (!lines[k].isBackground) {
+        const vocalEnd = timeline?.[k]?.vocalEndMs ?? lines[k].endMs;
+        if (ms < vocalEnd) return k;
+        break;
+      }
+    }
+  }
+
   return result;
+}
+
+/**
+ * Computes which line index the scroll container should target at `ms`, anticipating the next
+ * line's arrival by up to `SCROLL_ANTICIPATION_MS` once the current line finishes singing.
+ */
+export function findScrollTargetIndex(
+  lines: LyricLine[],
+  timeline: readonly TimedLine[],
+  ms: number,
+  activeIdx: number
+): number {
+  const nextIdx = activeIdx + 1;
+  if (nextIdx >= lines.length) return activeIdx;
+  const next = lines[nextIdx];
+  if (next.isBackground) return activeIdx;
+
+  const untilNext = next.startMs - ms;
+  if (untilNext <= 0 || untilNext > SCROLL_ANTICIPATION_MS) return activeIdx;
+
+  if (activeIdx < 0) {
+    return nextIdx;
+  }
+  const curVocalEnd = timeline[activeIdx]?.vocalEndMs ?? lines[activeIdx].endMs;
+  // Advance scroll once current vocal has finished (or within 85ms of back-to-back next line)
+  if (ms >= curVocalEnd - 40 || untilNext <= 85) {
+    return nextIdx;
+  }
+  return activeIdx;
 }
 
 export function formatSourceCaption(lyrics: LyricsDocument): string {
@@ -626,13 +688,25 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  // Position clock: anchored to the player store and interpolated per display frame.
+  // Position clock: adaptive monotonic rate-modulated PLL + NTP IPC delay filter.
   // Subscribing directly (instead of via props) keeps the 10Hz playback ticks from
   // re-rendering the whole lyric sheet.
   const initialPlayer = usePlayerStore.getState();
-  const anchorPosMsRef = useRef<number>(initialPlayer.positionMs);
-  const anchorPerfMsRef = useRef<number>(performance.now());
-  const isPlayingRef = useRef<boolean>(initialPlayer.isPlaying);
+  const clockRef = useRef<PlaybackClock | null>(null);
+  if (clockRef.current === null) {
+    clockRef.current = new PlaybackClock(
+      {
+        positionMs: initialPlayer.positionMs,
+        isPlaying: initialPlayer.isPlaying,
+        isBuffering: initialPlayer.isBuffering,
+        trackId: initialPlayer.currentTrack?.id ?? null,
+        clockMonoMs: initialPlayer.snapshot.clockMonoMs,
+        durationMs: initialPlayer.durationMs,
+      },
+      performance.now()
+    );
+  }
+  const isPlayingRef = useRef<boolean>(initialPlayer.isPlaying && !initialPlayer.isBuffering);
 
   const userScrollingUntilRef = useRef<number>(0);
   const scrollStateRef = useRef<{
@@ -658,48 +732,48 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     [isSynced, lyrics.lines, timeline]
   );
 
-  // Per-track manual sync offset (ms), edited from the visualizer Settings panel.
-  const syncOffsetMs = useTrackLyricOffset(lyrics.trackId);
+  // Combined manual sync offset (per-device + per-track, ms), edited from Settings.
+  const syncOffsetMs = useEffectiveLyricOffset(lyrics.trackId);
   const syncOffsetRef = useRef<number>(syncOffsetMs);
   syncOffsetRef.current = syncOffsetMs;
 
   const currentTimeMs = useCallback((nowPerf: number) => {
-    const elapsed = isPlayingRef.current ? Math.max(0, nowPerf - anchorPerfMsRef.current) : 0;
-    return Math.max(0, anchorPosMsRef.current + elapsed + syncOffsetRef.current);
+    const pos = clockRef.current ? clockRef.current.sample(nowPerf) : 0;
+    return Math.max(0, pos + syncOffsetRef.current + VISUAL_ONSET_LEAD_MS);
   }, []);
 
   const [activeLineIdx, setActiveLineIdx] = useState<number>(() =>
-    isSynced ? findActiveLineIndex(lyrics.lines, currentTimeMs(performance.now())) : -1
+    isSynced ? findActiveLineIndex(lyrics.lines, currentTimeMs(performance.now()), timeline) : -1
   );
   const activeLineIdxRef = useRef<number>(activeLineIdx);
+  const [scrollLineIdx, setScrollLineIdx] = useState<number>(activeLineIdx);
+  const scrollLineIdxRef = useRef<number>(activeLineIdx);
   const [inInterlude, setInInterlude] = useState<boolean>(false);
   const inInterludeRef = useRef<boolean>(false);
 
-  // Drift-resistant monotonic anchor sync: ignore tiny backward jitters (<350ms while playing)
-  // so position corrections never bounce the sweep backward, while snapping on genuine seeks.
+  // Adaptive monotonic PLL + NTP IPC offset sync: eliminates both negative-drift stalls
+  // and positive-jitter ratcheting while keeping sweeps strictly monotonic during playback.
   useEffect(() => {
-    const applyPlayback = (positionMs: number, isPlaying: boolean) => {
-      const nowPerf = performance.now();
-      const prevPlaying = isPlayingRef.current;
-      const predictedMs = prevPlaying
-        ? anchorPosMsRef.current + Math.max(0, nowPerf - anchorPerfMsRef.current)
-        : anchorPosMsRef.current;
-      const signedDrift = positionMs - predictedMs;
-
-      if (!isPlaying || !prevPlaying || Math.abs(signedDrift) > 350) {
-        anchorPosMsRef.current = positionMs;
-        anchorPerfMsRef.current = nowPerf;
-      } else if (signedDrift > 20) {
-        // Gentle forward phase lock (25% pull) to stay dead-on without backward jitter
-        anchorPosMsRef.current = predictedMs + signedDrift * 0.25;
-        anchorPerfMsRef.current = nowPerf;
-      }
-      isPlayingRef.current = isPlaying;
-    };
-
     return usePlayerStore.subscribe((state, prev) => {
-      if (state.positionMs !== prev.positionMs || state.isPlaying !== prev.isPlaying) {
-        applyPlayback(state.positionMs, state.isPlaying);
+      if (
+        state.positionMs !== prev.positionMs ||
+        state.isPlaying !== prev.isPlaying ||
+        state.isBuffering !== prev.isBuffering ||
+        state.currentTrack?.id !== prev.currentTrack?.id ||
+        state.snapshot.clockMonoMs !== prev.snapshot.clockMonoMs
+      ) {
+        clockRef.current?.onSnapshot(
+          {
+            positionMs: state.positionMs,
+            isPlaying: state.isPlaying,
+            isBuffering: state.isBuffering,
+            trackId: state.currentTrack?.id ?? null,
+            clockMonoMs: state.snapshot.clockMonoMs,
+            durationMs: state.durationMs,
+          },
+          performance.now()
+        );
+        isPlayingRef.current = state.isPlaying && !state.isBuffering;
       }
     });
   }, []);
@@ -763,20 +837,21 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     else delete list.dataset.browsing;
   }, []);
 
-  // Follow the active line (and re-measure whenever layout-affecting options change)
+  // Follow the anticipated scroll target (decoupled from activeLineIdx so the incoming line
+  // glides into the focal position right as the singer enters)
   useLayoutEffect(() => {
     if (!isSynced) return;
     const st = scrollStateRef.current;
-    const delta = activeLineIdx - st.lastIdx;
+    const delta = scrollLineIdx - st.lastIdx;
     const mode: ScrollMode =
       st.lastIdx === -2 ? 'instant' : delta >= 1 && delta <= 2 ? 'follow' : 'jump';
-    st.lastIdx = activeLineIdx;
+    st.lastIdx = scrollLineIdx;
     if (st.manualOffset !== null) return;
-    const offset = followOffsetFor(activeLineIdx);
+    const offset = followOffsetFor(scrollLineIdx);
     st.offset = offset;
-    applyOffset(offset, mode, activeLineIdx);
+    applyOffset(offset, mode, scrollLineIdx);
   }, [
-    activeLineIdx,
+    scrollLineIdx,
     applyOffset,
     followOffsetFor,
     isSynced,
@@ -861,9 +936,9 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
         st.manualOffset = null;
         setBrowsing(false);
       }
-      anchorPosMsRef.current = Math.max(0, startMs - syncOffsetRef.current);
-      anchorPerfMsRef.current = performance.now();
-      onSeek(Math.max(0, startMs - syncOffsetRef.current));
+      const target = Math.max(0, startMs - syncOffsetRef.current);
+      clockRef.current?.onOptimisticSeek(target, performance.now());
+      onSeek(target);
     },
     [onSeek, setBrowsing]
   );
@@ -890,14 +965,19 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     prev.idx = activeLineIdx;
     engine.configure(motion, textStyle, font.axes, font.weight, font.family);
     const row = isSynced && activeLineIdx >= 0 ? rowElements()[activeLineIdx] : undefined;
+    const now = performance.now();
     engine.setLine(
       row ?? null,
       timeline[activeLineIdx] ?? null,
       expressions[activeLineIdx] ?? null,
-      performance.now(),
+      now,
       rebuild
     );
-  }, [activeLineIdx, engineConfig, expressions, font, isSynced, motion, rowElements, textStyle, timeline]);
+    // Paint the first frame immediately in the same layout commit (zero 1-frame blank lag!)
+    if (row) {
+      engine.frame(currentTimeMs(now), now, isPlayingRef.current);
+    }
+  }, [activeLineIdx, currentTimeMs, engineConfig, expressions, font, isSynced, motion, rowElements, textStyle, timeline]);
 
   // Width locks are measured from real glyphs: re-measure once late fonts arrive.
   useEffect(() => {
@@ -921,11 +1001,16 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
       rafId = requestAnimationFrame(tick);
       const t = currentTimeMs(nowPerf);
 
-      // 1. Active line transitions at display refresh rate
-      const nextIdx = findActiveLineIndex(lines, t);
+      // 1. Active line & anticipatory scroll target at display refresh rate
+      const nextIdx = findActiveLineIndex(lines, t, timeline);
       if (nextIdx !== activeLineIdxRef.current) {
         activeLineIdxRef.current = nextIdx;
         setActiveLineIdx(nextIdx);
+      }
+      const nextScrollIdx = findScrollTargetIndex(lines, timeline, t, nextIdx);
+      if (nextScrollIdx !== scrollLineIdxRef.current) {
+        scrollLineIdxRef.current = nextScrollIdx;
+        setScrollLineIdx(nextScrollIdx);
       }
 
       // 2. Instrumental intro / interlude detection (uses the estimated vocal end)

@@ -170,6 +170,12 @@ export interface PlaybackSnapshot {
   currentTrack: Track | null;
   positionMs: number;
   durationMs: number;
+  /** Live measured OS/hardware output delivery latency in ms (already subtracted where applicable). */
+  outputLatencyMs?: number;
+  /** Backend monotonic clock (ms since process boot) when `positionMs` was sampled. */
+  clockMonoMs?: number;
+  /** Monotonic seek sequence incremented by backend on each seek acknowledgment. */
+  seekSeq?: number;
   volume: number;
   muted: boolean;
   shuffle: boolean;

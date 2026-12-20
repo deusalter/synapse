@@ -2757,8 +2757,10 @@ export const TransportChassis: React.FC = React.memo(() => {
       </div>
 
       {/* Center: Clean Minimal Transport + Elapsed/Duration */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-        <ArtFloodElapsedTime />
+      <div className="synapse-transport-center" style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+        <span className="synapse-transport-aux" style={{ display: 'contents' }}>
+          <ArtFloodElapsedTime />
+        </span>
 
         <button
           type="button"
@@ -2845,7 +2847,9 @@ export const TransportChassis: React.FC = React.memo(() => {
           <GlyphRepeat size={13} one={repeatMode === 'one'} />
         </button>
 
-        <ArtFloodDurationTime />
+        <span className="synapse-transport-aux" style={{ display: 'contents' }}>
+          <ArtFloodDurationTime />
+        </span>
       </div>
 
       {/* Right: Stepped Minimal Volume + Hairline Queue + Pixelated Stage [F] */}
@@ -2912,6 +2916,7 @@ export const TransportChassis: React.FC = React.memo(() => {
           onClick={() => toggleQueueDrawer()}
           aria-label="Toggle Up Next Queue"
           aria-pressed={queueDrawerOpen}
+          className="synapse-transport-compact-btn"
           style={{
             height: 30,
             padding: '0 10px',
@@ -2937,7 +2942,7 @@ export const TransportChassis: React.FC = React.memo(() => {
           type="button"
           onClick={() => setFullscreen(true)}
           aria-label="Open Fullscreen Visualizer"
-          className="font-pixel"
+          className="font-pixel synapse-transport-compact-btn"
           style={{
             height: 30,
             padding: '0 10px',

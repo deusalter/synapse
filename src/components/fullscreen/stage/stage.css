@@ -1848,6 +1848,14 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
 }
 
 @media (max-width: 740px) {
+  .synapse-fullscreen-stage[data-portrait='1'] .fs-deck--te_deck {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 10px;
+  }
+  .synapse-fullscreen-stage[data-portrait='1'] .fs-deck--te_deck .fs-te-oled {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
   .synapse-fullscreen-stage[data-portrait='1'] .fs-deck--te_deck .fs-te-readout > div {
     display: none;
   }
@@ -2206,6 +2214,13 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
 .fs-comp-qclear:hover {
   color: #ffffff;
   border-color: rgba(245, 239, 228, 0.42);
+}
+
+.fs-comp-qclear[data-confirm] {
+  color: #12101a;
+  background: #ff6b6b;
+  border-color: #ff6b6b;
+  font-weight: 700;
 }
 
 .fs-comp-qlist {

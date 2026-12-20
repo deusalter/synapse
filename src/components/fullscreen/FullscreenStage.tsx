@@ -691,7 +691,9 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         : theme === 'nous_os' || theme === 'tdr_y2k'
           ? 206
           : theme === 'te_deck'
-            ? 148
+            ? viewportSize.w <= 740
+              ? 192
+              : 148
             : 120;
       return {
         ...box,
@@ -727,6 +729,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     sideSpread,
     theme,
     topBarHeight,
+    viewportSize.w,
   ]);
 
   const hideCursor = !activeCompanion && cursorIdle && !controlsOpen && !isScrubbing;

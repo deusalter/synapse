@@ -2255,7 +2255,7 @@ html[data-perf='low'] .led-live {
   outline-offset: 1px;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .synapse-titlebar-brand-text {
     display: none;
   }
@@ -2328,14 +2328,18 @@ html[data-perf='low'] .led-live {
 
 /* Narrow-window responsive TransportChassis across all 5 non-Nous themes (down to 640px) */
 @media (max-width: 920px) {
+  .synapse-transport-aux {
+    display: none !important;
+  }
+
   .synapse-transport--grid {
-    grid-template-columns: minmax(140px, 1fr) minmax(0, 1.15fr) auto !important;
+    grid-template-columns: minmax(120px, 1fr) auto auto !important;
     gap: 10px !important;
     padding: 0 10px !important;
   }
 
   .synapse-transport-prismatic-grid {
-    grid-template-columns: minmax(140px, 1fr) minmax(0, 1.15fr) auto !important;
+    grid-template-columns: minmax(120px, 1fr) auto auto !important;
     gap: 10px !important;
     padding: 0 10px 0 0 !important;
   }
@@ -2366,6 +2370,11 @@ html[data-perf='low'] .led-live {
     gap: 8px !important;
   }
 
+  .synapse-transport-te-keybed {
+    padding: 5px 6px !important;
+    gap: 4px !important;
+  }
+
   .synapse-transport-te-stage {
     width: 66px !important;
     font-size: 9px !important;
@@ -2373,7 +2382,6 @@ html[data-perf='low'] .led-live {
 }
 
 @media (max-width: 760px) {
-  .synapse-transport-aux,
   .synapse-transport-label {
     display: none !important;
   }

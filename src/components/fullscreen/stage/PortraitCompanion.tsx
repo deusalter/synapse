@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -74,7 +74,7 @@ const CompanionQueueRow: React.FC<{
     onClick={() => void usePlayerStore.getState().queueJump(index)}
     onKeyDown={(e) => {
       if (e.target !== e.currentTarget) return;
-      if (e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'Enter') {
         e.preventDefault();
         void usePlayerStore.getState().queueJump(index);
       }
@@ -152,6 +152,27 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
   const artworkMode = useThemeStore((s) => s.artworkMode);
   const isFavorite = useIsFavorite();
   const muted = useEffectivelyMuted();
+  const [confirmClear, setConfirmClear] = useState(false);
+  const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+    },
+    []
+  );
+
+  const handleClearQueue = () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = setTimeout(() => setConfirmClear(false), 3000);
+      return;
+    }
+    if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+    setConfirmClear(false);
+    void usePlayerStore.getState().queueClear();
+  };
 
   const upNextEntries = useMemo(() => {
     const start = Math.max(0, queueIndex + 1);
@@ -394,7 +415,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
           <button
             type="button"
             className="fs-comp-qtoggle"
-            onClick={onToggleQueueCollapsed}
+            onClick={blurThen(onToggleQueueCollapsed)}
             aria-expanded={!queueCollapsed}
             title="Toggle Up Next panel (Q)"
           >
@@ -411,9 +432,10 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
             <button
               type="button"
               className="fs-comp-qclear font-mono"
-              onClick={() => void usePlayerStore.getState().queueClear()}
+              data-confirm={confirmClear || undefined}
+              onClick={blurThen(handleClearQueue)}
             >
-              Clear
+              {confirmClear ? 'Clear all?' : 'Clear'}
             </button>
           )}
         </div>

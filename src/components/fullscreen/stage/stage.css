@@ -1842,23 +1842,15 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
 
 .synapse-fullscreen-stage[data-portrait='1'] .fs-deck--te_deck {
   width: min(760px, calc(100vw - 32px));
-  grid-template-columns: minmax(0, 1fr) minmax(150px, 1.1fr) auto;
-  gap: 12px;
-  padding: 10px 14px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 14px;
+  row-gap: 10px;
+  padding: 12px 14px;
 }
 
-@media (max-width: 740px) {
-  .synapse-fullscreen-stage[data-portrait='1'] .fs-deck--te_deck {
-    grid-template-columns: minmax(0, 1fr) auto;
-    row-gap: 10px;
-  }
-  .synapse-fullscreen-stage[data-portrait='1'] .fs-deck--te_deck .fs-te-oled {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-  .synapse-fullscreen-stage[data-portrait='1'] .fs-deck--te_deck .fs-te-readout > div {
-    display: none;
-  }
+.synapse-fullscreen-stage[data-portrait='1'] .fs-deck--te_deck .fs-te-oled {
+  grid-column: 1 / -1;
+  grid-row: 2;
 }
 
 .synapse-fullscreen-stage[data-portrait='1'] .fs-deck--acid_riso .fs-strip-grid,

@@ -1818,8 +1818,12 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  width: 100%;
   max-width: min(560px, calc(100vw - 64px));
   text-shadow: 0 2px 16px rgba(0, 0, 0, 0.85);
+}
+.fs-monet-portrait-text > * {
+  max-width: 100%;
 }
 .fs-monet-portrait-title {
   text-align: center;
@@ -1945,6 +1949,13 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
   background: var(--accent-primary, #ff4d2a);
   border-color: var(--accent-primary, #ff4d2a);
   color: var(--ink-on-primary, #12101a);
+}
+
+.fs-comp-hbtn--accent:hover {
+  background: var(--accent-primary, #ff4d2a);
+  border-color: var(--accent-primary, #ff4d2a);
+  color: var(--ink-on-primary, #12101a);
+  filter: brightness(1.08);
 }
 
 /* Tier 1: Hero Deck */
@@ -2349,6 +2360,10 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
   }
   .fs-comp-meta-text {
     align-items: center;
+    width: 100%;
+  }
+  .fs-comp-meta-text > * {
+    max-width: 100%;
   }
   .fs-comp-controls {
     justify-content: center;

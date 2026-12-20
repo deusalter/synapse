@@ -1461,7 +1461,9 @@ export const TransportChassis: React.FC = React.memo(() => {
                     />
                   </>
                 )}
-                <TeOledTimecode />
+                <span className="synapse-transport-label" style={{ display: 'contents' }}>
+                  <TeOledTimecode />
+                </span>
               </div>
             </div>
 

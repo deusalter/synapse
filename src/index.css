@@ -2512,6 +2512,19 @@ html[data-perf='low'] .led-live {
   .synapse-artist-track-album {
     display: none !important;
   }
+
+  .synapse-featured-alternates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .synapse-featured-alternates > div {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline) !important;
+  }
+
+  .synapse-featured-alternates > div:last-child {
+    border-bottom: none !important;
+  }
 }
 
 @container synapse-main (max-width: 620px) {
@@ -2539,18 +2552,5 @@ html[data-perf='low'] .led-live {
     height: 100% !important;
     min-width: 0 !important;
     min-height: 0 !important;
-  }
-
-  .synapse-featured-alternates {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .synapse-featured-alternates > div {
-    border-right: none;
-    border-bottom: 1px solid var(--border-hairline) !important;
-  }
-
-  .synapse-featured-alternates > div:last-child {
-    border-bottom: none !important;
   }
 }

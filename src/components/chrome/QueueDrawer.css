@@ -1063,7 +1063,9 @@ body.qd-dragging * {
 }
 
 [data-sensory='hyperfocus'] .qd-eq i,
-[data-sensory='hyperfocus'] .qd-amb-layer--enter {
+[data-sensory='hyperfocus'] .qd-amb-layer--enter,
+[data-sensory='hyperfocus'] .qd-drawer.synapse-drawer-enter,
+[data-sensory='hyperfocus'] .qd-drawer.synapse-drawer-exit {
   animation: none !important;
 }
 
@@ -1076,7 +1078,9 @@ body.qd-dragging * {
     transition: none !important;
   }
   .qd-eq i,
-  .qd-amb-layer--enter {
+  .qd-amb-layer--enter,
+  .qd-drawer.synapse-drawer-enter,
+  .qd-drawer.synapse-drawer-exit {
     animation: none !important;
   }
 }

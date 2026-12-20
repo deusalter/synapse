@@ -397,7 +397,10 @@ export const SteppedVolumeControl: React.FC<{
  * Plaque speaker button that opens a volume slider above it on hover (the plaque is too tight
  * for an inline slider). Click still mutes; the wheel still nudges.
  */
-export const PopoverVolumeButton: React.FC<{ buttonStyle: React.CSSProperties }> = ({ buttonStyle }) => {
+export const PopoverVolumeButton: React.FC<{
+  buttonStyle: React.CSSProperties;
+  align?: 'center' | 'right';
+}> = ({ buttonStyle, align = 'center' }) => {
   const volume = usePlayerStore((s) => s.volume);
   const muted = useEffectivelyMuted();
   const [open, setOpen] = useState(false);
@@ -445,7 +448,9 @@ export const PopoverVolumeButton: React.FC<{ buttonStyle: React.CSSProperties }>
       <div
         className="fs-vol-popover"
         style={{
-          transform: `translate3d(-50%, ${open ? 0 : 6}px, 0)`,
+          left: align === 'right' ? 'auto' : undefined,
+          right: align === 'right' ? 0 : undefined,
+          transform: `translate3d(${align === 'right' ? '0' : '-50%'}, ${open ? 0 : 6}px, 0)`,
           opacity: open ? 1 : 0,
           visibility: open ? 'visible' : 'hidden',
           pointerEvents: open ? 'auto' : 'none',

@@ -33,7 +33,8 @@ import { isMac } from '../../../services/platform';
 interface PortraitCompanionProps {
   theme: ThemeId;
   lyrics: LyricsDocument | null;
-  hasDisplayableLyrics: boolean;
+  showLyrics: boolean;
+  isInstrumental: boolean;
   showTranslations: boolean;
   showRomanization: boolean;
   resolvedLyricsFont: LyricsFontMode;
@@ -120,7 +121,8 @@ const CompanionQueueRow: React.FC<{
 export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
   theme,
   lyrics,
-  hasDisplayableLyrics,
+  showLyrics,
+  isInstrumental,
   showTranslations,
   showRomanization,
   resolvedLyricsFont,
@@ -317,6 +319,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
                   />
                 )}
                 <PopoverVolumeButton
+                  align="right"
                   buttonStyle={{
                     ...COMPANION_KEY_STYLE,
                     color: muted ? 'var(--accent-primary, #ff4d2a)' : '#f4f0e6',
@@ -342,8 +345,11 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
       </section>
 
       {/* TIER 2: LIVE SYNCED LYRICS STAGE */}
-      <section className="fs-comp-lyrics" aria-label="Lyrics">
-        {hasDisplayableLyrics && lyrics ? (
+      <section
+        className={`fs-comp-lyrics${!showLyrics || !lyrics ? ' fs-comp-lyrics--empty' : ''}`}
+        aria-label="Lyrics"
+      >
+        {showLyrics && lyrics ? (
           <LyricsOverlay
             key={lyrics.trackId}
             lyrics={lyrics}
@@ -359,7 +365,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
           <div className="fs-comp-instrumental">
             <Sparkles size={14} />
             <span className="font-mono">
-              {lyrics?.isInstrumental ? 'INSTRUMENTAL · LIVE VISUALIZER' : 'LIVE VISUALIZER'}
+              {isInstrumental ? 'INSTRUMENTAL · LIVE VISUALIZER' : 'LIVE VISUALIZER'}
             </span>
           </div>
         )}
@@ -368,7 +374,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
       {/* TIER 3: INTERACTIVE UP NEXT QUEUE */}
       <section
         className={`fs-comp-queue${queueCollapsed ? ' fs-comp-queue--collapsed' : ''}${
-          !hasDisplayableLyrics ? ' fs-comp-queue--tall' : ''
+          !showLyrics || !lyrics ? ' fs-comp-queue--tall' : ''
         }`}
         aria-label="Up Next Queue"
       >
@@ -416,6 +422,11 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
                   isNext={idx === 0}
                 />
               ))
+            )}
+            {upNextEntries.length > 60 && (
+              <div className="fs-comp-qmore font-mono">
+                +{upNextEntries.length - 60} more in queue
+              </div>
             )}
           </div>
         )}

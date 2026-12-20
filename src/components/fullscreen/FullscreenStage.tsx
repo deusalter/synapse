@@ -157,6 +157,10 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const setFullscreen = useNavigationStore((s) => s.setFullscreen);
   const portraitCompanion = useNavigationStore((s) => s.portraitCompanion);
   const setPortraitCompanion = useNavigationStore((s) => s.setPortraitCompanion);
+  // Latch Companion mode during the 340ms exit fade so closing never flashes the Poster Stage
+  const lastCompanionRef = useRef<boolean>(portraitCompanion);
+  if (!closing) lastCompanionRef.current = portraitCompanion;
+  const activeCompanion = closing ? lastCompanionRef.current : portraitCompanion;
 
   // Playback position, volume and the like are read by the parts that show them, so the
   // stage itself doesn't re-render as the song plays.
@@ -248,9 +252,9 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cursorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Hovering the controls, an open settings panel or a scrub keeps the HUD from settling.
+  // Hovering the controls, an open settings panel, a scrub, or Companion mode keeps the HUD from settling.
   const holdChromeRef = useRef(false);
-  holdChromeRef.current = hudHovered || controlsOpen || isScrubbing;
+  holdChromeRef.current = hudHovered || controlsOpen || isScrubbing || activeCompanion;
   const settledRef = useRef(false);
   settledRef.current = hudIdle || !hudVisible;
 
@@ -442,7 +446,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           return;
         }
         const vis = useVisualizerStore.getState();
-        if (vis.controlsOpen && vis.hudVisible) {
+        if (vis.controlsOpen && (nav.portraitCompanion || vis.hudVisible)) {
           setControlsOpen(false);
           setHudVisible(true);
           wakeHud();
@@ -474,7 +478,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         r: isLyricsMode ? andWake(() => vis.setShowRomanization(!vis.showRomanization)) : undefined,
         m: andWake(player.toggleMute),
         h: () => (settledRef.current ? restoreHud() : setHudVisible(false)),
-        v: andWake(() => setPortraitCompanion(!useNavigationStore.getState().portraitCompanion)),
+        v: () => {
+          const next = !useNavigationStore.getState().portraitCompanion;
+          setPortraitCompanion(next);
+          if (!next) restoreHud();
+          else wakeHud();
+        },
         f: handleExit,
       };
       const action =
@@ -543,8 +552,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     const heroTop = Math.round(Math.max(36, Math.min(h * 0.045, 76)));
     const heroCover = Math.round(Math.max(196, Math.min(w * 0.44, h * 0.235, 420)));
     const posterCover = Math.round(Math.max(260, Math.min(w * 0.58, h * 0.34, 520)));
-    // Reserve space for the hero sleeve + split clock + title/artist/album stack + breathing room
-    const lyricsTopSettled = Math.round(heroTop + heroCover + 148);
+    // Reserve space for the hero sleeve + split clock + 2-line title/artist/album stack + breathing room
+    const lyricsTopSettled = Math.round(heroTop + heroCover + 176);
     return { heroTop, heroCover, posterCover, lyricsTopSettled };
   }, [viewportSize]);
 
@@ -708,12 +717,13 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     topBarHeight,
   ]);
 
-  const hideCursor = !portraitCompanion && cursorIdle && !controlsOpen && !isScrubbing;
+  const hideCursor = !activeCompanion && cursorIdle && !controlsOpen && !isScrubbing;
   const chromeProps = { visible: showChrome, reduceMotion, controlsOpen, onHoverChange: setHudHovered };
-  const toggleCompanion = useCallback(
-    () => setPortraitCompanion(!useNavigationStore.getState().portraitCompanion),
-    [setPortraitCompanion]
-  );
+  const toggleCompanion = useCallback(() => {
+    const next = !useNavigationStore.getState().portraitCompanion;
+    setPortraitCompanion(next);
+    if (!next) restoreHud();
+  }, [restoreHud, setPortraitCompanion]);
 
   return (
     <div
@@ -773,9 +783,9 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       {/* Window buttons: hidden until the pointer nears the top, like a normal app's caption */}
       {!closing && (
         <StageWindowControls
-          shown={portraitCompanion || captionShown}
-          inBar={portraitCompanion || (!isPlaque && showChrome)}
-          height={portraitCompanion ? 40 : !isPlaque && showChrome ? topBarHeight : CAPTION_FLOAT_H}
+          shown={activeCompanion || captionShown}
+          inBar={activeCompanion || (!isPlaque && showChrome)}
+          height={activeCompanion ? 40 : !isPlaque && showChrome ? topBarHeight : CAPTION_FLOAT_H}
           isOsFullscreen={isOsFullscreen}
           reduceMotion={reduceMotion}
           onToggleFullscreen={handleToggleOsFullscreen}
@@ -783,19 +793,26 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         />
       )}
 
-      {portraitCompanion ? (
+      {activeCompanion ? (
         <PortraitCompanion
           theme={theme}
           lyrics={renderedLyrics}
-          hasDisplayableLyrics={hasDisplayableLyrics}
+          showLyrics={isLyricsMode}
+          isInstrumental={Boolean(matchedLyrics?.isInstrumental)}
           showTranslations={showTranslations}
           showRomanization={showRomanization}
           resolvedLyricsFont={resolvedLyricsFont}
           controlsOpen={controlsOpen}
           reserveTopRight={isMac ? 0 : CAPTION_BTN_W * 3}
           onSeek={handleLyricSeek}
-          onToggleControls={toggleControls}
-          onSwitchToPoster={() => setPortraitCompanion(false)}
+          onToggleControls={() => {
+            toggleControls();
+            restoreHud();
+          }}
+          onSwitchToPoster={() => {
+            setPortraitCompanion(false);
+            restoreHud();
+          }}
           onExit={handleExit}
         />
       ) : (
@@ -979,14 +996,14 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 
       {/* World-native floating settings window ([C]) */}
       <VisualizerControls
-        open={controlsOpen && (portraitCompanion || hudVisible)}
+        open={controlsOpen && (activeCompanion || hudVisible)}
         onClose={() => setControlsOpen(false)}
         hasDisplayableLyrics={hasDisplayableLyrics}
         lyricsVisible={isLyricsMode}
         onToggleLyrics={handleToggleLyrics}
         stageLayoutMode={stageLayoutMode}
         onSetStageLayoutMode={setStageLayoutMode}
-        isPortrait={isPortrait || portraitCompanion}
+        isPortrait={isPortrait || activeCompanion}
       />
     </div>
   );

@@ -228,9 +228,13 @@ export const useNavigationStore = create<NavigationStoreState>((set, get) => ({
   },
 
   toggleFullscreen: (force) => {
-    set((s) => ({
-      fullscreenOpen: typeof force === 'boolean' ? force : !s.fullscreenOpen,
-    }));
+    set((s) => {
+      const next = typeof force === 'boolean' ? force : !s.fullscreenOpen;
+      return {
+        fullscreenOpen: next,
+        portraitCompanion: next ? s.portraitCompanion : false,
+      };
+    });
   },
 
   setFullscreen: (open) => {
@@ -241,7 +245,10 @@ export const useNavigationStore = create<NavigationStoreState>((set, get) => ({
   },
 
   setPortraitCompanion: (open) => {
-    set({ portraitCompanion: open });
+    set((s) => ({
+      portraitCompanion: open,
+      queueDrawerOpen: open ? false : s.queueDrawerOpen,
+    }));
   },
 
   openPortraitCompanion: () => {

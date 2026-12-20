@@ -1944,6 +1944,8 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
 
 /* Tier 1: Hero Deck */
 .fs-comp-hero {
+  position: relative;
+  z-index: 20;
   flex-shrink: 0;
   width: min(760px, calc(100% - 32px));
   margin: 14px auto 0;
@@ -2096,8 +2098,9 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
 /* Tier 2: Synced Lyrics Reading Band */
 .fs-comp-lyrics {
   flex: 1 1 0%;
-  min-height: 160px;
+  min-height: 104px;
   position: relative;
+  z-index: 2;
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -2108,6 +2111,11 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
     rgba(10, 9, 18, 0.24) 68%,
     transparent 100%
   );
+}
+
+.fs-comp-lyrics--empty {
+  min-height: 52px;
+  background: none;
 }
 
 .fs-comp-instrumental {
@@ -2124,7 +2132,10 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
 
 /* Tier 3: Up Next Queue Panel */
 .fs-comp-queue {
-  flex: 0 0 clamp(210px, 28vh, 380px);
+  position: relative;
+  z-index: 3;
+  flex: 0 1 clamp(168px, 28vh, 380px);
+  min-height: 112px;
   width: min(760px, calc(100% - 32px));
   margin: 0 auto 14px;
   background: rgba(12, 11, 20, 0.84);
@@ -2137,11 +2148,13 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
 }
 
 .fs-comp-queue--tall {
-  flex: 0 0 clamp(280px, 38vh, 480px);
+  flex: 0 1 clamp(210px, 38vh, 480px);
+  min-height: 140px;
 }
 
 .fs-comp-queue--collapsed {
   flex: 0 0 auto;
+  min-height: 0;
 }
 
 .fs-comp-qhead {
@@ -2205,6 +2218,14 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
   padding: 28px 16px;
   text-align: center;
   font-size: 11px;
+  color: rgba(245, 239, 228, 0.52);
+}
+
+.fs-comp-qmore {
+  padding: 8px 10px 4px;
+  text-align: center;
+  font-size: 10px;
+  letter-spacing: 0.06em;
   color: rgba(245, 239, 228, 0.52);
 }
 

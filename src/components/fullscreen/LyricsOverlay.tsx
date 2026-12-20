@@ -706,7 +706,11 @@ const LyricRow = React.memo(function LyricRow({
         {showInterlude && (
           <span
             className="lyr-breath lyr-breath--gap"
-            style={{ left: accentLeft ? 18 : 0, color: style.activeAccent }}
+            style={{
+              left: portrait ? '50%' : accentLeft ? 18 : 0,
+              transform: portrait ? 'translateX(-50%)' : undefined,
+              color: style.activeAccent,
+            }}
           >
             <BreathDots color={style.activeAccent} />
           </span>
@@ -1333,9 +1337,11 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
             flex: 1,
             overflowY: 'auto',
             overflowX: 'hidden',
-            padding: centered
-              ? `22vh 56px ${Math.max(240, paddingBottom + 160)}px 56px`
-              : `22vh 48px ${Math.max(240, paddingBottom + 160)}px 40px`,
+            padding: portrait
+              ? `24px 36px ${Math.max(120, paddingBottom + 64)}px 36px`
+              : centered
+                ? `22vh 56px ${Math.max(240, paddingBottom + 160)}px 56px`
+                : `22vh 48px ${Math.max(240, paddingBottom + 160)}px 40px`,
             scrollbarWidth: 'none',
             msOverflowStyle: 'none',
           }}
@@ -1346,10 +1352,11 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
-              maxWidth: 740,
-              margin: centered ? '0 auto' : undefined,
-              paddingLeft: 16,
-              borderLeft: `2px solid ${style.activeAccent}`,
+              maxWidth: portrait ? 680 : 740,
+              margin: centered || portrait ? '0 auto' : undefined,
+              paddingLeft: portrait ? 0 : 16,
+              borderLeft: portrait ? 'none' : `2px solid ${style.activeAccent}`,
+              textAlign: portrait ? 'center' : undefined,
             }}
           >
             {plainParagraphs.map((line, idx) => {

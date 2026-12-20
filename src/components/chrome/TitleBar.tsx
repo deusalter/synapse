@@ -537,6 +537,7 @@ export const TitleBar: React.FC = () => {
       >
         {/* MAIN ROW: [< >] [SYNAPSE] [Library] [ === SPOTIFY-STYLE INLINE SEARCH === ] [Discover] [Connections] [Visualizer F] */}
         <div
+          className="synapse-titlebar-main"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1044,6 +1045,7 @@ export const TitleBar: React.FC = () => {
 
         {/* RIGHT CLUSTER: tDR Format Pill + Frameless Window Controls (- □ ×) */}
         <div
+          className="synapse-titlebar-right"
           style={{
             display: 'flex',
             alignItems: 'center',

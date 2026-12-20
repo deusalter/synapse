@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { PlaybackClock } from '../../src/services/playbackClock.ts';
 import { SeekReconciler } from '../../src/services/seekReconcile.ts';
 import { buildTimeline } from '../../src/components/fullscreen/lyricTimeline.ts';
-import { formatSourceCaption, isSafeAttributionUrl } from '../../src/components/fullscreen/lyrics/lyricSource.ts';
+import { formatSourceCaption, formatSourceName, isSafeAttributionUrl } from '../../src/components/fullscreen/lyrics/lyricSource.ts';
 
 test('PlaybackClock corrects negative drift monotonically without snapping backwards', () => {
   const clock = new PlaybackClock();
@@ -253,7 +253,13 @@ test('buildTimeline groups Better Lyrics multi-syllable TTML spans into intact w
   assert.equal(timeline[1].groups[0].syllables[0].long, true, '2.5s held note flagged as long');
 });
 
-test('formatSourceCaption and isSafeAttributionUrl support Better Lyrics and Unison provenance', () => {
+test('formatSourceCaption, formatSourceName, and isSafeAttributionUrl support Better Lyrics and Unison provenance', () => {
+  assert.equal(formatSourceName('betterlyrics'), 'Better Lyrics');
+  assert.equal(formatSourceName('unison'), 'Unison');
+  assert.equal(formatSourceName('lrclib'), 'LRCLIB');
+  assert.equal(formatSourceName('netease'), 'NetEase');
+  assert.equal(formatSourceName('local'), 'Local');
+  assert.equal(formatSourceName('none'), 'Archive');
   assert.equal(
     formatSourceCaption({ source: 'betterlyrics', hasWordSync: true, hasLineSync: true }),
     'Word-Sync · Better Lyrics'

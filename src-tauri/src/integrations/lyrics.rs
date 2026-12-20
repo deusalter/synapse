@@ -534,24 +534,22 @@ pub async fn fetch_better_lyrics_from(
     }
 
     // On a keyless cache miss (401/404) for a plain studio track (edition == 0), try ONE
-    // cleaned, album-less lookup (e.g., strips "(2011 Remaster)" or Deluxe album suffix) ONLY
-    // when rate-limit headroom is healthy so we never burn tokens aggressively.
+    // album-less lookup that only strips benign mastering/release markers (e.g. "(2011 Remaster)",
+    // "(Deluxe Edition)") while preserving guest features (`(feat. ...)`) and full artist credits,
+    // ONLY when rate-limit headroom is healthy.
     let is_miss =
         status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::NOT_FOUND;
     let target_edition = extract_edition_tags(raw_title, raw_album);
     let rl_healthy = rl_remaining.map(|n| n >= 5).unwrap_or(true);
     if is_miss && target_edition == 0 && rl_healthy && !cooldown.is_cooling_down() {
-        let clean_title = clean_track_title_for_lyrics(raw_title);
-        let primary_artist = primary_artist_for_lyrics(raw_artist);
-        let differs = !clean_title.eq_ignore_ascii_case(raw_title)
-            || !primary_artist.eq_ignore_ascii_case(raw_artist)
-            || !raw_album.is_empty();
-        if differs && !clean_title.is_empty() && !primary_artist.is_empty() {
+        let benign_title = strip_benign_release_markers(raw_title);
+        let differs = !benign_title.eq_ignore_ascii_case(raw_title) || !raw_album.is_empty();
+        if differs && !benign_title.is_empty() {
             if let Some((fb_status, _, fb_body)) = query_better_lyrics_once(
                 client,
                 base,
-                &clean_title,
-                &primary_artist,
+                &benign_title,
+                raw_artist,
                 "",
                 duration_secs,
                 cooldown,
@@ -568,6 +566,102 @@ pub async fn fetch_better_lyrics_from(
     }
 
     None
+}
+
+/// Strips ONLY benign mastering/release suffixes (Remaster, Deluxe, Anniversary, Bonus, Explicit,
+/// Mono/Stereo) from a track title, deliberately preserving collaboration credits (`feat.`, `with`)
+/// and structural edition tags so Better Lyrics fallback queries never substitute solo cuts for
+/// featured remixes.
+fn strip_benign_release_markers(raw: &str) -> String {
+    let is_benign_only = |segment: &str| -> bool {
+        let padded = format!(" {} ", normalize_alnum_words(segment));
+        let has_word = |w: &str| padded.contains(&format!(" {w} "));
+        let has_benign = [
+            "remaster",
+            "remastered",
+            "deluxe",
+            "bonus",
+            "anniversary",
+            "mono",
+            "stereo",
+            "explicit",
+            "reissue",
+            "expanded",
+            "special edition",
+            "super deluxe",
+            "digital edition",
+            "standard edition",
+            "album version",
+        ]
+        .iter()
+        .any(|m| has_word(m));
+        let has_protected = [
+            "feat",
+            "ft",
+            "featuring",
+            "with",
+            "remix",
+            "remixed",
+            "rmx",
+            "live",
+            "acoustic",
+            "unplugged",
+            "edit",
+            "extended",
+            "demo",
+            "sped",
+            "slowed",
+            "instrumental",
+            "inst",
+            "acapella",
+            "cappella",
+            "karaoke",
+            "mix",
+            "cover",
+        ]
+        .iter()
+        .any(|m| has_word(m));
+        has_benign && !has_protected
+    };
+
+    let mut s = raw.trim();
+    loop {
+        let trimmed = s.trim_end();
+        let mut next: Option<&str> = None;
+        for (open, close) in [('(', ')'), ('[', ']')] {
+            if trimmed.ends_with(close) {
+                if let Some(idx) = trimmed.rfind(open) {
+                    if is_benign_only(&trimmed[idx + 1..trimmed.len() - 1]) {
+                        next = Some(trimmed[..idx].trim_end());
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(n) = next {
+            s = n;
+            continue;
+        }
+        for sep in [" - ", " – ", " — "] {
+            if let Some(idx) = trimmed.rfind(sep) {
+                if is_benign_only(&trimmed[idx + sep.len()..]) {
+                    next = Some(trimmed[..idx].trim_end());
+                    break;
+                }
+            }
+        }
+        if let Some(n) = next {
+            s = n;
+        } else {
+            break;
+        }
+    }
+    let res = s.trim();
+    if res.is_empty() {
+        raw.trim().to_string()
+    } else {
+        res.to_string()
+    }
 }
 
 async fn query_better_lyrics_once(
@@ -644,9 +738,21 @@ pub fn parse_better_lyrics_payload(track: &Track, json: &Value) -> Option<Lyrics
         .filter(|s| !s.is_empty() && *s != NO_LYRICS_SENTINEL)?;
 
     let meta = parse_ttml_metadata(raw_ttml);
-    let lines = parse_ttml(raw_ttml);
+    let mut lines = parse_ttml(raw_ttml);
     if lines.is_empty() {
         return None;
+    }
+
+    if meta
+        .timing_mode
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("none"))
+    {
+        for line in &mut lines {
+            line.start_ms = 0;
+            line.end_ms = 0;
+            line.syllables = None;
+        }
     }
 
     if !validate_ttml_duration_for_track(track.duration_ms, meta.body_duration_ms, &lines) {
@@ -770,14 +876,38 @@ pub fn parse_unison_payload(track: &Track, json: &Value) -> Option<LyricsDocumen
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != NO_LYRICS_SENTINEL)?;
 
-    let (lines, meta_lang, body_dur_ms) = match format.as_str() {
+    let (mut lines, meta_lang, body_dur_ms) = match format.as_str() {
         "ttml" => {
             let meta = parse_ttml_metadata(raw_lyrics);
-            (parse_ttml(raw_lyrics), meta.language, meta.body_duration_ms)
+            let mut parsed = parse_ttml(raw_lyrics);
+            if meta
+                .timing_mode
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("none"))
+            {
+                for line in &mut parsed {
+                    line.start_ms = 0;
+                    line.end_ms = 0;
+                    line.syllables = None;
+                }
+            }
+            (parsed, meta.language, meta.body_duration_ms)
         }
         "lrc" => (parse_lrc(raw_lyrics), None, None),
         _ => return None,
     };
+
+    if data
+        .get("syncType")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("plain"))
+    {
+        for line in &mut lines {
+            line.start_ms = 0;
+            line.end_ms = 0;
+            line.syllables = None;
+        }
+    }
 
     if lines.is_empty() {
         return None;
@@ -922,16 +1052,28 @@ pub fn unison_candidate_matches_track(
         return false;
     }
 
-    // 4. Primary artist match
-    let target_artist_full = normalize_for_match(&track.artist_name);
-    let target_artist_prim = normalize_for_match(&primary_artist_for_lyrics(&track.artist_name));
-    let cand_artist_full = normalize_for_match(cand_artist);
-    let cand_artist_prim = normalize_for_match(&primary_artist_for_lyrics(cand_artist));
+    // 4. Primary artist match with word-boundary safety (avoids "IU" matching "Julius" or "Nas" matching "Kansas")
+    let target_artist_full = normalize_alnum_words(&track.artist_name);
+    let target_artist_prim = normalize_alnum_words(&primary_artist_for_lyrics(&track.artist_name));
+    let cand_artist_full = normalize_alnum_words(cand_artist);
+    let cand_artist_prim = normalize_alnum_words(&primary_artist_for_lyrics(cand_artist));
+    let word_boundary_contains = |haystack: &str, needle: &str| -> bool {
+        if haystack.is_empty() || needle.is_empty() {
+            return false;
+        }
+        if haystack == needle {
+            return true;
+        }
+        if needle.chars().count() < 2 {
+            return false;
+        }
+        format!(" {haystack} ").contains(&format!(" {needle} "))
+    };
     let artist_ok = !target_artist_prim.is_empty()
         && !cand_artist_prim.is_empty()
         && (target_artist_prim == cand_artist_prim
-            || cand_artist_full.contains(&target_artist_prim)
-            || target_artist_full.contains(&cand_artist_prim));
+            || word_boundary_contains(&cand_artist_full, &target_artist_prim)
+            || word_boundary_contains(&target_artist_full, &cand_artist_prim));
     if !artist_ok {
         return false;
     }
@@ -2433,6 +2575,7 @@ fn slice_ttml_body(src: &str) -> &str {
 pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
     let cleaned = strip_xml_comments(ttml);
     let mut lines = Vec::new();
+    let mut has_any_timing = false;
     let mut rest = slice_ttml_body(cleaned.as_ref());
 
     while let Some(p_start) = find_tag_start(rest, "p") {
@@ -2471,11 +2614,10 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
             .is_some_and(|r| r.eq_ignore_ascii_case("x-bg"));
 
         // Split nested `<span ttm:role="x-bg|x-roman|x-translation">` blocks cleanly out of lead XML
-        let (lead_xml, bg_blocks, inline_roman, inline_trans) = if p_is_bg {
-            (inner.to_string(), Vec::new(), None, None)
-        } else {
-            split_ttml_auxiliary_blocks(inner)
-        };
+        // (including inside top-level `<p ttm:role="x-bg">` so inline annotations never leak into text)
+        let (lead_xml, raw_bg_blocks, inline_roman, inline_trans) =
+            split_ttml_auxiliary_blocks(inner);
+        let bg_blocks = if p_is_bg { Vec::new() } else { raw_bg_blocks };
 
         let mut syllables = Vec::new();
         collect_ttml_spans(&lead_xml, &mut syllables);
@@ -2486,12 +2628,19 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
             .join(" ");
 
         if !clean_text.is_empty() {
+            let p_has_timing = begin.is_some() || !syllables.is_empty();
+            if p_has_timing {
+                has_any_timing = true;
+            }
             let start_ms = begin
                 .or_else(|| syllables.first().map(|s| s.start_ms))
                 .unwrap_or(0);
-            let end_ms = end
-                .or_else(|| syllables.last().map(|s| s.end_ms))
-                .unwrap_or(start_ms + 3_000);
+            let end_ms = if p_has_timing {
+                end.or_else(|| syllables.last().map(|s| s.end_ms))
+                    .unwrap_or(start_ms + 3_000)
+            } else {
+                0
+            };
 
             lines.push(LyricLine {
                 start_ms,
@@ -2527,21 +2676,30 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
             if bg_text.is_empty() {
                 continue;
             }
+            let bg_has_timing = !bg_syls.is_empty() || bg_begin.is_some() || begin.is_some();
+            if bg_has_timing {
+                has_any_timing = true;
+            }
             let bg_start_ms = bg_syls
                 .first()
                 .map(|s| s.start_ms)
                 .or(bg_begin)
                 .or(begin)
                 .unwrap_or(0);
-            let bg_end_ms = bg_syls
-                .last()
-                .map(|s| s.end_ms)
-                .or(bg_end)
-                .or(end)
-                .unwrap_or(bg_start_ms + 1_500);
+            let bg_end_ms = if bg_has_timing {
+                bg_syls
+                    .last()
+                    .map(|s| s.end_ms)
+                    .or(bg_end)
+                    .or(end)
+                    .unwrap_or(bg_start_ms + 1_500)
+                    .max(bg_start_ms + 80)
+            } else {
+                0
+            };
             lines.push(LyricLine {
                 start_ms: bg_start_ms,
-                end_ms: bg_end_ms.max(bg_start_ms + 80),
+                end_ms: bg_end_ms,
                 text: bg_text,
                 translation: bg_trans,
                 romanization: bg_roman,
@@ -2555,9 +2713,11 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
         }
     }
 
-    lines.sort_by_key(|l| (l.start_ms, l.is_background));
-    fill_line_end_times_and_bg(&mut lines);
-    sanitize_syllables(&mut lines);
+    if has_any_timing {
+        lines.sort_by_key(|l| (l.start_ms, l.is_background));
+        fill_line_end_times_and_bg(&mut lines);
+        sanitize_syllables(&mut lines);
+    }
     lines
 }
 
@@ -3445,7 +3605,7 @@ fn build_doc(
     let has_word_sync = lines
         .iter()
         .any(|l| l.syllables.as_ref().map(|s| !s.is_empty()).unwrap_or(false));
-    let has_line_sync = !lines.is_empty();
+    let has_line_sync = has_word_sync || lines.iter().any(|l| l.start_ms > 0 || l.end_ms > 0);
 
     LyricsDocument {
         track_id: track_id.to_string(),
@@ -3703,11 +3863,12 @@ fn strip_xml_tags(s: &str) -> String {
             return out;
         };
         let tag_body = after_lt[..gt].trim();
+        let bytes = tag_body.as_bytes();
         let is_br = tag_body.eq_ignore_ascii_case("br")
             || tag_body.eq_ignore_ascii_case("br/")
-            || (tag_body.len() >= 3
-                && tag_body[..2].eq_ignore_ascii_case("br")
-                && matches!(tag_body.as_bytes()[2], b' ' | b'/' | b'\t'));
+            || (bytes.len() >= 3
+                && bytes[..2].eq_ignore_ascii_case(b"br")
+                && matches!(bytes[2], b' ' | b'/' | b'\t'));
         if is_br && !out.ends_with(char::is_whitespace) {
             out.push(' ');
         }
@@ -4299,5 +4460,115 @@ mod tests {
         let live = sample_track("Blinding Lights (Live)", "The Weeknd", "Live at SoFi", 230_000);
         assert!(fetch_better_lyrics_from(&client, &base_live, &cooldown, &live).await.is_none());
         assert_eq!(hits_live.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_strip_xml_tags_handles_multibyte_utf8_angle_tags_without_panic() {
+        assert_eq!(strip_xml_tags("Hello <♪> world <日本語> <aé> <♡>"), "Hello  world   ");
+        assert_eq!(strip_xml_tags("Line one<br/>Line two<BR />Line three"), "Line one Line two Line three");
+
+        let ttml = r#"<tt><body><div>
+          <p begin="1.000" end="3.000"><span begin="1.000" end="2.000">Hi <♪></span> <span begin="2.000" end="3.000"><日本語>there<aé></span></p>
+        </div></body></tt>"#;
+        let lines = parse_ttml(ttml);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Hi there");
+    }
+
+    #[test]
+    fn test_untimed_ttml_stays_unsynced_and_yields_to_synced_fallback() {
+        let track = sample_track("Static Song", "Artist", "Album", 200_000);
+        let static_ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="None" xml:lang="en">
+          <body dur="3:20.000"><div>
+            <p>First static line</p>
+            <p>Second static line</p>
+          </div></body>
+        </tt>"#;
+        let bl_static = parse_better_lyrics_payload(&track, &serde_json::json!({ "ttml": static_ttml }))
+            .expect("should parse as plain fallback");
+        assert!(!bl_static.has_line_sync, "itunes:timing=None must NOT be flagged as line-synced");
+        assert!(!bl_static.has_word_sync);
+        assert_eq!(bl_static.lines[0].start_ms, 0);
+        assert_eq!(bl_static.lines[0].end_ms, 0);
+
+        // Synced NetEase MUST beat untimed Better Lyrics TTML when LRCLIB misses
+        let netease_synced = build_doc(
+            &track.id,
+            "netease",
+            parse_lrc("[00:10.00]First static line\n[00:15.00]Second static line\n"),
+            None,
+            false,
+        );
+        let picked = resolve_waterfall_candidates(&track, Some(bl_static.clone()), None, Some(netease_synced))
+            .expect("should pick synced NetEase");
+        assert_eq!(picked.source, "netease");
+        assert!(picked.has_line_sync);
+
+        // Without any synced fallback, untimed Better Lyrics still works as plain fallback
+        let plain_only = resolve_waterfall_candidates(&track, Some(bl_static), None, None)
+            .expect("should fall back to plain");
+        assert_eq!(plain_only.source, "betterlyrics");
+        assert!(!plain_only.has_line_sync);
+    }
+
+    #[test]
+    fn test_strip_benign_release_markers_preserves_features_and_editions() {
+        assert_eq!(
+            strip_benign_release_markers("Bohemian Rhapsody - 2011 Remaster"),
+            "Bohemian Rhapsody"
+        );
+        assert_eq!(
+            strip_benign_release_markers("Blinding Lights (Deluxe Edition)"),
+            "Blinding Lights"
+        );
+        // MUST preserve featured artist credits and structural editions
+        assert_eq!(
+            strip_benign_release_markers("Levitating (feat. DaBaby)"),
+            "Levitating (feat. DaBaby)"
+        );
+        assert_eq!(
+            strip_benign_release_markers("bad guy (with Justin Bieber)"),
+            "bad guy (with Justin Bieber)"
+        );
+        assert_eq!(
+            strip_benign_release_markers("Dreams (Club Remix)"),
+            "Dreams (Club Remix)"
+        );
+    }
+
+    #[test]
+    fn test_top_level_xbg_paragraph_isolates_inline_roman_and_translation() {
+        let ttml = r#"<tt xml:lang="ja"><body dur="1:00.000"><div>
+          <p begin="10.000" end="13.000" ttm:role="x-bg">
+            <span begin="10.000" end="13.000">夜に</span>
+            <span ttm:role="x-roman">Yoru ni</span>
+            <span ttm:role="x-translation">In the night</span>
+          </p>
+        </div></body></tt>"#;
+        let lines = parse_ttml(ttml);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].is_background);
+        assert_eq!(lines[0].text, "夜に");
+        assert_eq!(lines[0].romanization.as_deref(), Some("Yoru ni"));
+        assert_eq!(lines[0].translation.as_deref(), Some("In the night"));
+    }
+
+    #[test]
+    fn test_unison_artist_matching_enforces_word_boundaries() {
+        let iu = sample_track("Palette", "IU", "Palette", 217_000);
+        assert!(!unison_candidate_matches_track(&iu, "Palette", "Julius", "Palette", Some(217.0)));
+
+        let sia = sample_track("Chandelier", "Sia", "1000 Forms of Fear", 216_000);
+        assert!(!unison_candidate_matches_track(&sia, "Chandelier", "Asia", "Alpha", Some(216.0)));
+
+        let nas = sample_track("Memory Lane", "Nas", "Illmatic", 248_000);
+        assert!(!unison_candidate_matches_track(&nas, "Memory Lane", "Kansas", "Kansas", Some(248.0)));
+        assert!(!unison_candidate_matches_track(&nas, "Memory Lane", "Jonas Brothers", "Lines", Some(248.0)));
+
+        let m = sample_track("Pop Muzik", "M", "New York", 200_000);
+        assert!(!unison_candidate_matches_track(&m, "Pop Muzik", "Metallica", "Load", Some(200.0)));
+
+        let queen = sample_track("Bohemian Rhapsody", "Queen", "A Night at the Opera", 354_000);
+        assert!(unison_candidate_matches_track(&queen, "Bohemian Rhapsody", "Queen - Topic", "Bohemian Rhapsody", Some(354.0)));
     }
 }

@@ -9,8 +9,13 @@ const SOURCE_LABELS: Record<string, string> = {
   none: 'Archive',
 };
 
+export function formatSourceName(source: string | null | undefined): string {
+  if (!source) return 'Archive';
+  return SOURCE_LABELS[source] ?? source;
+}
+
 export function formatSourceCaption(lyrics: Pick<LyricsDocument, 'source' | 'hasWordSync' | 'hasLineSync'>): string {
-  const src = SOURCE_LABELS[lyrics.source] ?? (lyrics.source ? lyrics.source : 'Archive');
+  const src = formatSourceName(lyrics.source);
   if (lyrics.hasWordSync) return `Word-Sync · ${src}`;
   if (lyrics.hasLineSync) return `Synced · ${src}`;
   return src;

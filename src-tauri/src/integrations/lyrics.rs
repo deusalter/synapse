@@ -2491,7 +2491,6 @@ fn parse_enhanced_lrc_body(
     )
 }
 
-/// Parses TTML sidecar files (`<p begin="..." end="..."|dur="...">` with optional word `<span>`
 /// Metadata extracted from a TTML document's `<tt>` and `<body>` elements.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TtmlMetadata {
@@ -2637,7 +2636,7 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
                 .unwrap_or(0);
             let end_ms = if p_has_timing {
                 end.or_else(|| syllables.last().map(|s| s.end_ms))
-                    .unwrap_or(start_ms + 3_000)
+                    .unwrap_or_else(|| start_ms.saturating_add(3_000))
             } else {
                 0
             };
@@ -2692,8 +2691,8 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
                     .map(|s| s.end_ms)
                     .or(bg_end)
                     .or(end)
-                    .unwrap_or(bg_start_ms + 1_500)
-                    .max(bg_start_ms + 80)
+                    .unwrap_or_else(|| bg_start_ms.saturating_add(1_500))
+                    .max(bg_start_ms.saturating_add(80))
             } else {
                 0
             };
@@ -2881,7 +2880,9 @@ fn collect_ttml_spans(xml: &str, out: &mut Vec<LyricSyllable>) {
                     }
                 }
             } else {
-                let end_ms = se.unwrap_or(sb + 250).max(sb + 40);
+                let end_ms = se
+                    .unwrap_or_else(|| sb.saturating_add(250))
+                    .max(sb.saturating_add(40));
                 out.push(LyricSyllable {
                     start_ms: sb,
                     end_ms,
@@ -3771,31 +3772,33 @@ fn parse_timestamp_ms(s: &str) -> Option<u64> {
 }
 
 /// Parses TTML clock time (`HH:MM:SS.mmm`, `MM:SS.mmm`, `SS.mmm`, `12.34s`, `1234ms`, `1.5m`, `0.5h`).
+/// Rejects non-finite, negative, or absurdly large (> 24h) values.
 fn parse_ttml_time(raw: &str) -> Option<u64> {
+    const MAX_TTML_MS: f64 = 86_400_000.0; // 24 hours
+    let finite_ms = |ms: f64| -> Option<u64> {
+        if ms.is_finite() && (0.0..=MAX_TTML_MS).contains(&ms) {
+            Some(ms.round() as u64)
+        } else {
+            None
+        }
+    };
+
     let s = raw.trim();
     if let Some(ms_str) = s.strip_suffix("ms") {
-        return ms_str.trim().parse::<f64>().ok().map(|v| v.max(0.0).round() as u64);
+        let v = ms_str.trim().parse::<f64>().ok()?;
+        return finite_ms(v);
     }
     if let Some(s_str) = s.strip_suffix('s') {
-        return s_str
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|v| (v.max(0.0) * 1000.0).round() as u64);
+        let v = s_str.trim().parse::<f64>().ok()?;
+        return finite_ms(v * 1000.0);
     }
     if let Some(m_str) = s.strip_suffix('m') {
-        return m_str
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|v| (v.max(0.0) * 60_000.0).round() as u64);
+        let v = m_str.trim().parse::<f64>().ok()?;
+        return finite_ms(v * 60_000.0);
     }
     if let Some(h_str) = s.strip_suffix('h') {
-        return h_str
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|v| (v.max(0.0) * 3_600_000.0).round() as u64);
+        let v = h_str.trim().parse::<f64>().ok()?;
+        return finite_ms(v * 3_600_000.0);
     }
     let parts: Vec<&str> = s.split(':').collect();
     match parts.len() {
@@ -3803,13 +3806,22 @@ fn parse_ttml_time(raw: &str) -> Option<u64> {
             let h: u64 = parts[0].parse().ok()?;
             let m: u64 = parts[1].parse().ok()?;
             let sec: f64 = parts[2].parse().ok()?;
-            Some(h * 3_600_000 + m * 60_000 + (sec.max(0.0) * 1000.0).round() as u64)
+            let sec_ms = finite_ms(sec * 1000.0)?;
+            let total = h
+                .checked_mul(3_600_000)?
+                .checked_add(m.checked_mul(60_000)?)?
+                .checked_add(sec_ms)?;
+            if total <= MAX_TTML_MS as u64 {
+                Some(total)
+            } else {
+                None
+            }
         }
-        2 => parse_timestamp_ms(s),
-        1 => s
-            .parse::<f64>()
-            .ok()
-            .map(|v| (v.max(0.0) * 1000.0).round() as u64),
+        2 => parse_timestamp_ms(s).filter(|&ms| ms <= MAX_TTML_MS as u64),
+        1 => {
+            let v = s.parse::<f64>().ok()?;
+            finite_ms(v * 1000.0)
+        }
         _ => None,
     }
 }
@@ -4570,5 +4582,19 @@ mod tests {
 
         let queen = sample_track("Bohemian Rhapsody", "Queen", "A Night at the Opera", 354_000);
         assert!(unison_candidate_matches_track(&queen, "Bohemian Rhapsody", "Queen - Topic", "Bohemian Rhapsody", Some(354.0)));
+    }
+
+    #[test]
+    fn test_parse_ttml_time_rejects_non_finite_negative_and_overflow() {
+        assert_eq!(parse_ttml_time("NaN"), None);
+        assert_eq!(parse_ttml_time("NaNs"), None);
+        assert_eq!(parse_ttml_time("NaNms"), None);
+        assert_eq!(parse_ttml_time("inf"), None);
+        assert_eq!(parse_ttml_time("-1.5s"), None);
+        assert_eq!(parse_ttml_time("1e300"), None);
+        assert_eq!(parse_ttml_time("99999999999999:00:00"), None);
+        assert_eq!(parse_ttml_time("01:02:03.456"), Some(3_723_456));
+        assert_eq!(parse_ttml_time("1.5m"), Some(90_000));
+        assert_eq!(parse_ttml_time("0.5h"), Some(1_800_000));
     }
 }

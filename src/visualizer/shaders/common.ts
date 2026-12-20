@@ -80,10 +80,14 @@ vec3 safePow3(vec3 x, float p) {
     return pow(max(x, vec3(1e-5)), vec3(p));
 }
 
-// Aspect-correct coordinates around the focal center, shifted by the lyrics safe zone
+// Aspect-correct coordinates around the focal center, shifted by the lyrics safe zone.
+// In portrait viewports (aspect < 1), gently widen framing so radial/horizontal scenes
+// stay balanced instead of cropping at the left and right edges.
 vec2 focalSpace(vec2 uv, float shift) {
     vec2 focal = vec2(0.5) + u_safe_zone.xy * shift;
-    return (uv - focal) * vec2(u_resolution.x * u_resolution.w, 1.0);
+    float aspect = u_resolution.x * u_resolution.w;
+    float portraitZoom = aspect < 1.0 ? mix(1.0, 1.0 / max(aspect, 0.5), 0.65) : 1.0;
+    return (uv - focal) * vec2(aspect, 1.0) * portraitZoom;
 }
 
 // ANGLE D3D11-safe constant-indexed accessor for u_bark32[8] (32 floats)

@@ -443,6 +443,7 @@ export const DiscoverView: React.FC = () => {
       {/* FEATURED ALBUM ROW + 3-ITEM SWITCHER */}
       {activeFeatured && (
         <section
+          className={alternateFeatured.length > 0 ? 'synapse-featured-split' : undefined}
           style={{
             display: 'grid',
             gridTemplateColumns:
@@ -455,7 +456,7 @@ export const DiscoverView: React.FC = () => {
         >
           {/* Lead Featured Album */}
           <div
-            className="print-plate print-plate--offset"
+            className="print-plate print-plate--offset synapse-featured-card"
             style={{
               padding: 18,
               display: 'grid',
@@ -465,6 +466,7 @@ export const DiscoverView: React.FC = () => {
             }}
           >
             <div
+              className="synapse-featured-art"
               onClick={() => openAlbum(activeFeatured.id, activeFeatured.title)}
               style={{ width: 200, height: 200, cursor: 'pointer', flexShrink: 0 }}
             >
@@ -607,7 +609,7 @@ export const DiscoverView: React.FC = () => {
           {/* 3-Item Alternate Featured Switcher */}
           {alternateFeatured.length > 0 && (
             <div
-              className="print-plate"
+              className="print-plate synapse-featured-alternates"
               style={{
                 border: '1px solid var(--border-strong)',
                 display: 'flex',

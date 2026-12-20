@@ -268,7 +268,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
     >
       {/* PLAYLIST HEADER */}
       <section
-        className="print-plate print-plate--offset"
+        className="print-plate print-plate--offset synapse-playlist-hero"
         style={{
           padding: 22,
           display: 'grid',
@@ -277,7 +277,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
           alignItems: 'center',
         }}
       >
-        <div style={{ width: 196, height: 196, flexShrink: 0 }}>
+        <div className="synapse-playlist-hero-art" style={{ width: 196, height: 196, flexShrink: 0 }}>
           {coverUrl ? (
             <ArtworkPlate
               url={coverUrl}

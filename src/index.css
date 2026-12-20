@@ -634,6 +634,8 @@ body,
   overflow-x: hidden;
   position: relative;
   z-index: 2;
+  container-type: inline-size;
+  container-name: synapse-main;
 }
 
 .synapse-transport {
@@ -2162,4 +2164,181 @@ html[data-perf='low'] .stage-caption-btn--float {
 
 html[data-perf='low'] .led-live {
   animation: none;
+}
+
+/* ============================================================================
+   VERTICAL MONITOR & NARROW VIEWPORT ADAPTIVE SHELL
+   Landscape windows (>= 10/11 aspect and > 960px wide) stay completely untouched.
+   ============================================================================ */
+
+/* Nous OS portrait / narrow stack: full-width browsing window on top, docked console below */
+@media (max-aspect-ratio: 10/11), (max-width: 960px) {
+  .nous-desktop {
+    flex-direction: column-reverse;
+  }
+
+  .nous-main-window {
+    width: 100%;
+    min-height: 0;
+  }
+
+  .nous-sidebar {
+    width: 100%;
+    flex: 0 0 296px;
+    height: 296px;
+    flex-direction: row;
+  }
+
+  .nous-now-playing {
+    flex: 0 0 clamp(320px, 38%, 384px) !important;
+    height: 100%;
+  }
+
+  .nous-queue-window {
+    flex: 1 1 0% !important;
+    min-width: 0;
+    height: 100%;
+  }
+}
+
+.nous-narrow-queue-btn {
+  display: none;
+}
+
+@media (max-width: 759px) {
+  .nous-narrow-queue-btn {
+    display: inline-flex;
+  }
+
+  .nous-sidebar {
+    flex: 0 0 auto;
+    height: auto;
+    flex-direction: column;
+  }
+
+  .nous-now-playing {
+    flex: 0 0 auto !important;
+    width: 100%;
+    height: auto;
+  }
+
+  .nous-queue-window {
+    display: none !important;
+  }
+}
+
+/* Keep the single-row TitleBar crisp down to 640px wide */
+.cmp-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+}
+.cmp-entry__btn {
+  width: 28px;
+  height: 100%;
+  max-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  opacity: 0.85;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.cmp-entry__btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+@media (max-width: 860px) {
+  .synapse-titlebar-brand-text {
+    display: none;
+  }
+  .synapse-titlebar-vis-key {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .synapse-titlebar-vis-label {
+    display: none;
+  }
+}
+
+/* Container-responsive views inside .synapse-main */
+@container synapse-main (max-width: 1080px) {
+  .synapse-featured-split {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .synapse-featured-alternates {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .synapse-featured-alternates > div {
+    border-bottom: none !important;
+    border-right: 1px solid var(--border-hairline);
+  }
+
+  .synapse-featured-alternates > div:last-child {
+    border-right: none;
+  }
+}
+
+@container synapse-main (max-width: 760px) {
+  .synapse-detail-hero {
+    grid-template-columns: 168px minmax(0, 1fr) !important;
+    gap: 18px !important;
+  }
+
+  .synapse-detail-hero-art {
+    width: 168px !important;
+    height: 168px !important;
+  }
+
+  .synapse-detail-hero-art > * {
+    width: 100% !important;
+    height: 100% !important;
+  }
+
+  .synapse-artist-track-row {
+    grid-template-columns: 32px 38px minmax(0, 1fr) 52px 124px !important;
+  }
+
+  .synapse-artist-track-album {
+    display: none !important;
+  }
+}
+
+@container synapse-main (max-width: 620px) {
+  .synapse-featured-card,
+  .synapse-detail-hero,
+  .synapse-artist-hero,
+  .synapse-playlist-hero {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 16px !important;
+  }
+
+  .synapse-featured-art,
+  .synapse-detail-hero-art,
+  .synapse-artist-hero-art,
+  .synapse-playlist-hero-art {
+    width: 160px !important;
+    height: 160px !important;
+  }
+
+  .synapse-featured-alternates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .synapse-featured-alternates > div {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline) !important;
+  }
+
+  .synapse-featured-alternates > div:last-child {
+    border-bottom: none !important;
+  }
 }

@@ -23,7 +23,7 @@
         "title": "SYNAPSE",
         "width": 1440,
         "height": 900,
-        "minWidth": 1024,
+        "minWidth": 640,
         "minHeight": 680,
         "decorations": false,
         "transparent": false,

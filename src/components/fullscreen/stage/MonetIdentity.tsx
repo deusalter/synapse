@@ -118,9 +118,11 @@ export const MonetIdentityOverlay: React.FC<{
   currentTrack: Track;
   hasLyrics: boolean;
   compact: boolean;
+  portrait?: boolean;
+  portraitMetrics?: { heroTop: number; heroCover: number; posterCover: number };
   reduceMotion: boolean;
   spread: { inset: number; identityW: number; cornerInset: number; cornerCover: number };
-}> = ({ currentTrack: track, hasLyrics, compact, reduceMotion, spread }) => {
+}> = ({ currentTrack: track, hasLyrics, compact, portrait = false, portraitMetrics, reduceMotion, spread }) => {
   const albumMeta = [track.albumTitle || null, track.releaseYear ? String(track.releaseYear) : null]
     .filter(Boolean)
     .join(' · ');
@@ -145,8 +147,90 @@ export const MonetIdentityOverlay: React.FC<{
       : `${hasLyrics && !compact ? 'synapse-monet-glide-in' : 'synapse-monet-rise-in'} ${SETTLE_T.identityMs}ms ` +
         `${STAGE_EASE} ${SETTLE_T.identityDelayMs}ms both`;
 
+  if (portrait && hasLyrics) {
+    // True vertical monitor: Concert Poster / Listening Altar — centered hero sleeve in the
+    // upper zone with editorial typography directly beneath, clear of the lower lyric reading window.
+    const size = portraitMetrics?.heroCover ?? 280;
+    const top = portraitMetrics?.heroTop ?? 48;
+    return (
+      <div aria-label="Now Playing" className="fs-monet fs-monet--portrait-hero" style={{ top }}>
+        <div
+          key={track.id}
+          className="synapse-monet-plate fs-monet-portrait-card"
+          style={{ animation }}
+        >
+          <div style={{ width: size }}>
+            <MonetCover track={track} size={size} className="fs-monet-cover--side" progressH={3} />
+            <MonetClock split fontSize={11} marginTop={7} />
+          </div>
+          <div className="fs-monet-portrait-text">
+            <h1
+              className="fs-monet-title fs-monet-portrait-title"
+              style={{ fontSize: clampRound(22, 36, size * 0.105), lineHeight: 1.08 }}
+            >
+              {track.title}
+            </h1>
+            <div
+              className="fs-monet-artist fs-ellip"
+              style={{ fontSize: clampRound(16, 23, size * 0.068) }}
+            >
+              {track.artistName}
+            </div>
+            {albumMeta && (
+              <div className="fs-monet-meta font-mono fs-ellip" style={{ fontSize: 10.5, marginTop: 2 }}>
+                {albumMeta}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (portrait && !hasLyrics) {
+    // Vertical monitor without lyrics: full-bleed gallery poster centerpiece.
+    const size = portraitMetrics?.posterCover ?? 380;
+    return (
+      <div aria-label="Now Playing" className="fs-monet fs-monet--portrait-poster">
+        <div
+          aria-hidden="true"
+          className="fs-monet-poster-pool"
+        />
+        <div
+          key={track.id}
+          className="synapse-monet-plate fs-monet-portrait-card fs-monet-portrait-card--poster"
+          style={{ animation }}
+        >
+          <div style={{ width: size }}>
+            <MonetCover track={track} size={size} className="fs-monet-cover--side" progressH={3} />
+            <MonetClock split fontSize={11.5} marginTop={10} />
+          </div>
+          <div className="fs-monet-portrait-text" style={{ maxWidth: Math.min(size + 140, 620) }}>
+            <h1
+              className="fs-monet-title fs-monet-portrait-title"
+              style={{ fontSize: clampRound(28, 48, size * 0.1), lineHeight: 1.06 }}
+            >
+              {track.title}
+            </h1>
+            <div
+              className="fs-monet-artist fs-ellip"
+              style={{ fontSize: clampRound(19, 28, size * 0.062) }}
+            >
+              {track.artistName}
+            </div>
+            {albumMeta && (
+              <div className="fs-monet-meta font-mono fs-ellip" style={{ fontSize: 11.5, marginTop: 6 }}>
+                {albumMeta}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (hasLyrics && compact) {
-    // Narrow window / vertical monitor: a top banner, clear of the lyrics below.
+    // Narrow landscape window: a compact top banner, clear of the lyrics below.
     return (
       <div aria-label="Now Playing" className="fs-monet fs-monet--banner">
         <div key={track.id} className="synapse-monet-plate fs-monet-banner" style={{ animation }}>

@@ -637,7 +637,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
 
   return (
     <section
-      className="print-plate"
+      className="print-plate nous-queue-window"
       aria-label="Up Next Queue"
       style={{
         flex: 1,
@@ -1056,7 +1056,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
     <aside className="nous-sidebar" aria-label="Now Playing and Up Next">
       {/* ==================== WINDOW 1: NOW PLAYING ==================== */}
       <section
-        className="print-plate"
+        className="print-plate nous-now-playing"
         aria-label="Now Playing"
         style={{
           display: 'flex',
@@ -1073,6 +1073,14 @@ export const SpatialSidebar: React.FC = React.memo(() => {
             <span>NOW PLAYING</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <button
+              type="button"
+              className="os-gadget-btn nous-narrow-queue-btn"
+              onClick={() => useNavigationStore.getState().toggleQueueDrawer()}
+              title="Open Up Next Queue (Q)"
+            >
+              <span>QUEUE</span>
+            </button>
             <QualityBadge
               className="font-mono"
               style={NOUS_QUALITY_STYLE}

@@ -85,6 +85,51 @@
   }
 }
 
+/* Portrait / vertical monitors: dock Up Next as a wide bottom sheet instead of a 404px side slab */
+@media (max-aspect-ratio: 10/11) {
+  .qd-drawer {
+    left: 0;
+    right: 0;
+    top: auto !important;
+    width: 100%;
+    max-width: none;
+    height: min(56vh, 720px);
+    border-left: none;
+    border-top: 1px solid var(--qd-line);
+    box-shadow:
+      0 -24px 64px rgba(0, 0, 0, 0.48),
+      0 -1px 0 color-mix(in srgb, var(--qd-glow) 34%, transparent);
+  }
+  .qd-drawer.synapse-drawer-enter {
+    animation: qd-sheet-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .qd-drawer.synapse-drawer-exit {
+    animation: qd-sheet-exit 160ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+}
+
+@keyframes qd-sheet-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes qd-sheet-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0);
+  }
+}
+
 /* Ambience --------------------------------------------------------------- */
 .qd-amb {
   position: absolute;

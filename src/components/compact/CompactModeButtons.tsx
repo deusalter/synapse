@@ -1,9 +1,11 @@
 import React from 'react';
-import { MicVocal, PictureInPicture2 } from 'lucide-react';
+import { MicVocal, PictureInPicture2, Rows3 } from 'lucide-react';
+import { useNavigationStore } from '../../stores/navigationStore';
 import { useCompactMode } from './compactMode';
 
 /**
- * Lightweight titlebar trigger buttons for Compact Modes (Lyrics Window / Mini Player).
+ * Lightweight titlebar trigger buttons for Compact Modes (Lyrics Window / Mini Player)
+ * and the 3-tier Vertical Companion mode (Art + Lyrics + Queue for vertical monitors).
  * Split out of CompactPlayer.tsx so TitleBar never defeats CompactPlayer's lazy chunk.
  */
 export const CompactModeButtons: React.FC<{ height: number; ink: string; className?: string }> = ({
@@ -12,6 +14,16 @@ export const CompactModeButtons: React.FC<{ height: number; ink: string; classNa
   className,
 }) => (
   <div className={`cmp-entry ${className ?? ''}`} data-no-drag="true" style={{ height }}>
+    <button
+      type="button"
+      className="cmp-entry__btn"
+      style={{ color: ink }}
+      aria-label="Vertical companion"
+      title="Vertical companion (Art + Lyrics + Queue)"
+      onClick={() => useNavigationStore.getState().openPortraitCompanion()}
+    >
+      <Rows3 size={13} strokeWidth={2} />
+    </button>
     <button
       type="button"
       className="cmp-entry__btn"

@@ -2389,7 +2389,7 @@ export const TransportChassis: React.FC = React.memo(() => {
             >
               {currentTrack ? currentTrack.title : 'Deck Idle'}
             </button>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 2 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 2, minWidth: 0 }}>
               <span
                 style={{
                   fontSize: 11.5,
@@ -2397,24 +2397,30 @@ export const TransportChassis: React.FC = React.memo(() => {
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
+                  minWidth: 0,
                 }}
               >
                 {currentTrack ? currentTrack.artistName : 'Drop a record'}
               </span>
               {currentTrack && (
-                <QualityBadge
-                  className="font-pixel"
-                  style={RISO_QUALITY_STYLE}
-                  errorStyle={RISO_QUALITY_ERROR_STYLE}
-                  placement="up"
-                  align="left"
-                />
+                <span className="synapse-transport-aux" style={{ display: 'contents' }}>
+                  <QualityBadge
+                    className="font-pixel"
+                    style={RISO_QUALITY_STYLE}
+                    errorStyle={RISO_QUALITY_ERROR_STYLE}
+                    placement="up"
+                    align="left"
+                  />
+                </span>
               )}
             </div>
           </div>
 
           {currentTrack && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+            <div
+              className="synapse-transport-label"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}
+            >
               <button
                 type="button"
                 onClick={() => void toggleFavoriteTrack(currentTrack)}
@@ -2445,7 +2451,7 @@ export const TransportChassis: React.FC = React.memo(() => {
         </div>
 
         {/* Center: Bold Acid-Yellow Play Key + Fluorescent-Pink / Acid-Yellow Progress Track */}
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <div className="synapse-transport-center" style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <button
               type="button"

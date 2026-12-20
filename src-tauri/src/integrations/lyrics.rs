@@ -2613,10 +2613,10 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
             .is_some_and(|r| r.eq_ignore_ascii_case("x-bg"));
 
         // Split nested `<span ttm:role="x-bg|x-roman|x-translation">` blocks cleanly out of lead XML
-        // (including inside top-level `<p ttm:role="x-bg">` so inline annotations never leak into text)
-        let (lead_xml, raw_bg_blocks, inline_roman, inline_trans) =
+        // (including inside top-level `<p ttm:role="x-bg">` so inline annotations never leak into text
+        // and redundant nested `x-bg` spans are still emitted as background lines)
+        let (lead_xml, bg_blocks, inline_roman, inline_trans) =
             split_ttml_auxiliary_blocks(inner);
-        let bg_blocks = if p_is_bg { Vec::new() } else { raw_bg_blocks };
 
         let mut syllables = Vec::new();
         collect_ttml_spans(&lead_xml, &mut syllables);
@@ -3768,7 +3768,9 @@ fn parse_timestamp_ms(s: &str) -> Option<u64> {
         }
     };
 
-    Some(mins * 60_000 + secs * 1_000 + frac_ms)
+    mins.checked_mul(60_000)?
+        .checked_add(secs.checked_mul(1_000)?)?
+        .checked_add(frac_ms)
 }
 
 /// Parses TTML clock time (`HH:MM:SS.mmm`, `MM:SS.mmm`, `SS.mmm`, `12.34s`, `1234ms`, `1.5m`, `0.5h`).
@@ -4593,8 +4595,23 @@ mod tests {
         assert_eq!(parse_ttml_time("-1.5s"), None);
         assert_eq!(parse_ttml_time("1e300"), None);
         assert_eq!(parse_ttml_time("99999999999999:00:00"), None);
+        assert_eq!(parse_ttml_time("999999999999999:00"), None);
+        assert_eq!(parse_ttml_time("0:99999999999999999"), None);
         assert_eq!(parse_ttml_time("01:02:03.456"), Some(3_723_456));
         assert_eq!(parse_ttml_time("1.5m"), Some(90_000));
         assert_eq!(parse_ttml_time("0.5h"), Some(1_800_000));
+    }
+
+    #[test]
+    fn test_redundant_nested_xbg_inside_xbg_paragraph_is_preserved() {
+        let ttml = r#"<tt><body><div>
+          <p begin="10.000" end="12.000" ttm:role="x-bg">
+            <span ttm:role="x-bg"><span begin="10.000" end="12.000">(ooh)</span></span>
+          </p>
+        </div></body></tt>"#;
+        let lines = parse_ttml(ttml);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].is_background);
+        assert_eq!(lines[0].text, "(ooh)");
     }
 }

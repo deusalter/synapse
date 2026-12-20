@@ -1349,6 +1349,7 @@ mod tests {
             language: None,
             lines,
             plain_text: None,
+            attribution: None,
         };
 
         let rep = align_document_with_audio_file(&mut doc, &wav_path);

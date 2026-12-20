@@ -16,11 +16,13 @@ import {
 import { usePlayerStore } from '../../stores/playerStore';
 import { useArtworkPalette } from '../../hooks/useArtworkPalette';
 import { beginWindowDrag, isWindowDragTarget } from '../../services/windowDrag';
+import { openExternalUrl } from '../../services/bridge';
 import { AudioPulse } from './AudioPulse';
 import { findActiveLineIndex, miniLyricPair } from './compactGeometry';
 import { useCompactMode } from './compactMode';
 import { formatClock, usePlaybackClock, useLyricTick } from './useCompactPlayback';
 import { useEffectiveLyricOffset } from '../fullscreen/lyrics/lyricSync';
+import { formatSourceName, isSafeAttributionUrl } from '../fullscreen/lyrics/lyricSource';
 import './compact.css';
 
 /* ------------------------------------------------------------------ shared */
@@ -349,7 +351,63 @@ export const LyricsWindow: React.FC = () => {
       </div>
       <footer className="cmp-lyrics__foot" onMouseDown={onDragSurface}>
         <Transport size={15} />
-        {lyrics && lyrics.source !== 'none' && <span className="cmp-lyrics__source">{lyrics.source}</span>}
+        {lyrics && lyrics.source !== 'none' && (
+          <span className="cmp-lyrics__source" data-no-drag="true" onMouseDown={(e) => e.stopPropagation()}>
+            {lyrics.attribution ? (
+              <>
+                {isSafeAttributionUrl(lyrics.attribution.providerUrl) ? (
+                  <button
+                    type="button"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      font: 'inherit',
+                      color: 'inherit',
+                      textDecoration: 'underline',
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => {
+                      void openExternalUrl(lyrics.attribution!.providerUrl!);
+                    }}
+                  >
+                    Lyrics from {lyrics.attribution.providerName}
+                  </button>
+                ) : (
+                  <span>Lyrics from {lyrics.attribution.providerName}</span>
+                )}
+                {lyrics.attribution.submitterName && (
+                  <>
+                    {' · '}
+                    {isSafeAttributionUrl(lyrics.attribution.submitterUrl) ? (
+                      <button
+                        type="button"
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          font: 'inherit',
+                          color: 'inherit',
+                          textDecoration: 'underline',
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => {
+                          void openExternalUrl(lyrics.attribution!.submitterUrl!);
+                        }}
+                      >
+                        {lyrics.attribution.submitterName}
+                      </button>
+                    ) : (
+                      <span>{lyrics.attribution.submitterName}</span>
+                    )}
+                  </>
+                )}
+              </>
+            ) : (
+              formatSourceName(lyrics.source)
+            )}
+          </span>
+        )}
       </footer>
       <Progress />
     </section>

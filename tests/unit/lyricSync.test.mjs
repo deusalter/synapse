@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { PlaybackClock } from '../../src/services/playbackClock.ts';
 import { SeekReconciler } from '../../src/services/seekReconcile.ts';
 import { buildTimeline } from '../../src/components/fullscreen/lyricTimeline.ts';
+import { formatSourceCaption, formatSourceName, isSafeAttributionUrl } from '../../src/components/fullscreen/lyrics/lyricSource.ts';
 
 test('PlaybackClock corrects negative drift monotonically without snapping backwards', () => {
   const clock = new PlaybackClock();
@@ -204,4 +205,75 @@ test('PlaybackClock handles gapless track handoff without jumping ahead when fre
   );
   // Must start at 0ms (not +200ms!)
   assert.equal(clock.sample(5205), 0);
+});
+
+test('buildTimeline groups Better Lyrics multi-syllable TTML spans into intact word boxes without spurious spaces', () => {
+  const lines = [
+    {
+      startMs: 3725,
+      endMs: 6373,
+      text: 'Is this just fantasy?',
+      translation: null,
+      romanization: null,
+      isBackground: false,
+      syllables: [
+        { startMs: 3725, endMs: 4140, text: 'Is ' },
+        { startMs: 4140, endMs: 4526, text: 'this ' },
+        { startMs: 4526, endMs: 4891, text: 'just ' },
+        { startMs: 4891, endMs: 5274, text: 'fan' },
+        { startMs: 5274, endMs: 5527, text: 'ta' },
+        { startMs: 5527, endMs: 6373, text: 'sy?' },
+      ],
+    },
+    {
+      startMs: 25052,
+      endMs: 28418,
+      text: '(Ooh, poor)',
+      translation: null,
+      romanization: null,
+      isBackground: true,
+      syllables: [
+        { startMs: 25052, endMs: 27549, text: '(Ooh, ' },
+        { startMs: 27549, endMs: 28418, text: 'poor)' },
+      ],
+    },
+  ];
+
+  const timeline = buildTimeline(lines);
+  assert.equal(timeline.length, 2);
+  assert.equal(timeline[0].realWords, true);
+  assert.equal(timeline[0].groups.length, 4, '4 words: Is / this / just / fantasy?');
+  assert.deepEqual(
+    timeline[0].groups[3].syllables.map((s) => s.text),
+    ['fan', 'ta', 'sy?']
+  );
+  assert.equal(timeline[0].groups[3].spaceBefore, true);
+  assert.equal(timeline[0].groups[0].spaceBefore, false);
+  assert.equal(timeline[1].groups.length, 2);
+  assert.equal(timeline[1].groups[0].syllables[0].long, true, '2.5s held note flagged as long');
+});
+
+test('formatSourceCaption, formatSourceName, and isSafeAttributionUrl support Better Lyrics and Unison provenance', () => {
+  assert.equal(formatSourceName('betterlyrics'), 'Better Lyrics');
+  assert.equal(formatSourceName('unison'), 'Unison');
+  assert.equal(formatSourceName('lrclib'), 'LRCLIB');
+  assert.equal(formatSourceName('netease'), 'NetEase');
+  assert.equal(formatSourceName('local'), 'Local');
+  assert.equal(formatSourceName('none'), 'Archive');
+  assert.equal(
+    formatSourceCaption({ source: 'betterlyrics', hasWordSync: true, hasLineSync: true }),
+    'Word-Sync · Better Lyrics'
+  );
+  assert.equal(
+    formatSourceCaption({ source: 'unison', hasWordSync: true, hasLineSync: true }),
+    'Word-Sync · Unison'
+  );
+  assert.equal(
+    formatSourceCaption({ source: 'unison', hasWordSync: false, hasLineSync: true }),
+    'Synced · Unison'
+  );
+  assert.equal(isSafeAttributionUrl('https://unison.betterlyrics.org/song/BSTsnWoslP4'), true);
+  assert.equal(isSafeAttributionUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeAttributionUrl('http://insecure.example.com'), false);
+  assert.equal(isSafeAttributionUrl(null), false);
 });

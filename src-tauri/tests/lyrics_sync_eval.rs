@@ -715,6 +715,7 @@ fn run_backend_lyrics_sync_eval() {
             language: None,
             lines: parse_lrc(tgt_lrc_raw),
             plain_text: None,
+            attribution: None,
         };
         let src_doc = LyricsDocument {
             track_id: "r1".into(),
@@ -725,6 +726,7 @@ fn run_backend_lyrics_sync_eval() {
             language: None,
             lines: parse_yrc(src_yrc_raw),
             plain_text: None,
+            attribution: None,
         };
         let adopted_a = adopt_aligned_word_timing(&mut tgt_doc, &src_doc);
         let ok_a = adopted_a == 4
@@ -779,6 +781,7 @@ fn run_backend_lyrics_sync_eval() {
             language: None,
             lines: drift_tgt_lines,
             plain_text: None,
+            attribution: None,
         };
         let drift_src = LyricsDocument {
             track_id: "r2".into(),
@@ -789,6 +792,7 @@ fn run_backend_lyrics_sync_eval() {
             language: None,
             lines: parse_yrc(&drift_src_yrc),
             plain_text: None,
+            attribution: None,
         };
         let adopted_b = adopt_aligned_word_timing(&mut drift_tgt, &drift_src);
         let max_line_syl_err = drift_tgt
@@ -839,6 +843,7 @@ fn run_backend_lyrics_sync_eval() {
             language: None,
             lines: q_tgt_lines,
             plain_text: None,
+            attribution: None,
         };
         let q_src = LyricsDocument {
             track_id: "r3".into(),
@@ -849,6 +854,7 @@ fn run_backend_lyrics_sync_eval() {
             language: None,
             lines: parse_yrc(&q_src_yrc),
             plain_text: None,
+            attribution: None,
         };
         let adopted_c = adopt_aligned_word_timing(&mut q_tgt, &q_src);
         let q_err_after: f64 = q_tgt
@@ -888,6 +894,7 @@ fn run_backend_lyrics_sync_eval() {
             language: None,
             lines: parse_lrc(bad_lrc),
             plain_text: None,
+            attribution: None,
         };
         let bad_src = LyricsDocument {
             track_id: "r4".into(),
@@ -898,6 +905,7 @@ fn run_backend_lyrics_sync_eval() {
             language: None,
             lines: parse_yrc(bad_yrc),
             plain_text: None,
+            attribution: None,
         };
         if adopt_aligned_word_timing(&mut bad_tgt, &bad_src) == 0 && !bad_tgt.has_word_sync {
             recon_pass += 1;

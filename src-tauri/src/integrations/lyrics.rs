@@ -1,31 +1,85 @@
 use crate::db::Database;
-use crate::models::{LyricLine, LyricSyllable, LyricsDocument, ProviderKind, Track};
+use crate::models::{LyricLine, LyricSyllable, LyricsAttribution, LyricsDocument, ProviderKind, Track};
 use lofty::prelude::{Accessor, ItemKey, TaggedFileExt};
 use pinyin::ToPinyin;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 use wana_kana::ConvertJapanese;
 
 static ALIGN_SEMAPHORE: Semaphore = Semaphore::const_new(1);
 static ACTIVE_ALIGN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+static BETTER_LYRICS_COOLDOWN: ProviderCooldown = ProviderCooldown::new();
+static UNISON_COOLDOWN: ProviderCooldown = ProviderCooldown::new();
 
 const LRCLIB_USER_AGENT: &str = "SYNAPSE/0.1.0 (https://synapse.local)";
+const BETTER_LYRICS_USER_AGENT: &str = "SYNAPSE/0.1.0 (https://synapse.local)";
 const NETEASE_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+const BETTER_LYRICS_API_BASE: &str = "https://lyrics-api.boidu.dev";
+const UNISON_API_BASE: &str = "https://unison.betterlyrics.org";
+const BETTER_LYRICS_REQUEST_TIMEOUT_MS: u64 = 2_500;
+const UNISON_REQUEST_TIMEOUT_MS: u64 = 2_000;
+const BETTER_LYRICS_WATERFALL_TIMEOUT_MS: u64 = 3_800;
+const BETTER_LYRICS_DEFAULT_COOLDOWN_SECS: u64 = 60;
+const BETTER_LYRICS_MIN_COOLDOWN_SECS: u64 = 15;
+const BETTER_LYRICS_MAX_COOLDOWN_SECS: u64 = 300;
+const NO_LYRICS_SENTINEL: &str = "__NO_LYRICS__";
+
+/// Lock-free per-provider rate-limit cooldown guard (Unix epoch seconds).
+pub struct ProviderCooldown {
+    until_epoch_secs: AtomicU64,
+}
+
+impl ProviderCooldown {
+    pub const fn new() -> Self {
+        Self {
+            until_epoch_secs: AtomicU64::new(0),
+        }
+    }
+
+    pub fn is_cooling_down(&self) -> bool {
+        let until = self.until_epoch_secs.load(Ordering::Relaxed);
+        until > 0 && now_epoch_secs() < until
+    }
+
+    pub fn set_cooldown_secs(&self, secs: u64) {
+        let clamped = secs.clamp(BETTER_LYRICS_MIN_COOLDOWN_SECS, BETTER_LYRICS_MAX_COOLDOWN_SECS);
+        let target = now_epoch_secs().saturating_add(clamped);
+        self.until_epoch_secs.fetch_max(target, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn clear(&self) {
+        self.until_epoch_secs.store(0, Ordering::Relaxed);
+    }
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 /// Multi-source synchronized lyrics waterfall with SQLite caching, word-by-word timing,
 /// translations, and script-aware CJK romanization fallback.
 ///
 /// Waterfall order:
-/// 1. SQLite cache (`lyrics_cache`)
-/// 2. Local sidecar `.lrc` / `.ttml` + embedded tags via `lofty`
-/// 3. For non-NetEase tracks: LRCLIB first (exact album + duration match to Spotify/Western masters),
-///    falling back to NetEase only if LRCLIB has no synced lyrics.
-///    For NetEase tracks: NetEase first (direct song ID match), falling back to LRCLIB.
+/// 1. SQLite cache (`lyrics_cache`, keyed by `lyrics:v5:...`)
+/// 2. Local sidecar `.ttml` / `.lrc` + embedded tags via `lofty`
+/// 3. For NetEase tracks: NetEase first (direct song ID match), falling back concurrently
+///    to Better Lyrics / Unison and LRCLIB.
+/// 4. For Spotify / Local / Deezer / MusicBrainz tracks: concurrent lookup across
+///    Better Lyrics (`lyrics-api.boidu.dev` keyless cache -> `unison.betterlyrics.org`),
+///    LRCLIB, and NetEase, preferring validated syllable-synced TTML, then LRCLIB (+ aligned
+///    NetEase YRC word timing), then synced Better Lyrics / Unison / NetEase, then plain text.
 pub async fn fetch_lyrics(
     db: &Database,
     client: &reqwest::Client,
@@ -55,23 +109,42 @@ pub async fn fetch_lyrics(
 
     // 2. Provider-appropriate waterfall:
     //    - NetEase tracks have an exact song ID on NetEase, so query NetEase first.
-    //    - Spotify / Local / Deezer / MusicBrainz tracks match LRCLIB's exact album+duration
-    //      database far more accurately (avoiding NetEase regional offsets & Chinese credits/translations).
+    //    - All other tracks query Better Lyrics/Unison, LRCLIB, and NetEase concurrently
+    //      so syllable-synced TTML never adds latency on top of LRCLIB/NetEase.
     if track.provider == ProviderKind::Netease {
         if let Some(mut doc) = fetch_netease_lyrics(client, track).await {
             finalize_document(&mut doc);
             db.set_cached_lyrics(&cache_key, &doc);
             return doc;
         }
-        if let Some(mut doc) = fetch_lrclib_lyrics(client, track).await {
+        let (better_doc, lrc_doc) = tokio::join!(
+            async {
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(BETTER_LYRICS_WATERFALL_TIMEOUT_MS),
+                    fetch_better_lyrics_chain(client, track),
+                )
+                .await
+                .ok()
+                .flatten()
+            },
+            fetch_lrclib_lyrics(client, track),
+        );
+        if let Some(mut doc) = resolve_waterfall_candidates(track, better_doc, lrc_doc, None) {
             finalize_document(&mut doc);
             db.set_cached_lyrics(&cache_key, &doc);
             return doc;
         }
     } else {
-        // Query both concurrently so the NetEase lookup never adds latency on top of LRCLIB.
-        // NetEase is capped so an unreachable region can't stall lyrics for long.
-        let (lrc_doc, netease_doc) = tokio::join!(
+        let (better_doc, lrc_doc, netease_doc) = tokio::join!(
+            async {
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(BETTER_LYRICS_WATERFALL_TIMEOUT_MS),
+                    fetch_better_lyrics_chain(client, track),
+                )
+                .await
+                .ok()
+                .flatten()
+            },
             fetch_lrclib_lyrics(client, track),
             async {
                 tokio::time::timeout(
@@ -84,36 +157,9 @@ pub async fn fetch_lyrics(
             }
         );
 
-        if let Some(mut doc) = lrc_doc.clone() {
-            if doc.has_line_sync && !doc.has_word_sync && !doc.is_instrumental {
-                // LRCLIB only carries line timing. Borrow real word-by-word timing from
-                // NetEase YRC when (and only when) its lines line up with LRCLIB's master.
-                if let Some(netease_doc) = netease_doc.as_ref() {
-                    adopt_aligned_word_timing(&mut doc, netease_doc);
-                }
-            }
-            if doc.is_instrumental || doc.has_line_sync || doc.has_word_sync {
-                finalize_document(&mut doc);
-                db.set_cached_lyrics(&cache_key, &doc);
-                return doc;
-            }
-        }
-
-        // Fall back to NetEase only if LRCLIB had no synced lyrics
-        let mut netease_plain_fallback: Option<LyricsDocument> = None;
-        if let Some(mut doc) = netease_doc {
-            if doc.has_line_sync || doc.has_word_sync || doc.is_instrumental {
-                finalize_document(&mut doc);
-                db.set_cached_lyrics(&cache_key, &doc);
-                return doc;
-            }
-            if !doc.lines.is_empty() || doc.plain_text.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-                netease_plain_fallback = Some(doc);
-            }
-        }
-
-        // Otherwise return unsynced plain lyrics from LRCLIB or NetEase if available
-        if let Some(mut doc) = lrc_doc.or(netease_plain_fallback) {
+        if let Some(mut doc) =
+            resolve_waterfall_candidates(track, better_doc, lrc_doc, netease_doc)
+        {
             finalize_document(&mut doc);
             db.set_cached_lyrics(&cache_key, &doc);
             return doc;
@@ -129,7 +175,92 @@ pub async fn fetch_lyrics(
         language: None,
         lines: Vec::new(),
         plain_text: None,
+        attribution: None,
     }
+}
+
+/// Deterministic waterfall selector combining concurrent Better Lyrics / Unison, LRCLIB,
+/// and NetEase candidates with edition, instrumental, and cross-provider lexical guards.
+pub fn resolve_waterfall_candidates(
+    track: &Track,
+    mut better_doc: Option<LyricsDocument>,
+    lrc_doc: Option<LyricsDocument>,
+    netease_doc: Option<LyricsDocument>,
+) -> Option<LyricsDocument> {
+    // Defense-in-depth cross-check when LRCLIB also resolved the same track:
+    // 1. If the track is explicitly marked instrumental and LRCLIB confirms instrumental,
+    //    do not serve vocal TTML from a loose cache hit.
+    // 2. If Better Lyrics (which returns only `{"ttml": ...}` without JSON title/artist metadata)
+    //    strongly disagrees lexically with LRCLIB's synced lines, reject the collision.
+    if let (Some(ref better), Some(ref lrc)) = (&better_doc, &lrc_doc) {
+        let target_is_inst =
+            (extract_edition_tags(&track.title, &track.album_title) & ED_INSTRUMENTAL) != 0;
+        if target_is_inst && lrc.is_instrumental {
+            better_doc = None;
+        } else if better.source == "betterlyrics"
+            && lrc.has_line_sync
+            && !lrc.is_instrumental
+            && !lyrics_documents_text_compatible(better, lrc)
+        {
+            debug!(
+                "Rejecting Better Lyrics candidate for {} due to low lexical overlap with LRCLIB master",
+                track.id
+            );
+            better_doc = None;
+        }
+    }
+
+    // 1. Prefer validated syllable/word-synced TTML from Better Lyrics or Unison
+    if let Some(ref better) = better_doc {
+        if better.has_word_sync && !better.lines.is_empty() {
+            return better_doc;
+        }
+    }
+
+    // 2. Prefer LRCLIB when synced or instrumental (adopting aligned NetEase YRC word timing if possible)
+    if let Some(mut doc) = lrc_doc.clone() {
+        if doc.has_line_sync && !doc.has_word_sync && !doc.is_instrumental {
+            if let Some(netease_ref) = netease_doc.as_ref() {
+                adopt_aligned_word_timing(&mut doc, netease_ref);
+            }
+        }
+        if doc.is_instrumental || doc.has_line_sync || doc.has_word_sync {
+            return Some(doc);
+        }
+    }
+
+    // 3. Fall back to line-synced Better Lyrics / Unison if LRCLIB had no synced lyrics
+    if let Some(ref better) = better_doc {
+        if better.has_line_sync && !better.lines.is_empty() {
+            return better_doc;
+        }
+    }
+
+    // 4. Fall back to NetEase synced / instrumental lyrics
+    let mut netease_plain_fallback: Option<LyricsDocument> = None;
+    if let Some(doc) = netease_doc {
+        if doc.has_line_sync || doc.has_word_sync || doc.is_instrumental {
+            return Some(doc);
+        }
+        if !doc.lines.is_empty()
+            || doc
+                .plain_text
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            netease_plain_fallback = Some(doc);
+        }
+    }
+
+    // 5. Plain text fallback (LRCLIB -> Better Lyrics / Unison -> NetEase)
+    let better_plain = better_doc.filter(|doc| {
+        !doc.lines.is_empty()
+            || doc
+                .plain_text
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    });
+    lrc_doc.or(better_plain).or(netease_plain_fallback)
 }
 
 /// Cancels any currently running local-audio alignment job (e.g., on rapid track skip).
@@ -173,7 +304,7 @@ pub fn schedule_local_audio_alignment<F>(
     }
 
     let cache_key = lyrics_cache_key(&track);
-    let align_marker_key = format!("lyrics_aligned:v4:{}", cache_key);
+    let align_marker_key = format!("lyrics_aligned:v5:{}", cache_key);
     if db.get_kv(&align_marker_key).is_some() {
         return;
     }
@@ -227,12 +358,12 @@ pub fn schedule_local_audio_alignment<F>(
     });
 }
 
-fn lyrics_cache_key(track: &Track) -> String {
+pub fn lyrics_cache_key(track: &Track) -> String {
     if !track.id.is_empty() {
-        format!("lyrics:v4:{}", track.id)
+        format!("lyrics:v5:{}", track.id)
     } else {
         format!(
-            "lyrics:v4:{}:{}",
+            "lyrics:v5:{}:{}",
             normalize_for_match(&track.artist_name),
             normalize_for_match(&track.title)
         )
@@ -332,10 +463,771 @@ fn load_local_lyrics(track_id: &str, audio_path: &Path) -> Option<LyricsDocument
             language: None,
             lines: plain_lines,
             plain_text: Some(raw),
+            attribution: None,
         });
     }
 
     None
+}
+
+// ============================================================================
+// 1b. Better Lyrics (lyrics-api.boidu.dev) & Unison (unison.betterlyrics.org)
+// ============================================================================
+
+async fn fetch_better_lyrics_chain(
+    client: &reqwest::Client,
+    track: &Track,
+) -> Option<LyricsDocument> {
+    if let Some(doc) =
+        fetch_better_lyrics_from(client, BETTER_LYRICS_API_BASE, &BETTER_LYRICS_COOLDOWN, track)
+            .await
+    {
+        return Some(doc);
+    }
+    fetch_unison_lyrics_from(client, UNISON_API_BASE, &UNISON_COOLDOWN, track).await
+}
+
+/// Fetches word/syllable-synced TTML from Better Lyrics' public keyless cache endpoint
+/// (`GET /getLyrics?s=...&a=...&al=...&d=...`).
+///
+/// Keyless requests are cache-only (`x-auth-mode: cache`): cache hits return `200 {"ttml": ...}`,
+/// uncached queries return `401`, negative cache returns `404`, and rate-limited requests return
+/// `429` with `Retry-After`. No API key is ever hardcoded.
+pub async fn fetch_better_lyrics_from(
+    client: &reqwest::Client,
+    base_url: &str,
+    cooldown: &ProviderCooldown,
+    track: &Track,
+) -> Option<LyricsDocument> {
+    if cooldown.is_cooling_down() {
+        return None;
+    }
+
+    let raw_title = track.title.trim();
+    let raw_artist = track.artist_name.trim();
+    if raw_title.is_empty() || raw_artist.is_empty() {
+        return None;
+    }
+
+    let raw_album = track.album_title.trim();
+    let duration_secs = (track.duration_ms > 0).then(|| (track.duration_ms + 500) / 1000);
+    let base = base_url.trim_end_matches('/');
+
+    let (status, rl_remaining, body) = query_better_lyrics_once(
+        client,
+        base,
+        raw_title,
+        raw_artist,
+        raw_album,
+        duration_secs,
+        cooldown,
+    )
+    .await?;
+
+    if status == reqwest::StatusCode::OK {
+        if let Some(json) = body {
+            if let Some(doc) = parse_better_lyrics_payload(track, &json) {
+                return Some(doc);
+            }
+        }
+        return None;
+    }
+
+    // On a keyless cache miss (401/404) for a plain studio track (edition == 0), try ONE
+    // album-less lookup that only strips benign mastering/release markers (e.g. "(2011 Remaster)",
+    // "(Deluxe Edition)") while preserving guest features (`(feat. ...)`) and full artist credits,
+    // ONLY when rate-limit headroom is healthy.
+    let is_miss =
+        status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::NOT_FOUND;
+    let target_edition = extract_edition_tags(raw_title, raw_album);
+    let rl_healthy = rl_remaining.map(|n| n >= 5).unwrap_or(true);
+    if is_miss && target_edition == 0 && rl_healthy && !cooldown.is_cooling_down() {
+        let benign_title = strip_benign_release_markers(raw_title);
+        let differs = !benign_title.eq_ignore_ascii_case(raw_title) || !raw_album.is_empty();
+        if differs && !benign_title.is_empty() {
+            if let Some((fb_status, _, fb_body)) = query_better_lyrics_once(
+                client,
+                base,
+                &benign_title,
+                raw_artist,
+                "",
+                duration_secs,
+                cooldown,
+            )
+            .await
+            {
+                if fb_status == reqwest::StatusCode::OK {
+                    if let Some(json) = fb_body {
+                        return parse_better_lyrics_payload(track, &json);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Strips ONLY benign mastering/release suffixes (Remaster, Deluxe, Anniversary, Bonus, Explicit,
+/// Mono/Stereo) from a track title, deliberately preserving collaboration credits (`feat.`, `with`)
+/// and structural edition tags so Better Lyrics fallback queries never substitute solo cuts for
+/// featured remixes.
+fn strip_benign_release_markers(raw: &str) -> String {
+    let is_benign_only = |segment: &str| -> bool {
+        let padded = format!(" {} ", normalize_alnum_words(segment));
+        let has_word = |w: &str| padded.contains(&format!(" {w} "));
+        let has_benign = [
+            "remaster",
+            "remastered",
+            "deluxe",
+            "bonus",
+            "anniversary",
+            "mono",
+            "stereo",
+            "explicit",
+            "reissue",
+            "expanded",
+            "special edition",
+            "super deluxe",
+            "digital edition",
+            "standard edition",
+            "album version",
+        ]
+        .iter()
+        .any(|m| has_word(m));
+        let has_protected = [
+            "feat",
+            "ft",
+            "featuring",
+            "with",
+            "remix",
+            "remixed",
+            "rmx",
+            "live",
+            "acoustic",
+            "unplugged",
+            "edit",
+            "extended",
+            "demo",
+            "sped",
+            "slowed",
+            "instrumental",
+            "inst",
+            "acapella",
+            "cappella",
+            "karaoke",
+            "mix",
+            "cover",
+        ]
+        .iter()
+        .any(|m| has_word(m));
+        has_benign && !has_protected
+    };
+
+    let mut s = raw.trim();
+    loop {
+        let trimmed = s.trim_end();
+        let mut next: Option<&str> = None;
+        for (open, close) in [('(', ')'), ('[', ']')] {
+            if trimmed.ends_with(close) {
+                if let Some(idx) = trimmed.rfind(open) {
+                    if is_benign_only(&trimmed[idx + 1..trimmed.len() - 1]) {
+                        next = Some(trimmed[..idx].trim_end());
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(n) = next {
+            s = n;
+            continue;
+        }
+        for sep in [" - ", " – ", " — "] {
+            if let Some(idx) = trimmed.rfind(sep) {
+                if is_benign_only(&trimmed[idx + sep.len()..]) {
+                    next = Some(trimmed[..idx].trim_end());
+                    break;
+                }
+            }
+        }
+        if let Some(n) = next {
+            s = n;
+        } else {
+            break;
+        }
+    }
+    let res = s.trim();
+    if res.is_empty() {
+        raw.trim().to_string()
+    } else {
+        res.to_string()
+    }
+}
+
+async fn query_better_lyrics_once(
+    client: &reqwest::Client,
+    base: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: Option<u64>,
+    cooldown: &ProviderCooldown,
+) -> Option<(reqwest::StatusCode, Option<u64>, Option<Value>)> {
+    let mut url = format!(
+        "{}/getLyrics?s={}&a={}",
+        base,
+        urlencoding::encode(title),
+        urlencoding::encode(artist),
+    );
+    if !album.is_empty() {
+        url.push_str(&format!("&al={}", urlencoding::encode(album)));
+    }
+    if let Some(d) = duration_secs {
+        url.push_str(&format!("&d={}", d));
+    }
+
+    let resp = match client
+        .get(&url)
+        .header("User-Agent", BETTER_LYRICS_USER_AGENT)
+        .header("Accept", "application/json")
+        .timeout(std::time::Duration::from_millis(
+            BETTER_LYRICS_REQUEST_TIMEOUT_MS,
+        ))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            debug!("Better Lyrics request failed: {}", e);
+            return None;
+        }
+    };
+
+    let status = resp.status();
+    let rl_remaining = resp
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_secs = parse_retry_after_secs(resp.headers());
+        cooldown.set_cooldown_secs(retry_secs);
+        warn!(
+            "Better Lyrics rate-limited (429); backing off for {}s",
+            retry_secs
+        );
+        return None;
+    }
+
+    if status == reqwest::StatusCode::OK {
+        let json = resp.json::<Value>().await.ok();
+        return Some((status, rl_remaining, json));
+    }
+
+    Some((status, rl_remaining, None))
+}
+
+/// Parses and validates a Better Lyrics `/getLyrics` JSON payload (`{"ttml": "..."}`).
+pub fn parse_better_lyrics_payload(track: &Track, json: &Value) -> Option<LyricsDocument> {
+    let raw_ttml = json
+        .get("ttml")
+        .or_else(|| json.get("lyrics"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != NO_LYRICS_SENTINEL)?;
+
+    let meta = parse_ttml_metadata(raw_ttml);
+    let mut lines = parse_ttml(raw_ttml);
+    if lines.is_empty() {
+        return None;
+    }
+
+    if meta
+        .timing_mode
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("none"))
+    {
+        for line in &mut lines {
+            line.start_ms = 0;
+            line.end_ms = 0;
+            line.syllables = None;
+        }
+    }
+
+    if !validate_ttml_duration_for_track(track.duration_ms, meta.body_duration_ms, &lines) {
+        debug!(
+            "Rejected Better Lyrics TTML for {} due to duration mismatch (track={}ms, body_dur={:?})",
+            track.id, track.duration_ms, meta.body_duration_ms
+        );
+        return None;
+    }
+
+    let mut doc = build_doc(&track.id, "betterlyrics", lines, None, false);
+    if doc.language.is_none() {
+        doc.language = meta.language;
+    }
+    doc.attribution = Some(LyricsAttribution {
+        provider_name: "Better Lyrics".to_string(),
+        provider_url: Some("https://betterlyrics.org".to_string()),
+        submitter_name: None,
+        submitter_url: None,
+    });
+    Some(doc)
+}
+
+/// Fetches community-curated synced TTML/LRC lyrics from Unison (`GET /lyrics`).
+///
+/// Keyless and open for personal / MIT open-source projects with required attribution
+/// (`Lyrics from Unison` + submitter link populated into `LyricsDocument::attribution`).
+pub async fn fetch_unison_lyrics_from(
+    client: &reqwest::Client,
+    base_url: &str,
+    cooldown: &ProviderCooldown,
+    track: &Track,
+) -> Option<LyricsDocument> {
+    if cooldown.is_cooling_down() {
+        return None;
+    }
+
+    let title = track.title.trim();
+    let artist = track.artist_name.trim();
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+
+    let base = base_url.trim_end_matches('/');
+    let mut url = format!(
+        "{}/lyrics?song={}&artist={}",
+        base,
+        urlencoding::encode(title),
+        urlencoding::encode(artist),
+    );
+    let album = track.album_title.trim();
+    if !album.is_empty() {
+        url.push_str(&format!("&album={}", urlencoding::encode(album)));
+    }
+    if track.duration_ms > 0 {
+        url.push_str(&format!("&duration={}", (track.duration_ms + 500) / 1000));
+    }
+    if let Some(isrc) = track.isrc.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        url.push_str(&format!("&isrc={}", urlencoding::encode(isrc)));
+    }
+
+    let resp = match client
+        .get(&url)
+        .header("User-Agent", BETTER_LYRICS_USER_AGENT)
+        .header("Accept", "application/json")
+        .timeout(std::time::Duration::from_millis(UNISON_REQUEST_TIMEOUT_MS))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            debug!("Unison lyrics request failed: {}", e);
+            return None;
+        }
+    };
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_secs = parse_retry_after_secs(resp.headers());
+        cooldown.set_cooldown_secs(retry_secs);
+        warn!("Unison rate-limited (429); backing off for {}s", retry_secs);
+        return None;
+    }
+    if !status.is_success() {
+        return None;
+    }
+
+    let json = resp.json::<Value>().await.ok()?;
+    parse_unison_payload(track, &json)
+}
+
+/// Parses and strictly validates a Unison `/lyrics` JSON response against edition,
+/// collaboration/remix, artist/title, and duration guards.
+pub fn parse_unison_payload(track: &Track, json: &Value) -> Option<LyricsDocument> {
+    if !json.get("success").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let data = json.get("data")?;
+    let cand_song = data.get("song").and_then(|v| v.as_str()).unwrap_or("");
+    let cand_artist = data.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+    let cand_album = data.get("album").and_then(|v| v.as_str()).unwrap_or("");
+    let cand_duration_sec = data.get("duration").and_then(|v| v.as_f64());
+
+    if !unison_candidate_matches_track(track, cand_song, cand_artist, cand_album, cand_duration_sec)
+    {
+        debug!(
+            "Rejected Unison candidate '{}' by '{}' for track '{}' by '{}'",
+            cand_song, cand_artist, track.title, track.artist_name
+        );
+        return None;
+    }
+
+    let format = data
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let raw_lyrics = data
+        .get("lyrics")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != NO_LYRICS_SENTINEL)?;
+
+    let (mut lines, meta_lang, body_dur_ms) = match format.as_str() {
+        "ttml" => {
+            let meta = parse_ttml_metadata(raw_lyrics);
+            let mut parsed = parse_ttml(raw_lyrics);
+            if meta
+                .timing_mode
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("none"))
+            {
+                for line in &mut parsed {
+                    line.start_ms = 0;
+                    line.end_ms = 0;
+                    line.syllables = None;
+                }
+            }
+            (parsed, meta.language, meta.body_duration_ms)
+        }
+        "lrc" => (parse_lrc(raw_lyrics), None, None),
+        _ => return None,
+    };
+
+    if data
+        .get("syncType")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("plain"))
+    {
+        for line in &mut lines {
+            line.start_ms = 0;
+            line.end_ms = 0;
+            line.syllables = None;
+        }
+    }
+
+    if lines.is_empty() {
+        return None;
+    }
+    if !validate_ttml_duration_for_track(track.duration_ms, body_dur_ms, &lines) {
+        debug!(
+            "Rejected Unison {} payload for {} due to duration mismatch (track={}ms, body_dur={:?})",
+            format, track.id, track.duration_ms, body_dur_ms
+        );
+        return None;
+    }
+
+    let mut doc = build_doc(&track.id, "unison", lines, None, false);
+    doc.language = data
+        .get("language")
+        .and_then(|v| v.as_str())
+        .and_then(normalize_lang_code)
+        .or(meta_lang);
+
+    let video_id = data
+        .get("videoId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let provider_url = video_id
+        .map(|vid| format!("https://unison.betterlyrics.org/song/{}", urlencoding::encode(vid)))
+        .or_else(|| Some("https://unison.betterlyrics.org".to_string()));
+
+    let submitter = data.get("submitter");
+    let submitter_name = submitter
+        .and_then(|s| s.get("displayName"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let submitter_url = submitter
+        .and_then(|s| s.get("keyId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|kid| {
+            format!(
+                "https://unison.betterlyrics.org/curator/{}",
+                urlencoding::encode(kid)
+            )
+        });
+
+    doc.attribution = Some(LyricsAttribution {
+        provider_name: "Unison".to_string(),
+        provider_url,
+        submitter_name,
+        submitter_url,
+    });
+    Some(doc)
+}
+
+fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> u64 {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(BETTER_LYRICS_DEFAULT_COOLDOWN_SECS)
+        .clamp(BETTER_LYRICS_MIN_COOLDOWN_SECS, BETTER_LYRICS_MAX_COOLDOWN_SECS)
+}
+
+fn ttml_duration_tolerance_ms(track_duration_ms: u64) -> u64 {
+    ((track_duration_ms as f64 * 0.03).round() as u64).clamp(6_000, 12_000)
+}
+
+/// Validates parsed TTML/LRC timing against the target track duration using `<body dur>`
+/// (when present) and the furthest lyric timestamp.
+pub fn validate_ttml_duration_for_track(
+    track_duration_ms: u64,
+    body_duration_ms: Option<u64>,
+    lines: &[LyricLine],
+) -> bool {
+    if track_duration_ms == 0 {
+        return true;
+    }
+    let tol = ttml_duration_tolerance_ms(track_duration_ms);
+    if let Some(body_dur) = body_duration_ms {
+        if body_dur > 0 && body_dur.abs_diff(track_duration_ms) > tol {
+            return false;
+        }
+    }
+    let max_end = lines
+        .iter()
+        .map(|l| l.end_ms.max(l.start_ms))
+        .max()
+        .unwrap_or(0);
+    if max_end > track_duration_ms.saturating_add(tol) {
+        return false;
+    }
+    true
+}
+
+/// Validates a Unison candidate's title, artist, edition tags, featured-artist remixes,
+/// and duration against the target track.
+pub fn unison_candidate_matches_track(
+    track: &Track,
+    cand_song: &str,
+    cand_artist: &str,
+    cand_album: &str,
+    cand_duration_sec: Option<f64>,
+) -> bool {
+    if cand_song.trim().is_empty() || cand_artist.trim().is_empty() {
+        return false;
+    }
+
+    // 1. Structural edition check (Live, Remix, Acoustic, Radio Edit, Extended, Demo, Speed, Cover, Inst)
+    let target_ed = extract_edition_tags(&track.title, &track.album_title);
+    let cand_ed = extract_edition_tags(cand_song, cand_album);
+    if !editions_compatible_for_sync(target_ed, cand_ed) {
+        return false;
+    }
+
+    // 2. Reject unexpected featured-artist / collaboration editions in either direction
+    //    (e.g., "Bad Guy" by Billie Eilish must NOT match "bad guy (with Justin Bieber)").
+    if has_unexpected_collab_tag(&track.title, &track.artist_name, cand_song)
+        || has_unexpected_collab_tag(cand_song, cand_artist, &track.title)
+    {
+        return false;
+    }
+
+    // 3. Title match (normalized base or cleaned title)
+    let target_title_norm = normalize_for_match(&clean_track_title_for_lyrics(&track.title));
+    let cand_title_norm = normalize_for_match(&clean_track_title_for_lyrics(cand_song));
+    if target_title_norm.is_empty() || cand_title_norm.is_empty() {
+        return false;
+    }
+    let title_ok = target_title_norm == cand_title_norm
+        || (target_title_norm.chars().count() >= 4
+            && cand_title_norm.chars().count() >= 4
+            && (target_title_norm.contains(&cand_title_norm)
+                || cand_title_norm.contains(&target_title_norm))
+            && {
+                let min_len = target_title_norm.len().min(cand_title_norm.len());
+                let max_len = target_title_norm.len().max(cand_title_norm.len());
+                min_len * 100 >= max_len * 65
+            });
+    if !title_ok {
+        return false;
+    }
+
+    // 4. Primary artist match with word-boundary safety (avoids "IU" matching "Julius" or "Nas" matching "Kansas")
+    let target_artist_full = normalize_alnum_words(&track.artist_name);
+    let target_artist_prim = normalize_alnum_words(&primary_artist_for_lyrics(&track.artist_name));
+    let cand_artist_full = normalize_alnum_words(cand_artist);
+    let cand_artist_prim = normalize_alnum_words(&primary_artist_for_lyrics(cand_artist));
+    let word_boundary_contains = |haystack: &str, needle: &str| -> bool {
+        if haystack.is_empty() || needle.is_empty() {
+            return false;
+        }
+        if haystack == needle {
+            return true;
+        }
+        if needle.chars().count() < 2 {
+            return false;
+        }
+        format!(" {haystack} ").contains(&format!(" {needle} "))
+    };
+    let artist_ok = !target_artist_prim.is_empty()
+        && !cand_artist_prim.is_empty()
+        && (target_artist_prim == cand_artist_prim
+            || word_boundary_contains(&cand_artist_full, &target_artist_prim)
+            || word_boundary_contains(&target_artist_full, &cand_artist_prim));
+    if !artist_ok {
+        return false;
+    }
+
+    // 5. Duration match (when both track and candidate report durations)
+    if track.duration_ms > 0 {
+        if let Some(sec) = cand_duration_sec {
+            if sec > 0.0 && sec.is_finite() {
+                let cand_ms = (sec * 1000.0).round() as u64;
+                if cand_ms.abs_diff(track.duration_ms)
+                    > ttml_duration_tolerance_ms(track.duration_ms)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+
+    true
+}
+
+/// Returns true if `tagged_title` carries a parenthetical/bracketed guest collaboration tag
+/// like `(with Justin Bieber)` or `(feat. Drake)` whose guest artist is NOT mentioned in
+/// `reference_title` or `reference_artist`.
+fn has_unexpected_collab_tag(
+    reference_title: &str,
+    reference_artist: &str,
+    tagged_title: &str,
+) -> bool {
+    let ref_haystack = format!(
+        " {} {} ",
+        normalize_alnum_words(reference_title),
+        normalize_alnum_words(reference_artist)
+    );
+    let mut depth = 0usize;
+    let mut seg = String::new();
+    let mut segments = Vec::new();
+    for ch in tagged_title.chars() {
+        match ch {
+            '(' | '[' | '（' | '【' => {
+                if depth == 0 {
+                    seg.clear();
+                } else {
+                    seg.push(ch);
+                }
+                depth += 1;
+            }
+            ')' | ']' | '）' | '】' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    segments.push(std::mem::take(&mut seg));
+                } else {
+                    seg.push(ch);
+                }
+            }
+            _ if depth > 0 => seg.push(ch),
+            _ => {}
+        }
+    }
+
+    for raw_seg in segments {
+        let norm = normalize_alnum_words(&raw_seg);
+        let collab_rest = norm
+            .strip_prefix("with ")
+            .or_else(|| norm.strip_prefix("feat "))
+            .or_else(|| norm.strip_prefix("ft "))
+            .or_else(|| norm.strip_prefix("featuring "));
+        if let Some(guest) = collab_rest {
+            let guest_words: Vec<&str> = guest
+                .split_whitespace()
+                .filter(|w| w.len() >= 2 && !matches!(*w, "and" | "the" | "version" | "mix"))
+                .collect();
+            if !guest_words.is_empty()
+                && !guest_words
+                    .iter()
+                    .any(|w| ref_haystack.contains(&format!(" {w} ")))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn normalize_alnum_words(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Cross-provider lexical sanity check between a Better Lyrics TTML document and a synced
+/// LRCLIB reference. Returns `true` when both sheets clearly represent the same song (or when
+/// there is insufficient comparable same-script text to decide).
+pub fn lyrics_documents_text_compatible(
+    candidate: &LyricsDocument,
+    reference: &LyricsDocument,
+) -> bool {
+    let cand_lines: Vec<&LyricLine> = candidate.lines.iter().filter(|l| !l.is_background).collect();
+    let ref_lines: Vec<&LyricLine> = reference.lines.iter().filter(|l| !l.is_background).collect();
+    if cand_lines.len() < 6 || ref_lines.len() < 6 {
+        return true;
+    }
+
+    // Skip cross-script comparisons (e.g. CJK native vs romanized Latin)
+    let cand_cjk = lines_contain_cjk(&candidate.lines);
+    let ref_cjk = lines_contain_cjk(&reference.lines);
+    if cand_cjk != ref_cjk {
+        return true;
+    }
+
+    let extract_tokens = |lines: &[&LyricLine]| -> HashSet<String> {
+        let mut set = HashSet::new();
+        for line in lines {
+            if cand_cjk {
+                for ch in line.text.chars().filter(|c| c.is_alphanumeric()) {
+                    set.insert(ch.to_string());
+                }
+            } else {
+                for w in normalize_alnum_words(&line.text).split_whitespace() {
+                    if w.chars().count() >= 2 {
+                        set.insert(w.to_string());
+                    }
+                }
+            }
+        }
+        set
+    };
+
+    let cand_set = extract_tokens(&cand_lines);
+    let ref_set = extract_tokens(&ref_lines);
+    let denom = cand_set.len().min(ref_set.len());
+    if denom < 8 {
+        return true;
+    }
+    let overlap = cand_set.intersection(&ref_set).count();
+    overlap * 100 >= denom * 25
+}
+
+fn normalize_lang_code(raw: &str) -> Option<String> {
+    let primary = raw
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .map(|s| s.to_ascii_lowercase())?;
+    if primary.len() >= 2 && primary.len() <= 3 && primary.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        Some(primary)
+    } else {
+        None
+    }
 }
 
 // ============================================================================
@@ -443,6 +1335,7 @@ async fn fetch_netease_lyrics(
                 language: None,
                 lines: Vec::new(),
                 plain_text: None,
+                attribution: None,
             });
         }
         return None;
@@ -1250,6 +2143,7 @@ fn parse_lrclib_entry(track_id: &str, json: &Value, allow_synced: bool) -> Optio
             language: None,
             lines: Vec::new(),
             plain_text: None,
+            attribution: None,
         });
     }
 
@@ -1284,6 +2178,7 @@ fn parse_lrclib_entry(track_id: &str, json: &Value, allow_synced: bool) -> Optio
                 language: None,
                 lines,
                 plain_text: Some(plain_str),
+                attribution: None,
             });
         }
     }
@@ -1596,12 +2491,91 @@ fn parse_enhanced_lrc_body(
     )
 }
 
-/// Parses TTML sidecar files (`<p begin="..." end="..."|dur="...">` with optional word `<span>`
-/// children, preserving inter-span spaces and properly descending into Apple Music nested
-/// `<span ttm:role="x-bg">` background spans).
+/// Metadata extracted from a TTML document's `<tt>` and `<body>` elements.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TtmlMetadata {
+    pub body_duration_ms: Option<u64>,
+    pub language: Option<String>,
+    pub timing_mode: Option<String>,
+}
+
+/// Extracts document-level metadata (`<body dur>`, `<tt xml:lang>`, `itunes:timing`/`composer:timing`)
+/// from a TTML XML payload.
+pub fn parse_ttml_metadata(ttml: &str) -> TtmlMetadata {
+    let cleaned = strip_xml_comments(ttml);
+    let src = cleaned.as_ref();
+    let mut meta = TtmlMetadata::default();
+
+    if let Some(tt_start) = find_tag_start(src, "tt") {
+        if let Some(open_end) = src[tt_start..].find('>') {
+            let open_tag = &src[tt_start..=tt_start + open_end];
+            meta.language = extract_xml_attr(open_tag, "xml:lang")
+                .or_else(|| extract_xml_attr(open_tag, "lang"))
+                .and_then(|raw| normalize_lang_code(&raw));
+            meta.timing_mode = extract_xml_attr(open_tag, "itunes:timing")
+                .or_else(|| extract_xml_attr(open_tag, "composer:timing"));
+        }
+    }
+
+    if let Some(body_start) = find_tag_start(src, "body") {
+        if let Some(open_end) = src[body_start..].find('>') {
+            let open_tag = &src[body_start..=body_start + open_end];
+            meta.body_duration_ms =
+                extract_xml_attr(open_tag, "dur").and_then(|raw| parse_ttml_time(&raw));
+        }
+    }
+
+    meta
+}
+
+fn strip_xml_comments<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {
+    if !s.contains("<!--") {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            return std::borrow::Cow::Owned(out);
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+fn slice_ttml_body(src: &str) -> &str {
+    let Some(body_start) = find_tag_start(src, "body") else {
+        return src;
+    };
+    let after_body = &src[body_start..];
+    let Some(open_end) = after_body.find('>') else {
+        return src;
+    };
+    let open_tag = &after_body[..=open_end];
+    if open_tag.ends_with("/>") {
+        return "";
+    }
+    let inner_start = &after_body[open_end + 1..];
+    if let Some(close_idx) = inner_start.rfind("</body>") {
+        &inner_start[..close_idx]
+    } else {
+        inner_start
+    }
+}
+
+/// Parses TTML / Apple Music / Better Lyrics / Unison XML lyrics (`<p begin="..." end="...">`
+/// with word/syllable `<span>` children, preserving inter-span spaces vs intra-word syllables,
+/// splitting nested `<span ttm:role="x-bg">` background vocals, and isolating inline
+/// `x-roman` / `x-translation` spans).
 pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
+    let cleaned = strip_xml_comments(ttml);
     let mut lines = Vec::new();
-    let mut rest = ttml;
+    let mut has_any_timing = false;
+    let mut rest = slice_ttml_body(cleaned.as_ref());
 
     while let Some(p_start) = find_tag_start(rest, "p") {
         let after_p = &rest[p_start..];
@@ -1610,6 +2584,12 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
         };
         let open_tag = &after_p[..open_end + 1];
         let after_open = &after_p[open_end + 1..];
+
+        // Skip self-closing `<p .../>` safely without swallowing subsequent paragraphs
+        if open_tag.ends_with("/>") {
+            rest = after_open;
+            continue;
+        }
 
         let Some(close_idx) = after_open.find("</p>") else {
             rest = after_open;
@@ -1626,17 +2606,17 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
                 let d = extract_xml_attr(open_tag, "dur").and_then(|s| parse_ttml_time(&s))?;
                 Some(b.saturating_add(d))
             });
-        let p_is_bg = extract_xml_attr(open_tag, "ttm:role")
-            .or_else(|| extract_xml_attr(open_tag, "role"))
+        let p_role = extract_xml_attr(open_tag, "ttm:role")
+            .or_else(|| extract_xml_attr(open_tag, "role"));
+        let p_is_bg = p_role
+            .as_deref()
             .is_some_and(|r| r.eq_ignore_ascii_case("x-bg"));
 
-        // Split nested `<span ttm:role="x-bg">` blocks into separate `is_background: true` lines
-        // so overlapping background vocals stay monotonic and never corrupt lead syllables!
-        let (lead_xml, bg_blocks) = if p_is_bg {
-            (inner.to_string(), Vec::new())
-        } else {
-            split_ttml_xbg_blocks(inner)
-        };
+        // Split nested `<span ttm:role="x-bg|x-roman|x-translation">` blocks cleanly out of lead XML
+        // (including inside top-level `<p ttm:role="x-bg">` so inline annotations never leak into text
+        // and redundant nested `x-bg` spans are still emitted as background lines)
+        let (lead_xml, bg_blocks, inline_roman, inline_trans) =
+            split_ttml_auxiliary_blocks(inner);
 
         let mut syllables = Vec::new();
         collect_ttml_spans(&lead_xml, &mut syllables);
@@ -1647,19 +2627,26 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
             .join(" ");
 
         if !clean_text.is_empty() {
+            let p_has_timing = begin.is_some() || !syllables.is_empty();
+            if p_has_timing {
+                has_any_timing = true;
+            }
             let start_ms = begin
                 .or_else(|| syllables.first().map(|s| s.start_ms))
                 .unwrap_or(0);
-            let end_ms = end
-                .or_else(|| syllables.last().map(|s| s.end_ms))
-                .unwrap_or(start_ms + 3_000);
+            let end_ms = if p_has_timing {
+                end.or_else(|| syllables.last().map(|s| s.end_ms))
+                    .unwrap_or_else(|| start_ms.saturating_add(3_000))
+            } else {
+                0
+            };
 
             lines.push(LyricLine {
                 start_ms,
                 end_ms,
                 text: clean_text,
-                translation: None,
-                romanization: None,
+                translation: inline_trans,
+                romanization: inline_roman,
                 syllables: if syllables.is_empty() {
                     None
                 } else {
@@ -1678,14 +2665,19 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
                     let d = extract_xml_attr(&bg_open, "dur").and_then(|s| parse_ttml_time(&s))?;
                     Some(b.saturating_add(d))
                 });
+            let (bg_lead_xml, _, bg_roman, bg_trans) = split_ttml_auxiliary_blocks(&bg_inner);
             let mut bg_syls = Vec::new();
-            collect_ttml_spans(&bg_inner, &mut bg_syls);
-            let bg_text = unescape_xml(&strip_xml_tags(&bg_inner))
+            collect_ttml_spans(&bg_lead_xml, &mut bg_syls);
+            let bg_text = unescape_xml(&strip_xml_tags(&bg_lead_xml))
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
             if bg_text.is_empty() {
                 continue;
+            }
+            let bg_has_timing = !bg_syls.is_empty() || bg_begin.is_some() || begin.is_some();
+            if bg_has_timing {
+                has_any_timing = true;
             }
             let bg_start_ms = bg_syls
                 .first()
@@ -1693,18 +2685,23 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
                 .or(bg_begin)
                 .or(begin)
                 .unwrap_or(0);
-            let bg_end_ms = bg_syls
-                .last()
-                .map(|s| s.end_ms)
-                .or(bg_end)
-                .or(end)
-                .unwrap_or(bg_start_ms + 1_500);
+            let bg_end_ms = if bg_has_timing {
+                bg_syls
+                    .last()
+                    .map(|s| s.end_ms)
+                    .or(bg_end)
+                    .or(end)
+                    .unwrap_or_else(|| bg_start_ms.saturating_add(1_500))
+                    .max(bg_start_ms.saturating_add(80))
+            } else {
+                0
+            };
             lines.push(LyricLine {
                 start_ms: bg_start_ms,
-                end_ms: bg_end_ms.max(bg_start_ms + 80),
+                end_ms: bg_end_ms,
                 text: bg_text,
-                translation: None,
-                romanization: None,
+                translation: bg_trans,
+                romanization: bg_roman,
                 syllables: if bg_syls.is_empty() {
                     None
                 } else {
@@ -1715,24 +2712,35 @@ pub fn parse_ttml(ttml: &str) -> Vec<LyricLine> {
         }
     }
 
-    lines.sort_by_key(|l| (l.start_ms, l.is_background));
-    fill_line_end_times_and_bg(&mut lines);
-    sanitize_syllables(&mut lines);
+    if has_any_timing {
+        lines.sort_by_key(|l| (l.start_ms, l.is_background));
+        fill_line_end_times_and_bg(&mut lines);
+        sanitize_syllables(&mut lines);
+    }
     lines
 }
 
-/// Extracts top-level `<span ttm:role="x-bg">...</span>` blocks out of a `<p>`'s inner XML,
-/// returning `(lead_only_xml, Vec<(bg_open_tag, bg_inner_xml)>)`.
-fn split_ttml_xbg_blocks(xml: &str) -> (String, Vec<(String, String)>) {
+/// Extracts top-level `<span ttm:role="x-bg">`, `x-roman`, and `x-translation` blocks out of a
+/// `<p>`'s inner XML so overlapping background vocals and inline annotations never corrupt lead text.
+fn split_ttml_auxiliary_blocks(
+    xml: &str,
+) -> (String, Vec<(String, String)>, Option<String>, Option<String>) {
     let mut lead = String::with_capacity(xml.len());
     let mut bgs: Vec<(String, String)> = Vec::new();
+    let mut romans: Vec<String> = Vec::new();
+    let mut translations: Vec<String> = Vec::new();
     let mut cursor = xml;
 
     while let Some(s_start) = find_tag_start(cursor, "span") {
         let after_s = &cursor[s_start..];
         let Some(s_open_end) = after_s.find('>') else {
             lead.push_str(cursor);
-            return (lead, bgs);
+            return (
+                lead,
+                bgs,
+                join_non_empty(&romans),
+                join_non_empty(&translations),
+            );
         };
         let s_open_tag = &after_s[..s_open_end + 1];
         let body_start = &after_s[s_open_end + 1..];
@@ -1745,32 +2753,73 @@ fn split_ttml_xbg_blocks(xml: &str) -> (String, Vec<(String, String)>) {
 
         let Some((inner_end, after_close)) = find_matching_close_span(body_start) else {
             lead.push_str(cursor);
-            return (lead, bgs);
+            return (
+                lead,
+                bgs,
+                join_non_empty(&romans),
+                join_non_empty(&translations),
+            );
         };
 
-        let is_xbg = extract_xml_attr(s_open_tag, "ttm:role")
-            .or_else(|| extract_xml_attr(s_open_tag, "role"))
-            .is_some_and(|r| r.eq_ignore_ascii_case("x-bg"));
+        let role = extract_xml_attr(s_open_tag, "ttm:role")
+            .or_else(|| extract_xml_attr(s_open_tag, "role"));
+        let role_lc = role.as_deref().map(|r| r.to_ascii_lowercase());
 
-        if is_xbg {
-            lead.push_str(&cursor[..s_start]);
-            bgs.push((
-                s_open_tag.to_string(),
-                body_start[..inner_end].to_string(),
-            ));
-        } else {
-            let full_end = s_start + s_open_end + 1 + after_close;
-            lead.push_str(&cursor[..full_end]);
+        match role_lc.as_deref() {
+            Some("x-bg") => {
+                lead.push_str(&cursor[..s_start]);
+                bgs.push((
+                    s_open_tag.to_string(),
+                    body_start[..inner_end].to_string(),
+                ));
+            }
+            Some("x-roman") => {
+                lead.push_str(&cursor[..s_start]);
+                let txt = unescape_xml(&strip_xml_tags(&body_start[..inner_end]))
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !txt.is_empty() {
+                    romans.push(txt);
+                }
+            }
+            Some("x-translation") => {
+                lead.push_str(&cursor[..s_start]);
+                let txt = unescape_xml(&strip_xml_tags(&body_start[..inner_end]))
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !txt.is_empty() {
+                    translations.push(txt);
+                }
+            }
+            _ => {
+                let full_end = s_start + s_open_end + 1 + after_close;
+                lead.push_str(&cursor[..full_end]);
+            }
         }
         cursor = &body_start[after_close..];
     }
 
     lead.push_str(cursor);
-    (lead, bgs)
+    (
+        lead,
+        bgs,
+        join_non_empty(&romans),
+        join_non_empty(&translations),
+    )
+}
+
+fn join_non_empty(parts: &[String]) -> Option<String> {
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
 }
 
 /// Recursively collects timed `<span>` leaves from TTML `<p>` inner XML, preserving
-/// inter-span whitespace and correctly handling nested container spans (`<span ttm:role="x-bg">`).
+/// inter-span spaces for word boundaries while keeping adjacent syllable spans joined.
 fn collect_ttml_spans(xml: &str, out: &mut Vec<LyricSyllable>) {
     let mut cursor = xml;
     while let Some(s_start) = find_tag_start(cursor, "span") {
@@ -1810,8 +2859,8 @@ fn collect_ttml_spans(xml: &str, out: &mut Vec<LyricSyllable>) {
                 Some(b.saturating_add(d))
             });
 
-        // If this span wraps nested timed `<span>` children (e.g. Apple Music `ttm:role="x-bg"`),
-        // descend into its children instead of flattening them!
+        // If this span wraps nested timed `<span>` children, descend into its children
+        // instead of flattening them!
         if find_tag_start(span_inner, "span").is_some() {
             let before_len = out.len();
             collect_ttml_spans(span_inner, out);
@@ -1822,8 +2871,18 @@ fn collect_ttml_spans(xml: &str, out: &mut Vec<LyricSyllable>) {
 
         if let Some(sb) = sb {
             let s_text = unescape_xml(&strip_xml_tags(span_inner));
-            if !s_text.is_empty() {
-                let end_ms = se.unwrap_or(sb + 250).max(sb + 40);
+            if s_text.trim().is_empty() {
+                if !s_text.is_empty() {
+                    if let Some(prev) = out.last_mut() {
+                        if !prev.text.ends_with(char::is_whitespace) {
+                            prev.text.push(' ');
+                        }
+                    }
+                }
+            } else {
+                let end_ms = se
+                    .unwrap_or_else(|| sb.saturating_add(250))
+                    .max(sb.saturating_add(40));
                 out.push(LyricSyllable {
                     start_ms: sb,
                     end_ms,
@@ -2047,17 +3106,21 @@ pub fn is_cjk_credit_line(text: &str) -> bool {
 }
 
 /// Validates per-syllable word timestamps, repairs minor non-monotonicity, and strips
-/// broken syllables (such as NetEase YRC anomalies where a single short word spans 5+ seconds).
+/// broken syllables (such as NetEase YRC anomalies where an interior short word spans 5+ seconds),
+/// while preserving legitimate final-syllable held notes / melismas in TTML (up to 10s).
 fn sanitize_syllables(lines: &mut [LyricLine]) {
     let mut bad_lines = 0usize;
     let mut word_lines = 0usize;
     for line in lines.iter_mut() {
         if let Some(ref mut syls) = line.syllables {
             word_lines += 1;
+            let last_idx = syls.len().saturating_sub(1);
             let suspicious = syls.len() > 1
-                && syls.iter().any(|s| {
+                && syls.iter().enumerate().any(|(idx, s)| {
                     let dur = s.end_ms.saturating_sub(s.start_ms);
-                    dur > 4_500 && s.text.trim().chars().count() <= 12
+                    let short_word = s.text.trim().chars().count() <= 12;
+                    let limit_ms = if idx == last_idx { 10_000 } else { 4_500 };
+                    short_word && dur > limit_ms
                 });
             if suspicious {
                 bad_lines += 1;
@@ -2543,7 +3606,7 @@ fn build_doc(
     let has_word_sync = lines
         .iter()
         .any(|l| l.syllables.as_ref().map(|s| !s.is_empty()).unwrap_or(false));
-    let has_line_sync = !lines.is_empty();
+    let has_line_sync = has_word_sync || lines.iter().any(|l| l.start_ms > 0 || l.end_ms > 0);
 
     LyricsDocument {
         track_id: track_id.to_string(),
@@ -2554,6 +3617,7 @@ fn build_doc(
         language: None,
         lines,
         plain_text,
+        attribution: None,
     }
 }
 
@@ -2704,21 +3768,39 @@ fn parse_timestamp_ms(s: &str) -> Option<u64> {
         }
     };
 
-    Some(mins * 60_000 + secs * 1_000 + frac_ms)
+    mins.checked_mul(60_000)?
+        .checked_add(secs.checked_mul(1_000)?)?
+        .checked_add(frac_ms)
 }
 
-/// Parses TTML clock time (`HH:MM:SS.mmm`, `MM:SS.mmm`, `SS.mmm`, `12.34s`, `1234ms`).
+/// Parses TTML clock time (`HH:MM:SS.mmm`, `MM:SS.mmm`, `SS.mmm`, `12.34s`, `1234ms`, `1.5m`, `0.5h`).
+/// Rejects non-finite, negative, or absurdly large (> 24h) values.
 fn parse_ttml_time(raw: &str) -> Option<u64> {
+    const MAX_TTML_MS: f64 = 86_400_000.0; // 24 hours
+    let finite_ms = |ms: f64| -> Option<u64> {
+        if ms.is_finite() && (0.0..=MAX_TTML_MS).contains(&ms) {
+            Some(ms.round() as u64)
+        } else {
+            None
+        }
+    };
+
     let s = raw.trim();
     if let Some(ms_str) = s.strip_suffix("ms") {
-        return ms_str.trim().parse::<f64>().ok().map(|v| v.max(0.0).round() as u64);
+        let v = ms_str.trim().parse::<f64>().ok()?;
+        return finite_ms(v);
     }
     if let Some(s_str) = s.strip_suffix('s') {
-        return s_str
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|v| (v.max(0.0) * 1000.0).round() as u64);
+        let v = s_str.trim().parse::<f64>().ok()?;
+        return finite_ms(v * 1000.0);
+    }
+    if let Some(m_str) = s.strip_suffix('m') {
+        let v = m_str.trim().parse::<f64>().ok()?;
+        return finite_ms(v * 60_000.0);
+    }
+    if let Some(h_str) = s.strip_suffix('h') {
+        let v = h_str.trim().parse::<f64>().ok()?;
+        return finite_ms(v * 3_600_000.0);
     }
     let parts: Vec<&str> = s.split(':').collect();
     match parts.len() {
@@ -2726,13 +3808,22 @@ fn parse_ttml_time(raw: &str) -> Option<u64> {
             let h: u64 = parts[0].parse().ok()?;
             let m: u64 = parts[1].parse().ok()?;
             let sec: f64 = parts[2].parse().ok()?;
-            Some(h * 3_600_000 + m * 60_000 + (sec.max(0.0) * 1000.0).round() as u64)
+            let sec_ms = finite_ms(sec * 1000.0)?;
+            let total = h
+                .checked_mul(3_600_000)?
+                .checked_add(m.checked_mul(60_000)?)?
+                .checked_add(sec_ms)?;
+            if total <= MAX_TTML_MS as u64 {
+                Some(total)
+            } else {
+                None
+            }
         }
-        2 => parse_timestamp_ms(s),
-        1 => s
-            .parse::<f64>()
-            .ok()
-            .map(|v| (v.max(0.0) * 1000.0).round() as u64),
+        2 => parse_timestamp_ms(s).filter(|&ms| ms <= MAX_TTML_MS as u64),
+        1 => {
+            let v = s.parse::<f64>().ok()?;
+            finite_ms(v * 1000.0)
+        }
         _ => None,
     }
 }
@@ -2755,11 +3846,22 @@ fn find_tag_start(haystack: &str, tag_name: &str) -> Option<usize> {
 fn extract_xml_attr(open_tag: &str, attr_name: &str) -> Option<String> {
     for quote in ['"', '\''] {
         let pat = format!("{}={}", attr_name, quote);
-        if let Some(pos) = open_tag.find(&pat) {
-            let val_start = pos + pat.len();
-            if let Some(val_end) = open_tag[val_start..].find(quote) {
-                return Some(open_tag[val_start..val_start + val_end].to_string());
+        let mut offset = 0usize;
+        while let Some(rel) = open_tag[offset..].find(&pat) {
+            let pos = offset + rel;
+            let boundary_ok = pos == 0
+                || open_tag[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace);
+            if boundary_ok {
+                let val_start = pos + pat.len();
+                if let Some(val_end) = open_tag[val_start..].find(quote) {
+                    return Some(open_tag[val_start..val_start + val_end].to_string());
+                }
+                return None;
             }
+            offset = pos + 1;
         }
     }
     None
@@ -2767,25 +3869,70 @@ fn extract_xml_attr(open_tag: &str, attr_name: &str) -> Option<String> {
 
 fn strip_xml_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for ch in s.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+    let mut rest = s;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let after_lt = &rest[lt + 1..];
+        let Some(gt) = after_lt.find('>') else {
+            return out;
+        };
+        let tag_body = after_lt[..gt].trim();
+        let bytes = tag_body.as_bytes();
+        let is_br = tag_body.eq_ignore_ascii_case("br")
+            || tag_body.eq_ignore_ascii_case("br/")
+            || (bytes.len() >= 3
+                && bytes[..2].eq_ignore_ascii_case(b"br")
+                && matches!(bytes[2], b' ' | b'/' | b'\t'));
+        if is_br && !out.ends_with(char::is_whitespace) {
+            out.push(' ');
         }
+        rest = &after_lt[gt + 1..];
     }
+    out.push_str(rest);
     out
 }
 
 fn unescape_xml(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'")
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|&i| i <= 12) {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with('#') => {
+                    let num = &entity[1..];
+                    let code = if let Some(hex) =
+                        num.strip_prefix('x').or_else(|| num.strip_prefix('X'))
+                    {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        num.parse::<u32>().ok()
+                    };
+                    code.and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn normalize_for_match(s: &str) -> String {
@@ -3064,5 +4211,407 @@ mod tests {
         assert_eq!(syls[0].text.trim(), "Wake");
         assert_eq!(syls[0].start_ms, 10_250);
         assert_eq!(syls[1].start_ms, 10_750);
+    }
+
+    fn sample_track(title: &str, artist: &str, album: &str, duration_ms: u64) -> Track {
+        Track {
+            id: format!("tr-{}", normalize_for_match(title)),
+            provider: ProviderKind::Spotify,
+            provider_id: "sp-123".into(),
+            title: title.into(),
+            artist_name: artist.into(),
+            artist_id: None,
+            album_title: album.into(),
+            album_id: None,
+            album_artist: None,
+            duration_ms,
+            track_number: None,
+            disc_number: None,
+            artwork_url: None,
+            public_artwork_url: None,
+            preview_url: None,
+            stream_uri: None,
+            isrc: None,
+            release_year: None,
+            explicit: false,
+            bitrate_kbps: None,
+            format: None,
+            is_favorite: false,
+            is_preview_only: false,
+        }
+    }
+
+    #[test]
+    fn test_lyrics_cache_key_uses_v5() {
+        let tr = sample_track("Blinding Lights", "The Weeknd", "After Hours", 200_000);
+        assert!(lyrics_cache_key(&tr).starts_with("lyrics:v5:"));
+    }
+
+    #[test]
+    fn test_parse_ttml_syllable_words_melisma_and_metadata() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" itunes:timing="Word" xml:lang="en-US">
+        <head><metadata><iTunesMetadata><translations><translation><text for="L1"><p>Should not be parsed</p></text></translation></translations></iTunesMetadata></metadata></head>
+        <!-- comment with <p begin="0.000">ignored</p> -->
+        <body dur="5:54.320"><div>
+          <p begin="3.725" end="6.373" ttm:agent="v1"><span begin="3.725" end="4.140">Is</span> <span begin="4.140" end="4.526">this</span> <span begin="4.526" end="4.891">just</span> <span begin="4.891" end="5.274">fan</span><span begin="5.274" end="5.527">ta</span><span begin="5.527" end="6.373">sy?</span></p>
+          <p begin="17.660" end="26.500" ttm:agent="v1"><span begin="17.660" end="18.078">Look</span> <span begin="18.078" end="19.361">up</span> <span begin="19.361" end="26.500">see&#x27;n&#8217;</span></p>
+          <p begin="25.052" end="28.314" ttm:agent="v1"><span begin="25.394" end="25.812">just</span> <span begin="27.144" end="28.314">boy</span> <span ttm:role="x-bg"><span begin="25.052" end="27.549">(Ooh,</span> <span begin="27.549" end="28.418">poor)</span></span></p>
+          <p begin="30.000" end="32.000"/>
+        </div></body></tt>"#;
+
+        let meta = parse_ttml_metadata(ttml);
+        assert_eq!(meta.body_duration_ms, Some(354_320));
+        assert_eq!(meta.language.as_deref(), Some("en"));
+        assert_eq!(meta.timing_mode.as_deref(), Some("Word"));
+
+        let lines = parse_ttml(ttml);
+        // 3 lead lines + 1 split x-bg line (head <p>, comment <p>, and self-closing <p/> ignored)
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].text, "Is this just fantasy?");
+        let syls0 = lines[0].syllables.as_ref().unwrap();
+        assert_eq!(syls0.len(), 6);
+        assert_eq!(syls0[3].text, "fan");
+        assert_eq!(syls0[4].text, "ta");
+        assert_eq!(syls0[5].text, "sy?");
+
+        // Held final melisma (7.14s) must NOT be stripped by sanitize_syllables
+        assert_eq!(lines[1].text, "Look up see'n\u{2019}");
+        assert!(lines[1].syllables.is_some());
+
+        // Overlapping x-bg split cleanly
+        let bg = lines.iter().find(|l| l.is_background).expect("x-bg line");
+        assert_eq!(bg.text, "(Ooh, poor)");
+        assert_eq!(bg.start_ms, 25_052);
+        assert_eq!(bg.syllables.as_ref().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_parse_ttml_isolates_x_roman_and_x_translation_and_attr_boundaries() {
+        let ttml = r#"<tt xml:lang="ja"><body dur="1:30.000"><div>
+          <p data-end="99:00.000" begin="00:10.000" end="00:13.000">
+            <span begin="00:10.000" end="00:11.200">夜に</span><span begin="00:11.200" end="00:13.000">駆ける</span>
+            <span ttm:role="x-roman">Yoru ni kakeru</span>
+            <span ttm:role="x-translation">Racing into the night</span>
+          </p>
+        </div></body></tt>"#;
+        let lines = parse_ttml(ttml);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].end_ms, 13_000, "data-end must not shadow end");
+        assert_eq!(lines[0].text, "夜に駆ける");
+        assert_eq!(lines[0].romanization.as_deref(), Some("Yoru ni kakeru"));
+        assert_eq!(
+            lines[0].translation.as_deref(),
+            Some("Racing into the night")
+        );
+        assert_eq!(lines[0].syllables.as_ref().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_unison_candidate_rejects_guest_remix_and_edition_mismatches() {
+        // Real live failure observed on unison.betterlyrics.org: solo "Bad Guy" returned Justin Bieber remix
+        let bad_guy = sample_track("Bad Guy", "Billie Eilish", "WHEN WE ALL FALL ASLEEP, WHERE DO WE GO?", 194_000);
+        assert!(
+            !unison_candidate_matches_track(
+                &bad_guy,
+                "bad guy (with Justin Bieber)",
+                "Billie Eilish, Justin Bieber",
+                "bad guy (with Justin Bieber)",
+                Some(195.0),
+            ),
+            "must reject guest-collab remix for solo track"
+        );
+        assert!(
+            unison_candidate_matches_track(
+                &bad_guy,
+                "bad guy",
+                "Billie Eilish",
+                "WHEN WE ALL FALL ASLEEP, WHERE DO WE GO?",
+                Some(194.0),
+            ),
+            "exact solo track must pass"
+        );
+
+        // Live vs studio mismatch
+        let live = sample_track("Blinding Lights (Live)", "The Weeknd", "", 230_000);
+        assert!(!unison_candidate_matches_track(
+            &live,
+            "Blinding Lights",
+            "The Weeknd",
+            "After Hours",
+            Some(200.0),
+        ));
+
+        // Duration mismatch (>12s)
+        let bohrap = sample_track("Bohemian Rhapsody", "Queen", "A Night at the Opera", 354_000);
+        assert!(!unison_candidate_matches_track(
+            &bohrap,
+            "Bohemian Rhapsody",
+            "Queen",
+            "Greatest Hits",
+            Some(320.0),
+        ));
+    }
+
+    #[test]
+    fn test_waterfall_prefers_better_lyrics_word_sync_and_rejects_text_collision() {
+        let track = sample_track("Blinding Lights", "The Weeknd", "After Hours", 200_000);
+        let lrc_lines = parse_lrc(
+            "[00:27.39]I been tryna call\n[00:30.20]I been on my own for long enough\n\
+             [00:33.10]Maybe you can show me how to love maybe\n[00:38.50]I am going through withdrawals\n\
+             [00:41.50]You don't even have to do too much\n[00:44.40]You can turn me on with just a touch baby\n",
+        );
+        let lrc_doc = build_doc(&track.id, "lrclib", lrc_lines, None, false);
+
+        // Matching Better Lyrics word-synced doc MUST win over LRCLIB line-only
+        let good_ttml = r#"<tt xml:lang="en"><body dur="3:20.000"><div>
+          <p begin="27.395" end="29.000"><span begin="27.395" end="27.600">I</span> <span begin="27.600" end="28.100">been</span> <span begin="28.100" end="28.500">tryna</span> <span begin="28.500" end="29.000">call</span></p>
+          <p begin="30.200" end="32.500"><span begin="30.200" end="30.500">I</span> <span begin="30.500" end="31.000">been</span> <span begin="31.000" end="31.500">on</span> <span begin="31.500" end="32.500">my own for long enough</span></p>
+          <p begin="33.100" end="37.000"><span begin="33.100" end="34.000">Maybe</span> <span begin="34.000" end="37.000">you can show me how to love maybe</span></p>
+          <p begin="38.500" end="41.000"><span begin="38.500" end="41.000">I am going through withdrawals</span></p>
+          <p begin="41.500" end="44.000"><span begin="41.500" end="44.000">You don't even have to do too much</span></p>
+          <p begin="44.400" end="48.000"><span begin="44.400" end="48.000">You can turn me on with just a touch baby</span></p>
+        </div></body></tt>"#;
+        let good_bl = parse_better_lyrics_payload(&track, &serde_json::json!({ "ttml": good_ttml }))
+            .expect("valid better lyrics doc");
+        let picked = resolve_waterfall_candidates(&track, Some(good_bl), Some(lrc_doc.clone()), None)
+            .expect("must pick");
+        assert_eq!(picked.source, "betterlyrics");
+        assert!(picked.has_word_sync);
+
+        // Completely wrong song returned by Better Lyrics MUST be rejected via LRCLIB lexical cross-check
+        let wrong_ttml = r#"<tt xml:lang="en"><body dur="3:20.000"><div>
+          <p begin="10.000" end="12.000"><span begin="10.000" end="12.000">Yesterday all my troubles seemed far</span></p>
+          <p begin="13.000" end="15.000"><span begin="13.000" end="15.000">Now looks as though they stay</span></p>
+          <p begin="16.000" end="18.000"><span begin="16.000" end="18.000">Oh I believe in yesterday</span></p>
+          <p begin="19.000" end="21.000"><span begin="19.000" end="21.000">Suddenly am half the man used</span></p>
+          <p begin="22.000" end="24.000"><span begin="22.000" end="24.000">Shadow hanging over me today</span></p>
+          <p begin="25.000" end="27.000"><span begin="25.000" end="27.000">Yesterday came suddenly away</span></p>
+        </div></body></tt>"#;
+        let wrong_bl = parse_better_lyrics_payload(&track, &serde_json::json!({ "ttml": wrong_ttml }))
+            .expect("parsed wrong song");
+        let picked_safe =
+            resolve_waterfall_candidates(&track, Some(wrong_bl), Some(lrc_doc), None).expect("fallback");
+        assert_eq!(picked_safe.source, "lrclib");
+    }
+
+    async fn spawn_mock_http_server(
+        responses: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = Arc::clone(&hit_count);
+        tokio::spawn(async move {
+            let mut idx = 0usize;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                hits.fetch_add(1, Ordering::SeqCst);
+                let (status, extra_headers, body) = responses
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(("404 Not Found", "", "{}"));
+                idx += 1;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), hit_count)
+    }
+
+    #[tokio::test]
+    async fn test_better_lyrics_http_429_triggers_cooldown_and_skips_followup_requests() {
+        let (base, hits) = spawn_mock_http_server(vec![(
+            "429 Too Many Requests",
+            "Retry-After: 45\r\n",
+            r#"{"error":"rate limited"}"#,
+        )])
+        .await;
+        let client = reqwest::Client::new();
+        let cooldown = ProviderCooldown::new();
+        let track = sample_track("Blinding Lights", "The Weeknd", "After Hours", 200_000);
+
+        assert!(fetch_better_lyrics_from(&client, &base, &cooldown, &track).await.is_none());
+        assert!(cooldown.is_cooling_down());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Subsequent call during cooldown MUST short-circuit locally with zero network hits
+        assert!(fetch_better_lyrics_from(&client, &base, &cooldown, &track).await.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        cooldown.clear();
+    }
+
+    #[tokio::test]
+    async fn test_better_lyrics_401_fallback_strips_deluxe_for_studio_but_never_for_live() {
+        let ttml_body = r#"{"ttml":"<tt xml:lang=\"en\"><body dur=\"3:20.000\"><div><p begin=\"10.000\" end=\"12.000\"><span begin=\"10.000\" end=\"11.000\">Hold</span> <span begin=\"11.000\" end=\"12.000\">on</span></p></div></body></tt>"}"#;
+        let (base, hits) = spawn_mock_http_server(vec![
+            ("401 Unauthorized", "x-ratelimit-remaining: 10\r\n", r#"{"error":"API key required"}"#),
+            ("200 OK", "x-ratelimit-remaining: 9\r\n", ttml_body),
+        ])
+        .await;
+        let client = reqwest::Client::new();
+        let cooldown = ProviderCooldown::new();
+        let studio = sample_track("Blinding Lights", "The Weeknd", "After Hours (Deluxe)", 200_000);
+
+        let doc = fetch_better_lyrics_from(&client, &base, &cooldown, &studio)
+            .await
+            .expect("studio track should retry without album on 401");
+        assert_eq!(doc.source, "betterlyrics");
+        assert!(doc.has_word_sync);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // Live track MUST NOT retry stripped on 401
+        let (base_live, hits_live) = spawn_mock_http_server(vec![
+            ("401 Unauthorized", "x-ratelimit-remaining: 10\r\n", r#"{"error":"API key required"}"#),
+            ("200 OK", "x-ratelimit-remaining: 9\r\n", ttml_body),
+        ])
+        .await;
+        let live = sample_track("Blinding Lights (Live)", "The Weeknd", "Live at SoFi", 230_000);
+        assert!(fetch_better_lyrics_from(&client, &base_live, &cooldown, &live).await.is_none());
+        assert_eq!(hits_live.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_strip_xml_tags_handles_multibyte_utf8_angle_tags_without_panic() {
+        assert_eq!(strip_xml_tags("Hello <♪> world <日本語> <aé> <♡>"), "Hello  world   ");
+        assert_eq!(strip_xml_tags("Line one<br/>Line two<BR />Line three"), "Line one Line two Line three");
+
+        let ttml = r#"<tt><body><div>
+          <p begin="1.000" end="3.000"><span begin="1.000" end="2.000">Hi <♪></span> <span begin="2.000" end="3.000"><日本語>there<aé></span></p>
+        </div></body></tt>"#;
+        let lines = parse_ttml(ttml);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Hi there");
+    }
+
+    #[test]
+    fn test_untimed_ttml_stays_unsynced_and_yields_to_synced_fallback() {
+        let track = sample_track("Static Song", "Artist", "Album", 200_000);
+        let static_ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="None" xml:lang="en">
+          <body dur="3:20.000"><div>
+            <p>First static line</p>
+            <p>Second static line</p>
+          </div></body>
+        </tt>"#;
+        let bl_static = parse_better_lyrics_payload(&track, &serde_json::json!({ "ttml": static_ttml }))
+            .expect("should parse as plain fallback");
+        assert!(!bl_static.has_line_sync, "itunes:timing=None must NOT be flagged as line-synced");
+        assert!(!bl_static.has_word_sync);
+        assert_eq!(bl_static.lines[0].start_ms, 0);
+        assert_eq!(bl_static.lines[0].end_ms, 0);
+
+        // Synced NetEase MUST beat untimed Better Lyrics TTML when LRCLIB misses
+        let netease_synced = build_doc(
+            &track.id,
+            "netease",
+            parse_lrc("[00:10.00]First static line\n[00:15.00]Second static line\n"),
+            None,
+            false,
+        );
+        let picked = resolve_waterfall_candidates(&track, Some(bl_static.clone()), None, Some(netease_synced))
+            .expect("should pick synced NetEase");
+        assert_eq!(picked.source, "netease");
+        assert!(picked.has_line_sync);
+
+        // Without any synced fallback, untimed Better Lyrics still works as plain fallback
+        let plain_only = resolve_waterfall_candidates(&track, Some(bl_static), None, None)
+            .expect("should fall back to plain");
+        assert_eq!(plain_only.source, "betterlyrics");
+        assert!(!plain_only.has_line_sync);
+    }
+
+    #[test]
+    fn test_strip_benign_release_markers_preserves_features_and_editions() {
+        assert_eq!(
+            strip_benign_release_markers("Bohemian Rhapsody - 2011 Remaster"),
+            "Bohemian Rhapsody"
+        );
+        assert_eq!(
+            strip_benign_release_markers("Blinding Lights (Deluxe Edition)"),
+            "Blinding Lights"
+        );
+        // MUST preserve featured artist credits and structural editions
+        assert_eq!(
+            strip_benign_release_markers("Levitating (feat. DaBaby)"),
+            "Levitating (feat. DaBaby)"
+        );
+        assert_eq!(
+            strip_benign_release_markers("bad guy (with Justin Bieber)"),
+            "bad guy (with Justin Bieber)"
+        );
+        assert_eq!(
+            strip_benign_release_markers("Dreams (Club Remix)"),
+            "Dreams (Club Remix)"
+        );
+    }
+
+    #[test]
+    fn test_top_level_xbg_paragraph_isolates_inline_roman_and_translation() {
+        let ttml = r#"<tt xml:lang="ja"><body dur="1:00.000"><div>
+          <p begin="10.000" end="13.000" ttm:role="x-bg">
+            <span begin="10.000" end="13.000">夜に</span>
+            <span ttm:role="x-roman">Yoru ni</span>
+            <span ttm:role="x-translation">In the night</span>
+          </p>
+        </div></body></tt>"#;
+        let lines = parse_ttml(ttml);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].is_background);
+        assert_eq!(lines[0].text, "夜に");
+        assert_eq!(lines[0].romanization.as_deref(), Some("Yoru ni"));
+        assert_eq!(lines[0].translation.as_deref(), Some("In the night"));
+    }
+
+    #[test]
+    fn test_unison_artist_matching_enforces_word_boundaries() {
+        let iu = sample_track("Palette", "IU", "Palette", 217_000);
+        assert!(!unison_candidate_matches_track(&iu, "Palette", "Julius", "Palette", Some(217.0)));
+
+        let sia = sample_track("Chandelier", "Sia", "1000 Forms of Fear", 216_000);
+        assert!(!unison_candidate_matches_track(&sia, "Chandelier", "Asia", "Alpha", Some(216.0)));
+
+        let nas = sample_track("Memory Lane", "Nas", "Illmatic", 248_000);
+        assert!(!unison_candidate_matches_track(&nas, "Memory Lane", "Kansas", "Kansas", Some(248.0)));
+        assert!(!unison_candidate_matches_track(&nas, "Memory Lane", "Jonas Brothers", "Lines", Some(248.0)));
+
+        let m = sample_track("Pop Muzik", "M", "New York", 200_000);
+        assert!(!unison_candidate_matches_track(&m, "Pop Muzik", "Metallica", "Load", Some(200.0)));
+
+        let queen = sample_track("Bohemian Rhapsody", "Queen", "A Night at the Opera", 354_000);
+        assert!(unison_candidate_matches_track(&queen, "Bohemian Rhapsody", "Queen - Topic", "Bohemian Rhapsody", Some(354.0)));
+    }
+
+    #[test]
+    fn test_parse_ttml_time_rejects_non_finite_negative_and_overflow() {
+        assert_eq!(parse_ttml_time("NaN"), None);
+        assert_eq!(parse_ttml_time("NaNs"), None);
+        assert_eq!(parse_ttml_time("NaNms"), None);
+        assert_eq!(parse_ttml_time("inf"), None);
+        assert_eq!(parse_ttml_time("-1.5s"), None);
+        assert_eq!(parse_ttml_time("1e300"), None);
+        assert_eq!(parse_ttml_time("99999999999999:00:00"), None);
+        assert_eq!(parse_ttml_time("999999999999999:00"), None);
+        assert_eq!(parse_ttml_time("0:99999999999999999"), None);
+        assert_eq!(parse_ttml_time("01:02:03.456"), Some(3_723_456));
+        assert_eq!(parse_ttml_time("1.5m"), Some(90_000));
+        assert_eq!(parse_ttml_time("0.5h"), Some(1_800_000));
+    }
+
+    #[test]
+    fn test_redundant_nested_xbg_inside_xbg_paragraph_is_preserved() {
+        let ttml = r#"<tt><body><div>
+          <p begin="10.000" end="12.000" ttm:role="x-bg">
+            <span ttm:role="x-bg"><span begin="10.000" end="12.000">(ooh)</span></span>
+          </p>
+        </div></body></tt>"#;
+        let lines = parse_ttml(ttml);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].is_background);
+        assert_eq!(lines[0].text, "(ooh)");
     }
 }

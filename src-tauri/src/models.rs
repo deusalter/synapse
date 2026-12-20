@@ -187,17 +187,31 @@ pub struct LyricLine {
     pub is_background: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsAttribution {
+    pub provider_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitter_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitter_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricsDocument {
     pub track_id: String,
-    pub source: String, // "local" | "netease" | "lrclib" | "none"
+    pub source: String, // "local" | "betterlyrics" | "unison" | "netease" | "lrclib" | "none"
     pub has_word_sync: bool,
     pub has_line_sync: bool,
     pub is_instrumental: bool,
     pub language: Option<String>,
     pub lines: Vec<LyricLine>,
     pub plain_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<LyricsAttribution>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

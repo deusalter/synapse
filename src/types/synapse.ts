@@ -128,15 +128,23 @@ export interface LyricLine {
   isBackground?: boolean;
 }
 
+export interface LyricsAttribution {
+  providerName: string;
+  providerUrl?: string | null;
+  submitterName?: string | null;
+  submitterUrl?: string | null;
+}
+
 export interface LyricsDocument {
   trackId: string;
-  source: 'local' | 'netease' | 'lrclib' | 'none' | string;
+  source: 'local' | 'betterlyrics' | 'unison' | 'netease' | 'lrclib' | 'none' | string;
   hasWordSync: boolean;
   hasLineSync: boolean;
   isInstrumental: boolean;
   language?: string | null;
   lines: LyricLine[];
   plainText?: string | null;
+  attribution?: LyricsAttribution | null;
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';

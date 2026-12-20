@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useEffectiveLyricOffset } from './lyrics/lyricSync';
 import { PlaybackClock } from '../../services/playbackClock';
-import type { LyricLine, LyricsDocument, ThemeId } from '../../types/synapse';
+import { openExternalUrl } from '../../services/bridge';
+import type { LyricLine, LyricsAttribution, LyricsDocument, ThemeId } from '../../types/synapse';
 import { useThemeStore } from '../../stores/themeStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { buildTimeline, type TimedLine } from './lyricTimeline';
+import { formatSourceCaption, isSafeAttributionUrl } from './lyrics/lyricSource';
 import { prefersReducedMotion } from '../../hooks/usePresence';
 import {
   resolveLyricFont,
@@ -116,18 +118,82 @@ export function findScrollTargetIndex(
   return activeIdx;
 }
 
-export function formatSourceCaption(lyrics: LyricsDocument): string {
-  const srcMap: Record<string, string> = {
-    netease: 'NetEase',
-    lrclib: 'LRCLIB',
-    local: 'Local',
-    none: 'Archive',
+export { formatSourceCaption };
+
+const LyricsAttributionFooter: React.FC<{
+  attribution: LyricsAttribution;
+  color: string;
+  accentColor: string;
+}> = ({ attribution, color, accentColor }) => {
+  const providerHref = isSafeAttributionUrl(attribution.providerUrl) ? attribution.providerUrl : null;
+  const submitterHref = isSafeAttributionUrl(attribution.submitterUrl) ? attribution.submitterUrl : null;
+
+  const linkStyle: React.CSSProperties = {
+    background: 'none',
+    border: 'none',
+    padding: 0,
+    margin: 0,
+    font: 'inherit',
+    color: accentColor,
+    textDecoration: 'underline',
+    textUnderlineOffset: 3,
+    cursor: 'pointer',
+    opacity: 0.9,
   };
-  const src = srcMap[lyrics.source] ?? (lyrics.source ? lyrics.source : 'Archive');
-  if (lyrics.hasWordSync) return `Word-Sync · ${src}`;
-  if (lyrics.hasLineSync) return `Synced · ${src}`;
-  return src;
-}
+
+  return (
+    <div
+      data-lyr-attribution=""
+      style={{
+        marginTop: 20,
+        fontFamily: 'var(--font-mono)',
+        fontSize: 11,
+        letterSpacing: '0.04em',
+        color,
+        opacity: 0.72,
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: 6,
+      }}
+    >
+      {providerHref ? (
+        <button
+          type="button"
+          onClick={() => {
+            void openExternalUrl(providerHref);
+          }}
+          style={linkStyle}
+        >
+          Lyrics from {attribution.providerName}
+        </button>
+      ) : (
+        <span>Lyrics from {attribution.providerName}</span>
+      )}
+      {attribution.submitterName && (
+        <>
+          <span aria-hidden="true">·</span>
+          <span>
+            submitted by{' '}
+            {submitterHref ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void openExternalUrl(submitterHref);
+                }}
+                style={linkStyle}
+              >
+                {attribution.submitterName}
+              </button>
+            ) : (
+              <span>{attribution.submitterName}</span>
+            )}
+          </span>
+        </>
+      )}
+    </div>
+  );
+};
 
 function formatStampMs(ms: number): string {
   const safe = Math.max(0, Math.floor(ms / 1000));
@@ -1217,6 +1283,13 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                 />
               );
             })}
+            {lyrics.attribution && (
+              <LyricsAttributionFooter
+                attribution={lyrics.attribution}
+                color={style.stripMuted}
+                accentColor={style.activeAccent}
+              />
+            )}
           </div>
         </div>
       ) : (
@@ -1293,6 +1366,13 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                 </p>
               );
             })}
+            {lyrics.attribution && (
+              <LyricsAttributionFooter
+                attribution={lyrics.attribution}
+                color={style.stripMuted}
+                accentColor={style.activeAccent}
+              />
+            )}
           </div>
         </div>
       )}

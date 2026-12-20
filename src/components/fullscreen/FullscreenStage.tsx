@@ -221,6 +221,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 
   const [lyricsVisible, setLyricsVisible] = useState<boolean>(readPersistedLyricsPref);
   const [stageLayoutMode, setStageLayoutModeState] = useState<StageLayoutMode>(readStageLayoutPref);
+  const [companionQueueCollapsed, setCompanionQueueCollapsed] = useState<boolean>(false);
   // Lyrics font / text style / motion live in the lyrics prefs store (persisted there)
   const lyricsFontMode = useLyricsPrefs((s) => s.font);
   const isLyricsMode = hasDisplayableLyrics && lyricsVisible;
@@ -467,7 +468,14 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       };
       const digitFamily = e.key >= '1' && e.key <= '5' ? VISUALIZER_FAMILIES[Number(e.key) - 1] : undefined;
       const actions: Record<string, (() => void) | undefined> = {
-        q: andWake(() => useNavigationStore.getState().toggleQueueDrawer()),
+        q: andWake(() => {
+          const nav = useNavigationStore.getState();
+          if (nav.portraitCompanion) {
+            setCompanionQueueCollapsed((v) => !v);
+          } else {
+            nav.toggleQueueDrawer();
+          }
+        }),
         p: andWake(vis.cyclePalette),
         c: () => {
           toggleControls();
@@ -803,6 +811,8 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           showRomanization={showRomanization}
           resolvedLyricsFont={resolvedLyricsFont}
           controlsOpen={controlsOpen}
+          queueCollapsed={companionQueueCollapsed}
+          onToggleQueueCollapsed={() => setCompanionQueueCollapsed((v) => !v)}
           reserveTopRight={isMac ? 0 : CAPTION_BTN_W * 3}
           onSeek={handleLyricSeek}
           onToggleControls={() => {

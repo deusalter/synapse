@@ -55,8 +55,7 @@
   transform: scale(0.94);
 }
 .cmp-btn:focus-visible,
-.cmp-lyrics__seek:focus-visible,
-.cmp-entry__btn:focus-visible {
+.cmp-lyrics__seek:focus-visible {
   outline: 2px solid var(--cmp-accent, var(--accent-primary));
   outline-offset: 1px;
 }
@@ -438,29 +437,8 @@
   text-overflow: ellipsis;
 }
 
-/* ------------------------------------------------- title-bar entry */
-
-.cmp-entry {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  margin-right: 4px;
-}
-.cmp-entry__btn {
-  width: 28px;
-  height: 100%;
-  max-height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  opacity: 0.85;
-  transition: opacity 120ms ease, background 120ms ease;
-}
-.cmp-entry__btn:hover {
-  opacity: 1;
-  background: rgba(255, 255, 255, 0.1);
-}
+/* Title-bar entry buttons (.cmp-entry / .cmp-entry__btn) live in src/index.css so they style
+   from Frame 0 before this lazy chunk loads and stay consistent with narrow TitleBar rules. */
 
 @media (prefers-reduced-motion: reduce) {
   .cmp-mini__lyric-now {

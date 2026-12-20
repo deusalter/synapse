@@ -144,7 +144,7 @@ export const MonetIdentityOverlay: React.FC<{
     ? `synapse-veil-in ${REDUCED_FADE_MS}ms linear both`
     : !choreographed
       ? `synapse-monet-settle 220ms ${STAGE_EASE} both`
-      : `${hasLyrics && !compact ? 'synapse-monet-glide-in' : 'synapse-monet-rise-in'} ${SETTLE_T.identityMs}ms ` +
+      : `${hasLyrics && !compact && !portrait ? 'synapse-monet-glide-in' : 'synapse-monet-rise-in'} ${SETTLE_T.identityMs}ms ` +
         `${STAGE_EASE} ${SETTLE_T.identityDelayMs}ms both`;
 
   if (portrait && hasLyrics) {

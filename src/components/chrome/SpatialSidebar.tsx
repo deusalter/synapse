@@ -1052,6 +1052,22 @@ export const SpatialSidebar: React.FC = React.memo(() => {
 
   const playbackStatus = usePlaybackStatus();
 
+  // Matches index.css portrait/narrow docked-bottom breakpoint so popovers open upward instead of clipping off-screen
+  const [isDockedBottom, setIsDockedBottom] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-aspect-ratio: 10/11), (max-width: 960px)').matches
+      : false
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-aspect-ratio: 10/11), (max-width: 960px)');
+    const sync = () => setIsDockedBottom(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  const popoverPlacement = isDockedBottom ? 'up' : 'down';
+
   return (
     <aside className="nous-sidebar" aria-label="Now Playing and Up Next">
       {/* ==================== WINDOW 1: NOW PLAYING ==================== */}
@@ -1085,7 +1101,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
               className="font-mono"
               style={NOUS_QUALITY_STYLE}
               errorStyle={NOUS_QUALITY_ERROR_STYLE}
-              placement="down"
+              placement={popoverPlacement}
               align="right"
             />
           </div>
@@ -1193,7 +1209,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                       track={currentTrack}
                       compact
                       align="right"
-                      placement="down"
+                      placement={popoverPlacement}
                       buttonClassName="os-gadget-btn"
                       buttonStyle={SIDEBAR_ADD_TO_PLAYLIST_STYLE}
                     />

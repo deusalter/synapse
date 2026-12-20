@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -39,6 +39,8 @@ interface PortraitCompanionProps {
   showRomanization: boolean;
   resolvedLyricsFont: LyricsFontMode;
   controlsOpen: boolean;
+  queueCollapsed: boolean;
+  onToggleQueueCollapsed: () => void;
   reserveTopRight: number;
   onSeek: (ms: number) => void;
   onToggleControls: () => void;
@@ -71,6 +73,7 @@ const CompanionQueueRow: React.FC<{
     tabIndex={0}
     onClick={() => void usePlayerStore.getState().queueJump(index)}
     onKeyDown={(e) => {
+      if (e.target !== e.currentTarget) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         void usePlayerStore.getState().queueJump(index);
@@ -86,7 +89,11 @@ const CompanionQueueRow: React.FC<{
       <div className="fs-comp-qartist fs-ellip">{track.artistName}</div>
     </div>
     <span className="fs-comp-qdur font-mono">{formatTimeMs(track.durationMs)}</span>
-    <div className="fs-comp-qacts" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="fs-comp-qacts"
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
       {!isNext && (
         <button
           type="button"
@@ -127,6 +134,8 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
   showRomanization,
   resolvedLyricsFont,
   controlsOpen,
+  queueCollapsed,
+  onToggleQueueCollapsed,
   reserveTopRight,
   onSeek,
   onToggleControls,
@@ -143,7 +152,6 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
   const artworkMode = useThemeStore((s) => s.artworkMode);
   const isFavorite = useIsFavorite();
   const muted = useEffectivelyMuted();
-  const [queueCollapsed, setQueueCollapsed] = useState(false);
 
   const upNextEntries = useMemo(() => {
     const start = Math.max(0, queueIndex + 1);
@@ -217,6 +225,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
           <button
             type="button"
             className={`fs-comp-hbtn${controlsOpen ? ' fs-comp-hbtn--accent' : ''}`}
+            aria-pressed={controlsOpen}
             onClick={blurThen(onToggleControls)}
             title="Visualizer & Lyrics Settings (C)"
           >
@@ -251,6 +260,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
                   type="button"
                   className="fs-comp-key"
                   data-on={shuffle || undefined}
+                  aria-pressed={shuffle}
                   onClick={blurThen(player.toggleShuffle)}
                   aria-label="Shuffle"
                   title={shuffle ? 'Shuffle On' : 'Shuffle Off'}
@@ -288,6 +298,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
                   type="button"
                   className="fs-comp-key"
                   data-on={repeatMode !== 'off' || undefined}
+                  aria-pressed={repeatMode !== 'off'}
                   onClick={blurThen(player.cycleRepeat)}
                   aria-label={`Repeat: ${repeatMode}`}
                   title={`Repeat: ${repeatMode}`}
@@ -301,6 +312,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
                   type="button"
                   className="fs-comp-key"
                   data-on={isFavorite || undefined}
+                  aria-pressed={isFavorite}
                   disabled={!track}
                   onClick={blurThen(player.toggleFavorite)}
                   aria-label="Favorite"
@@ -382,8 +394,9 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
           <button
             type="button"
             className="fs-comp-qtoggle"
-            onClick={() => setQueueCollapsed((v) => !v)}
+            onClick={onToggleQueueCollapsed}
             aria-expanded={!queueCollapsed}
+            title="Toggle Up Next panel (Q)"
           >
             <ListMusic size={13} />
             <span className="font-mono">UP NEXT</span>

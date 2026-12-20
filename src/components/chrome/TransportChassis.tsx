@@ -1152,7 +1152,7 @@ export const TransportChassis: React.FC = React.memo(() => {
   if (theme === 'te_deck') {
     return (
       <footer
-        className="synapse-transport"
+        className="synapse-transport synapse-transport--te"
         aria-label="Playback Controls"
         style={{
           padding: '0 14px 10px',
@@ -1161,6 +1161,7 @@ export const TransportChassis: React.FC = React.memo(() => {
         }}
       >
         <div
+          className="synapse-transport-te-body"
           style={{
             position: 'relative',
             width: '100%',
@@ -1462,7 +1463,9 @@ export const TransportChassis: React.FC = React.memo(() => {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <TeOledSpectrum isPlaying={isPlaying} />
+              <span className="synapse-transport-aux" style={{ display: 'contents' }}>
+                <TeOledSpectrum isPlaying={isPlaying} />
+              </span>
               <QualityBadge className="font-mono" style={TE_QUALITY_STYLE} placement="up" align="right" />
 
             </div>
@@ -1481,6 +1484,7 @@ export const TransportChassis: React.FC = React.memo(() => {
 
           {/* Queue + Teal-LED STAGE [F] Hardware Bank */}
           <div
+            className="synapse-transport-te-bank"
             style={{
               height: 68,
               padding: '6px 8px',
@@ -1526,7 +1530,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               onClick={() => setFullscreen(true)}
               aria-label="Open Fullscreen Visualizer"
               title="Open Fullscreen Visualizer (F)"
-              className="font-mono"
+              className="font-mono synapse-transport-te-stage"
               style={{
                 width: 84,
                 height: 52,
@@ -1569,7 +1573,7 @@ export const TransportChassis: React.FC = React.memo(() => {
   if (theme === 'tdr_y2k') {
     return (
       <footer
-        className="synapse-transport"
+        className="synapse-transport synapse-transport--grid"
         aria-label="Playback Controls"
         style={{
           background: 'rgba(7, 9, 16, 0.96)',
@@ -1834,6 +1838,7 @@ export const TransportChassis: React.FC = React.memo(() => {
 
         {/* Right: Stereo L/R VU Bars + Volume + QUEUE + STAGE [F] */}
         <div
+          className="synapse-transport-right-cluster"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1842,7 +1847,9 @@ export const TransportChassis: React.FC = React.memo(() => {
             borderLeft: '1px solid rgba(244,246,250,0.12)',
           }}
         >
-          <TdrStereoVu isPlaying={isPlaying} />
+          <span className="synapse-transport-aux" style={{ display: 'contents' }}>
+            <TdrStereoVu isPlaying={isPlaying} />
+          </span>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
             <button
@@ -1955,6 +1962,7 @@ export const TransportChassis: React.FC = React.memo(() => {
 
         {/* Main Deck Row */}
         <div
+          className="synapse-transport-prismatic-grid"
           style={{
             flex: 1,
             display: 'grid',
@@ -2297,7 +2305,7 @@ export const TransportChassis: React.FC = React.memo(() => {
   if (theme === 'acid_riso') {
     return (
       <footer
-        className="synapse-transport"
+        className="synapse-transport synapse-transport--grid"
         aria-label="Playback Controls"
         style={{
           background: 'var(--accent-quaternary)',
@@ -2611,7 +2619,7 @@ export const TransportChassis: React.FC = React.memo(() => {
      ========================================================================== */
   return (
     <footer
-      className="synapse-transport"
+      className="synapse-transport synapse-transport--artflood"
       aria-label="Playback Controls"
       style={{
         background: 'rgba(10, 9, 20, 0.80)',
@@ -2628,7 +2636,10 @@ export const TransportChassis: React.FC = React.memo(() => {
       <ArtFloodTopScrubber />
 
       {/* Left: Minimal Cover + Track */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, width: 320 }}>
+      <div
+        className="synapse-transport-artflood-left"
+        style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, width: 320 }}
+      >
         <button
           type="button"
           onClick={() => setFullscreen(true)}
@@ -2821,7 +2832,10 @@ export const TransportChassis: React.FC = React.memo(() => {
       </div>
 
       {/* Right: Stepped Minimal Volume + Hairline Queue + Pixelated Stage [F] */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12, width: 320 }}>
+      <div
+        className="synapse-transport-artflood-right"
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12, width: 320 }}
+      >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
             type="button"
@@ -2894,7 +2908,7 @@ export const TransportChassis: React.FC = React.memo(() => {
           }}
         >
           <ListOrdered size={13} />
-          <span>Queue</span>
+          <span className="synapse-transport-label">Queue</span>
           {queueLength > 0 && (
             <span className="font-mono" style={{ fontSize: 10, color: 'var(--accent-primary)' }}>
               {queueLength}
@@ -2921,9 +2935,9 @@ export const TransportChassis: React.FC = React.memo(() => {
           }}
         >
           <GlyphStage size={12} color="var(--bg-void)" />
-          <span>STAGE</span>
+          <span className="synapse-transport-label">STAGE</span>
           <span
-            className="font-mono"
+            className="font-mono synapse-transport-label"
             style={{
               background: 'rgba(12,11,22,0.85)',
               color: '#f6e7c8',

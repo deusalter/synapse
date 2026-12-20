@@ -2088,6 +2088,10 @@ html[data-perf='low'] .fs-dock--prismatic .fs-dock-btn {
   border-top: 1px solid rgba(245, 239, 228, 0.14);
 }
 
+.fs-comp-scrub .fs-scrub--hairline {
+  align-items: center;
+}
+
 .fs-comp-scrub .fs-time {
   font-family: var(--font-mono);
   font-size: 10.5px;

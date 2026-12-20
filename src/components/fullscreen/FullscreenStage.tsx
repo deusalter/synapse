@@ -706,11 +706,13 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       if (!lyricsLayoutHud) return { ...box, top: 128, bottom: 16 };
       const narrowBottom = isPlaque
         ? 216
-        : theme === 'te_deck'
-          ? isCompactStage
-            ? 192
-            : 124
-          : 112;
+        : theme === 'nous_os' || theme === 'tdr_y2k'
+          ? 206
+          : theme === 'te_deck'
+            ? isCompactStage
+              ? 192
+              : 124
+            : 112;
       return { ...box, top: topBarHeight, bottom: narrowBottom };
     }
     // Wide landscape: with the HUD hidden or in side-deck worlds, lyrics take a column clear of the left.
@@ -819,7 +821,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       {activeCompanion ? (
         <PortraitCompanion
           theme={theme}
-          lyrics={matchedLyrics}
+          lyrics={matchedLyrics && renderedLyrics?.trackId === matchedLyrics.trackId ? renderedLyrics : matchedLyrics}
           showLyrics={isLyricsMode}
           keepLyricsHeight={showLyricsStage}
           lyricsPending={lyricsPending}

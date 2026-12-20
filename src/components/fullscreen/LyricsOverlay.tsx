@@ -28,6 +28,8 @@ export interface LyricsOverlayProps {
   onSeek: (ms: number) => void;
   paddingBottom?: number;
   centered?: boolean;
+  /** Portrait monitor layout: center-aligned editorial lyrics in a softly masked reading zone. */
+  portrait?: boolean;
   /** 'auto' (world face) or a font catalog id; the stage resolves layout-dependent auto. */
   fontOverride?: LyricsFontChoice;
   hideControls?: boolean;
@@ -442,7 +444,7 @@ function getWorldLyricsTheme(theme: ThemeId): WorldLyricsTheme {
    smoothly into the art instead of cutting a hard-edged band through it.
    ============================================================================ */
 
-export type LyricsVeilLayout = 'side' | 'stacked' | 'centered';
+export type LyricsVeilLayout = 'side' | 'stacked' | 'centered' | 'portrait';
 
 const VEIL_TINT: Record<ThemeId, [rgb: string, alpha: number]> = {
   art_flood: ['12, 10, 9', 0.56],
@@ -461,8 +463,12 @@ export function getLyricsVeilBackground(theme: ThemeId, layout: LyricsVeilLayout
       // Identity + lyrics sit as one centred group: pool the veil behind the group instead of
       // splitting the screen into a bright half and a dark half.
       return `radial-gradient(ellipse 78% 82% at 50% 50%, ${c(1)} 0%, ${c(0.86)} 48%, ${c(0.5)} 82%, ${c(0.3)} 100%)`;
+    case 'portrait':
+      // Vertical monitor: keep the top visualizer vibrant around the hero sleeve, then deepen
+      // smoothly across the lower reading zone so lyrics stay crisp even over bright shaders.
+      return `linear-gradient(180deg, ${c(0.18)} 0%, ${c(0.32)} 28%, ${c(0.84)} 46%, ${c(0.96)} 76%, ${c(0.88)} 100%)`;
     case 'stacked':
-      // Narrow / vertical windows: identity banner on top, lyrics below
+      // Narrow windows: identity banner on top, lyrics below
       return `linear-gradient(180deg, ${c(0.15)} 0%, ${c(0.55)} 18%, ${c(0.85)} 38%, ${c(0.9)} 72%, ${c(0.7)} 100%)`;
     case 'centered':
     default:
@@ -495,6 +501,7 @@ interface LyricRowProps {
   showRomanization: boolean;
   showInterlude: boolean;
   showIntro: boolean;
+  portrait: boolean;
   onSeekLine: (startMs: number) => void;
 }
 
@@ -518,23 +525,32 @@ const LyricRow = React.memo(function LyricRow({
   showRomanization,
   showInterlude,
   showIntro,
+  portrait,
   onSeekLine,
 }: LyricRowProps) {
   const lineHasCjk = isMostlyCjk || CJK_REGEX.test(line.text);
 
   // Single stable font size per line: zero glyph re-rasterization, zero reflow on activation
   const baseSize = line.isBackground
-    ? 20
+    ? portrait
+      ? 18
+      : 20
     : lineHasCjk
-      ? 30
+      ? portrait
+        ? 27
+        : 30
       : theme === 'tdr_y2k' || theme === 'acid_riso' || theme === 'prismatic'
-        ? 32
-        : 36;
+        ? portrait
+          ? 28
+          : 32
+        : portrait
+          ? 32
+          : 36;
   const fontSize = lineHasCjk ? baseSize : Math.round(baseSize * font.sizeScale * 10) / 10;
   const lineHeight = (lineHasCjk ? 1.36 : font.lineHeight) + (textStyle === 'plate' ? 0.16 : 0);
 
   const baseColor = isActive ? style.pastText : isPast ? style.pastText : style.upcomingText;
-  const accentLeft = style.borderAccentLeft;
+  const accentLeft = style.borderAccentLeft && !portrait;
 
   return (
     <div className="lyr-row" data-line-idx={idx}>
@@ -543,6 +559,7 @@ const LyricRow = React.memo(function LyricRow({
           className="lyr-breath lyr-breath--intro"
           style={{
             paddingLeft: accentLeft ? 18 : 0,
+            justifyContent: portrait ? 'center' : undefined,
             fontFamily:
               theme === 'tdr_y2k' || theme === 'nous_os'
                 ? 'var(--font-pixel-micro)'
@@ -565,20 +582,20 @@ const LyricRow = React.memo(function LyricRow({
         style={{
           display: 'flex',
           flexDirection: 'column',
-          alignItems: 'flex-start',
+          alignItems: portrait ? 'center' : 'flex-start',
           gap: 5,
-          textAlign: 'left',
+          textAlign: portrait ? 'center' : 'left',
           width: '100%',
-          maxWidth: '92%',
+          maxWidth: portrait ? '100%' : '92%',
           padding: accentLeft ? '6px 0 6px 18px' : '6px 0',
           borderLeft: accentLeft
             ? `3px solid ${isActive ? style.activeAccent : 'transparent'}`
             : 'none',
           opacity,
           transform: isActive
-            ? `translate3d(${activeShift}px, 0, 0) scale(${activeScale})`
+            ? `translate3d(${portrait ? 0 : activeShift}px, 0, 0) scale(${activeScale})`
             : 'translate3d(0, 0, 0) scale(1)',
-          transformOrigin: 'left center',
+          transformOrigin: portrait ? 'center center' : 'left center',
           cursor: 'pointer',
           position: 'relative',
         }}
@@ -589,7 +606,8 @@ const LyricRow = React.memo(function LyricRow({
             style={{
               position: 'absolute',
               top: -10,
-              left: accentLeft ? 18 : 0,
+              left: portrait ? '50%' : accentLeft ? 18 : 0,
+              transform: portrait ? 'translateX(-50%)' : undefined,
               fontFamily: theme === 'tdr_y2k' ? 'var(--font-pixel-micro)' : 'var(--font-mono)',
               fontSize: 9.5,
               letterSpacing: '0.08em',
@@ -688,7 +706,11 @@ const LyricRow = React.memo(function LyricRow({
         {showInterlude && (
           <span
             className="lyr-breath lyr-breath--gap"
-            style={{ left: accentLeft ? 18 : 0, color: style.activeAccent }}
+            style={{
+              left: portrait ? '50%' : accentLeft ? 18 : 0,
+              transform: portrait ? 'translateX(-50%)' : undefined,
+              color: style.activeAccent,
+            }}
           >
             <BreathDots color={style.activeAccent} />
           </span>
@@ -727,6 +749,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
   onSeek,
   paddingBottom = 120,
   centered = false,
+  portrait = false,
   fontOverride = 'auto',
   hideControls = false,
   controlsRight = 20,
@@ -851,15 +874,16 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
     return list ? (Array.from(list.children) as HTMLElement[]) : [];
   }, []);
 
+  const focalRatio = portrait ? 0.42 : FOCAL_RATIO;
   const followOffsetFor = useCallback(
     (idx: number): number => {
       const viewport = viewportRef.current;
       const rows = rowElements();
       const row = rows[Math.max(0, Math.min(rows.length - 1, idx))];
       if (!viewport || !row) return 0;
-      return row.offsetTop + row.offsetHeight / 2 - viewport.clientHeight * FOCAL_RATIO;
+      return row.offsetTop + row.offsetHeight / 2 - viewport.clientHeight * focalRatio;
     },
-    [rowElements]
+    [focalRatio, rowElements]
   );
 
   const applyOffset = useCallback(
@@ -1203,12 +1227,19 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
         <div
           ref={viewportRef}
           data-lyr-viewport="synced"
+          data-lyr-focal={String(focalRatio)}
           onWheel={handleWheel}
           style={{
             flex: 1,
             position: 'relative',
             overflow: 'hidden',
-            padding: centered ? '0 56px' : '0 48px 0 40px',
+            padding: portrait ? '0 36px' : centered ? '0 56px' : '0 48px 0 40px',
+            maskImage: portrait
+              ? 'linear-gradient(180deg, transparent 0%, #000 13%, #000 84%, transparent 100%)'
+              : undefined,
+            WebkitMaskImage: portrait
+              ? 'linear-gradient(180deg, transparent 0%, #000 13%, #000 84%, transparent 100%)'
+              : undefined,
           }}
         >
           <div
@@ -1219,11 +1250,11 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
               position: 'relative',
               display: 'flex',
               flexDirection: 'column',
-              gap: 26,
+              gap: portrait ? 22 : 26,
               // Same measure in both layouts, so lines keep their wrap when the stage glides
               // the column between centered and side.
-              maxWidth: 820,
-              margin: centered ? '0 auto' : undefined,
+              maxWidth: portrait ? 680 : 820,
+              margin: centered || portrait ? '0 auto' : undefined,
               paddingBottom: Math.max(120, paddingBottom),
             }}
           >
@@ -1232,7 +1263,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
               const isPast = activeLineIdx >= 0 && idx < activeLineIdx;
               const dist = activeLineIdx >= 0 ? Math.abs(idx - activeLineIdx) : idx;
 
-              // Distance-based focal falloff
+              // Distance-based focal falloff (tighter in portrait so tall screens don't show a 20-line wall)
               const opacity = isActive
                 ? 1
                 : activeLineIdx < 0
@@ -1242,20 +1273,24 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                       ? 0.54
                       : idx === 2
                         ? 0.36
-                        : 0.2
+                        : portrait
+                          ? 0.14
+                          : 0.2
                   : dist === 1
                     ? isPast
                       ? 0.44
                       : 0.68
                     : dist === 2
                       ? isPast
-                        ? 0.32
-                        : 0.48
+                        ? 0.28
+                        : 0.46
                       : dist === 3
                         ? isPast
-                          ? 0.22
-                          : 0.3
-                        : 0.18;
+                          ? (portrait ? 0.14 : 0.22)
+                          : (portrait ? 0.24 : 0.3)
+                        : portrait
+                          ? 0.08
+                          : 0.18;
 
               return (
                 <LyricRow
@@ -1279,6 +1314,7 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
                   showRomanization={showRomanization}
                   showInterlude={isActive && inInterlude}
                   showIntro={idx === 0 && activeLineIdx < 0 && inInterlude}
+                  portrait={portrait}
                   onSeekLine={handleLineClick}
                 />
               );
@@ -1301,9 +1337,11 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
             flex: 1,
             overflowY: 'auto',
             overflowX: 'hidden',
-            padding: centered
-              ? `22vh 56px ${Math.max(240, paddingBottom + 160)}px 56px`
-              : `22vh 48px ${Math.max(240, paddingBottom + 160)}px 40px`,
+            padding: portrait
+              ? `24px 36px ${Math.max(120, paddingBottom + 64)}px 36px`
+              : centered
+                ? `22vh 56px ${Math.max(240, paddingBottom + 160)}px 56px`
+                : `22vh 48px ${Math.max(240, paddingBottom + 160)}px 40px`,
             scrollbarWidth: 'none',
             msOverflowStyle: 'none',
           }}
@@ -1314,10 +1352,11 @@ export const LyricsOverlay = React.memo(function LyricsOverlay({
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
-              maxWidth: 740,
-              margin: centered ? '0 auto' : undefined,
-              paddingLeft: 16,
-              borderLeft: `2px solid ${style.activeAccent}`,
+              maxWidth: portrait ? 680 : 740,
+              margin: centered || portrait ? '0 auto' : undefined,
+              paddingLeft: portrait ? 0 : 16,
+              borderLeft: portrait ? 'none' : `2px solid ${style.activeAccent}`,
+              textAlign: portrait ? 'center' : undefined,
             }}
           >
             {plainParagraphs.map((line, idx) => {

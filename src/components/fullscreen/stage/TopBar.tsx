@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Copy, EyeOff, ListMusic, Minus, SlidersHorizontal, Square, X } from 'lucide-react';
+import { ArrowLeft, Copy, EyeOff, ListMusic, Minus, Rows3, SlidersHorizontal, Square, X } from 'lucide-react';
 import type { ThemeId } from '../../../types/synapse';
 import { bridge } from '../../../services/bridge';
 import { usePlayerStore } from '../../../stores/playerStore';
@@ -117,12 +117,24 @@ export const StageTopBar: React.FC<{
   visible: boolean;
   reduceMotion: boolean;
   controlsOpen: boolean;
+  isPortrait?: boolean;
   onExit: () => void;
   onToggleControls: () => void;
   onToggleHud: () => void;
+  onToggleCompanion?: () => void;
   onHoverChange: (hovered: boolean) => void;
 }> = ({
-  theme, visible, reduceMotion, controlsOpen, reserveRight, onExit, onToggleControls, onToggleHud, onHoverChange,
+  theme,
+  visible,
+  reduceMotion,
+  controlsOpen,
+  isPortrait = false,
+  reserveRight,
+  onExit,
+  onToggleControls,
+  onToggleHud,
+  onToggleCompanion,
+  onHoverChange,
 }) => (
   <header
     aria-hidden={!visible}
@@ -149,6 +161,17 @@ export const StageTopBar: React.FC<{
     </button>
 
     <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+      {isPortrait && onToggleCompanion && (
+        <button
+          type="button"
+          className="stage-bar-btn fs-bar-btn"
+          onClick={blurThen(onToggleCompanion)}
+          title="Vertical Companion — Art + Lyrics + Queue (V)"
+        >
+          <Rows3 size={12} />
+          <span>{theme === 'art_flood' || theme === 'nous_os' ? 'Companion' : 'STACK'}</span>
+        </button>
+      )}
       <StageQueueButton />
       <button
         type="button"

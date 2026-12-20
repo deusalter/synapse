@@ -537,6 +537,7 @@ export const TitleBar: React.FC = () => {
       >
         {/* MAIN ROW: [< >] [SYNAPSE] [Library] [ === SPOTIFY-STYLE INLINE SEARCH === ] [Discover] [Connections] [Visualizer F] */}
         <div
+          className="synapse-titlebar-main"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -703,7 +704,7 @@ export const TitleBar: React.FC = () => {
               <GlyphSynapseMark size={isNous ? 15 : 16} />
             )}
             <span
-              className={isNous ? 'font-pixel' : isTe ? 'font-mono' : 'font-syne'}
+              className={`${isNous ? 'font-pixel' : isTe ? 'font-mono' : 'font-syne'} synapse-titlebar-brand-text`}
               style={{
                 fontSize: isNous ? 11.5 : isTe ? 11 : isRiso ? 12.5 : 13.5,
                 fontWeight: isNous ? 400 : 800,
@@ -753,10 +754,11 @@ export const TitleBar: React.FC = () => {
             ref={searchFormRef}
             onSubmit={handleSearchSubmit}
             data-no-drag="true"
+            className="synapse-titlebar-search"
             style={{
               position: 'relative',
-              flex: '1 1 320px',
-              minWidth: 200,
+              flex: '1 1 280px',
+              minWidth: 110,
               maxWidth: 520,
               display: 'flex',
               alignItems: 'center',
@@ -1007,9 +1009,9 @@ export const TitleBar: React.FC = () => {
                           : 'var(--accent-primary)'
               }
             />
-            <span>Visualizer</span>
+            <span className="synapse-titlebar-vis-label">Visualizer</span>
             <span
-              className="font-mono"
+              className="font-mono synapse-titlebar-vis-key"
               style={{
                 fontSize: 9,
                 fontWeight: 700,
@@ -1043,6 +1045,7 @@ export const TitleBar: React.FC = () => {
 
         {/* RIGHT CLUSTER: tDR Format Pill + Frameless Window Controls (- □ ×) */}
         <div
+          className="synapse-titlebar-right"
           style={{
             display: 'flex',
             alignItems: 'center',

@@ -407,7 +407,7 @@ const AlbumDetailBody: React.FC<AlbumDetailBodyProps> = ({
     >
       {/* ALBUM HEADER (renders at Frame 0 from cache OR remembered summary) */}
       <section
-        className="print-plate print-plate--offset"
+        className="print-plate print-plate--offset synapse-detail-hero"
         style={{
           padding: 22,
           display: 'grid',
@@ -417,6 +417,7 @@ const AlbumDetailBody: React.FC<AlbumDetailBodyProps> = ({
         }}
       >
         <div
+          className="synapse-detail-hero-art"
           style={{ width: 248, height: 248, flexShrink: 0, cursor: resolvedAlbum ? 'zoom-in' : 'default' }}
           title={resolvedAlbum ? 'Open liner notes' : undefined}
           onClick={() => resolvedAlbum && openLinerNotes(resolvedAlbum.id)}

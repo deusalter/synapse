@@ -277,7 +277,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId }) => {
     >
       {/* ARTIST HEADER */}
       <section
-        className="print-plate print-plate--offset"
+        className="print-plate print-plate--offset synapse-artist-hero"
         style={{
           padding: 22,
           display: 'grid',
@@ -286,7 +286,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId }) => {
           alignItems: 'center',
         }}
       >
-        <div style={{ width: 176, height: 176, flexShrink: 0 }}>
+        <div className="synapse-artist-hero-art" style={{ width: 176, height: 176, flexShrink: 0 }}>
           <ArtworkPlate
             url={artistData.imageUrl}
             alt={artistData.name}
@@ -402,7 +402,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId }) => {
               return (
                 <div
                   key={track.id}
-                  className={`ledger-row ${isCurrent ? 'ledger-row--playing' : ''}`}
+                  className={`ledger-row synapse-artist-track-row ${isCurrent ? 'ledger-row--playing' : ''}`}
                   onClick={() => void playTrack(track, artistData.topTracks, idx)}
                   style={{
                     gridTemplateColumns: '36px 38px minmax(0, 1.35fr) minmax(0, 1fr) 54px 132px',
@@ -446,6 +446,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId }) => {
 
                   <button
                     type="button"
+                    className="synapse-artist-track-album"
                     onClick={(e) => {
                       e.stopPropagation();
                       if (track.albumId) openAlbum(track.albumId, track.albumTitle);

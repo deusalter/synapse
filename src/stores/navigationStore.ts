@@ -77,6 +77,7 @@ export interface NavigationStoreState {
   commandPaletteOpen: boolean;
   queueDrawerOpen: boolean;
   fullscreenOpen: boolean;
+  portraitCompanion: boolean;
 
   navigate: (route: NavRoute, label?: string) => void;
   goBack: () => void;
@@ -93,6 +94,8 @@ export interface NavigationStoreState {
 
   toggleFullscreen: (force?: boolean) => void;
   setFullscreen: (open: boolean) => void;
+  setPortraitCompanion: (open: boolean) => void;
+  openPortraitCompanion: () => void;
   toggleQueueDrawer: (force?: boolean) => void;
   setQueueDrawer: (open: boolean) => void;
   toggleCommandPalette: (force?: boolean) => void;
@@ -117,6 +120,7 @@ export const useNavigationStore = create<NavigationStoreState>((set, get) => ({
   commandPaletteOpen: false,
   queueDrawerOpen: false,
   fullscreenOpen: false,
+  portraitCompanion: false,
 
   navigate: (route, label) => {
     const state = get();
@@ -224,13 +228,31 @@ export const useNavigationStore = create<NavigationStoreState>((set, get) => ({
   },
 
   toggleFullscreen: (force) => {
-    set((s) => ({
-      fullscreenOpen: typeof force === 'boolean' ? force : !s.fullscreenOpen,
-    }));
+    set((s) => {
+      const next = typeof force === 'boolean' ? force : !s.fullscreenOpen;
+      return {
+        fullscreenOpen: next,
+        portraitCompanion: next ? s.portraitCompanion : false,
+      };
+    });
   },
 
   setFullscreen: (open) => {
-    set({ fullscreenOpen: open });
+    set((s) => ({
+      fullscreenOpen: open,
+      portraitCompanion: open ? s.portraitCompanion : false,
+    }));
+  },
+
+  setPortraitCompanion: (open) => {
+    set((s) => ({
+      portraitCompanion: open,
+      queueDrawerOpen: open ? false : s.queueDrawerOpen,
+    }));
+  },
+
+  openPortraitCompanion: () => {
+    set({ fullscreenOpen: true, portraitCompanion: true, queueDrawerOpen: false });
   },
 
   toggleQueueDrawer: (force) => {

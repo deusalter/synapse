@@ -31,7 +31,7 @@ export const MIN_SIZE: Record<CompactMode, Size> = {
 };
 
 /** The normal app window's minimum, restored on exit (matches tauri.conf.json). */
-export const NORMAL_MIN_SIZE: Size = { w: 1024, h: 680 };
+export const NORMAL_MIN_SIZE: Size = { w: 640, h: 680 };
 
 /** Wide windows get the strip layout; anything closer to square gets the tile. */
 export function layoutForSize(w: number, h: number): MiniLayout {

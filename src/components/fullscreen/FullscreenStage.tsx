@@ -20,6 +20,7 @@ import { VisualizerControls, type LyricsFontMode, type StageLayoutMode } from '.
 import { MonetIdentityOverlay } from './stage/MonetIdentity';
 import { StagePeekDock } from './stage/PeekDock';
 import { EditorialMattePlaque, PlaqueTelemetryPill } from './stage/Plaque';
+import { PortraitCompanion } from './stage/PortraitCompanion';
 import { StageSeekStrip } from './stage/Scrubbers';
 import { CAPTION_BTN_W, StageTopBar, StageWindowControls } from './stage/TopBar';
 import { WorldDeck } from './stage/WorldDecks';
@@ -113,7 +114,13 @@ function readLyricsAnchor(box: HTMLElement): { x: number; y: number } | null {
   if (!col || !viewport) return null;
   const c = col.getBoundingClientRect();
   const v = viewport.getBoundingClientRect();
-  const focal = viewport.dataset.lyrViewport === 'synced' ? LYRICS_FOCAL_RATIO : 0;
+  const parsedFocal = Number(viewport.dataset.lyrFocal);
+  const focal =
+    viewport.dataset.lyrViewport === 'synced'
+      ? Number.isFinite(parsedFocal) && parsedFocal > 0
+        ? parsedFocal
+        : LYRICS_FOCAL_RATIO
+      : 0;
   return { x: c.left, y: v.top + v.height * focal };
 }
 
@@ -148,6 +155,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const lowPerf = isLowPerf();
 
   const setFullscreen = useNavigationStore((s) => s.setFullscreen);
+  const portraitCompanion = useNavigationStore((s) => s.portraitCompanion);
+  const setPortraitCompanion = useNavigationStore((s) => s.setPortraitCompanion);
+  // Latch Companion mode during the 340ms exit fade so closing never flashes the Poster Stage
+  const lastCompanionRef = useRef<boolean>(portraitCompanion);
+  if (!closing) lastCompanionRef.current = portraitCompanion;
+  const activeCompanion = closing ? lastCompanionRef.current : portraitCompanion;
 
   // Playback position, volume and the like are read by the parts that show them, so the
   // stage itself doesn't re-render as the song plays.
@@ -208,6 +221,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 
   const [lyricsVisible, setLyricsVisible] = useState<boolean>(readPersistedLyricsPref);
   const [stageLayoutMode, setStageLayoutModeState] = useState<StageLayoutMode>(readStageLayoutPref);
+  const [companionQueueCollapsed, setCompanionQueueCollapsed] = useState<boolean>(false);
   // Lyrics font / text style / motion live in the lyrics prefs store (persisted there)
   const lyricsFontMode = useLyricsPrefs((s) => s.font);
   const isLyricsMode = hasDisplayableLyrics && lyricsVisible;
@@ -239,9 +253,9 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cursorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Hovering the controls, an open settings panel or a scrub keeps the HUD from settling.
+  // Hovering the controls, an open settings panel, a scrub, or Companion mode keeps the HUD from settling.
   const holdChromeRef = useRef(false);
-  holdChromeRef.current = hudHovered || controlsOpen || isScrubbing;
+  holdChromeRef.current = hudHovered || controlsOpen || isScrubbing || activeCompanion;
   const settledRef = useRef(false);
   settledRef.current = hudIdle || !hudVisible;
 
@@ -311,10 +325,11 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     wakeHud();
   }, [setHudVisible, wakeHud]);
 
-  // Once settled or hidden, a hover state left over from the hidden deck must not pin the dock open.
+  // Once settled, hidden, or in Companion mode (whose mount unmounts the deck/top bar without
+  // firing onMouseLeave), clear any leftover hover state so the HUD can auto-settle on return.
   useEffect(() => {
-    if (hudIdle || !hudVisible) setHudHovered(false);
-  }, [hudIdle, hudVisible]);
+    if (hudIdle || !hudVisible || activeCompanion) setHudHovered(false);
+  }, [activeCompanion, hudIdle, hudVisible]);
 
   // Always start with HUD visible whenever entering FullscreenStage
   useEffect(() => {
@@ -433,7 +448,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
           return;
         }
         const vis = useVisualizerStore.getState();
-        if (vis.controlsOpen && vis.hudVisible) {
+        if (vis.controlsOpen && (nav.portraitCompanion || vis.hudVisible)) {
           setControlsOpen(false);
           setHudVisible(true);
           wakeHud();
@@ -454,7 +469,14 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       };
       const digitFamily = e.key >= '1' && e.key <= '5' ? VISUALIZER_FAMILIES[Number(e.key) - 1] : undefined;
       const actions: Record<string, (() => void) | undefined> = {
-        q: andWake(() => useNavigationStore.getState().toggleQueueDrawer()),
+        q: andWake(() => {
+          const nav = useNavigationStore.getState();
+          if (nav.portraitCompanion) {
+            setCompanionQueueCollapsed((v) => !v);
+          } else {
+            nav.toggleQueueDrawer();
+          }
+        }),
         p: andWake(vis.cyclePalette),
         c: () => {
           toggleControls();
@@ -464,7 +486,17 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         t: isLyricsMode ? andWake(() => vis.setShowTranslations(!vis.showTranslations)) : undefined,
         r: isLyricsMode ? andWake(() => vis.setShowRomanization(!vis.showRomanization)) : undefined,
         m: andWake(player.toggleMute),
-        h: () => (settledRef.current ? restoreHud() : setHudVisible(false)),
+        h: () => {
+          if (useNavigationStore.getState().portraitCompanion) return;
+          if (settledRef.current) restoreHud();
+          else setHudVisible(false);
+        },
+        v: () => {
+          const next = !useNavigationStore.getState().portraitCompanion;
+          setPortraitCompanion(next);
+          if (!next) restoreHud();
+          else wakeHud();
+        },
         f: handleExit,
       };
       const action =
@@ -482,7 +514,15 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [
-    handleExit, handleToggleLyrics, isLyricsMode, restoreHud, setControlsOpen, setHudVisible, toggleControls, wakeHud,
+    handleExit,
+    handleToggleLyrics,
+    isLyricsMode,
+    restoreHud,
+    setControlsOpen,
+    setHudVisible,
+    setPortraitCompanion,
+    toggleControls,
+    wakeHud,
   ]);
 
   // Chrome settles out after a few idle seconds (lyrics and song identity stay) and only an
@@ -508,15 +548,29 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const resolvedLyricsFont: LyricsFontMode =
     lyricsFontMode === 'auto' && isPlaque ? 'instrument-serif' : lyricsFontMode;
 
-  // Responsive viewport detection so narrow windows and vertical monitors never overlap the
-  // song identity and the lyrics
+  // Separate true vertical monitors (`isPortrait`) from narrow landscape windows so tall
+  // portrait displays get a dedicated concert-poster layout instead of a cramped banner fallback.
   const [viewportSize, setViewportSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   useEffect(() => {
     const onResize = () => setViewportSize({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-  const isCompactOrPortrait = viewportSize.w < 1040 || viewportSize.h > viewportSize.w;
+  const isPortrait = viewportSize.h > viewportSize.w * 1.12;
+  const isNarrowLandscape = !isPortrait && viewportSize.w < 1040;
+  const isCompactOrPortrait = isPortrait || isNarrowLandscape;
+  const isCompactStage = isPortrait || viewportSize.w < 900;
+
+  const portraitMetrics = useMemo(() => {
+    const { w, h } = viewportSize;
+    const heroTop = Math.round(Math.max(36, Math.min(h * 0.045, 76)));
+    const heroCover = Math.round(Math.max(196, Math.min(w * 0.44, h * 0.235, 420)));
+    const posterCover = Math.round(Math.max(260, Math.min(w * 0.58, h * 0.34, 520)));
+    // Reserve space for the hero sleeve + split clock + 2-line title/artist/album stack + breathing room
+    const lyricsTopSettled = Math.round(heroTop + heroCover + 176);
+    return { heroTop, heroCover, posterCover, lyricsTopSettled };
+  }, [viewportSize]);
+
   // Hidden-HUD spread: song identity and lyrics read as one centered two-column group that
   // scales with the screen, instead of a small block pinned to the edge and lyrics floating mid-screen.
   const sideSpread = useMemo(() => {
@@ -533,23 +587,24 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
 
   // Where the lyrics actually sit drives both the DOM veil and the shader's focal safe-zone,
   // so neither paints a dark band over art that has no lyrics on it.
-  const lyricsVeilLayout: LyricsVeilLayout = isCompactOrPortrait
-    ? 'stacked'
-    : isSideDeckWorld || !showChrome
-      ? 'side'
-      : 'centered';
+  const lyricsVeilLayout: LyricsVeilLayout = isPortrait
+    ? 'portrait'
+    : isNarrowLandscape
+      ? 'stacked'
+      : isSideDeckWorld || !showChrome
+        ? 'side'
+        : 'centered';
 
   // Adaptive focal safe-zone (stays active when the HUD is hidden). A gentle nudge only: the
-  // DOM veil keeps lyrics legible, and a hard shader rail split the screen into a bright left
-  // half and a muddy right half.
+  // DOM veil keeps lyrics legible, and in portrait lifts the shader halo up behind the hero sleeve.
   useEffect(() => {
     engineRef.current?.setSafeZone({
-      focalOffsetX: isLyricsMode && lyricsVeilLayout === 'side' ? -0.08 : 0,
-      focalOffsetY: 0,
+      focalOffsetX: !activeCompanion && isLyricsMode && lyricsVeilLayout === 'side' ? -0.08 : 0,
+      focalOffsetY: !activeCompanion && isPortrait && isLyricsMode && !showChrome ? 0.22 : isPortrait ? 0.06 : 0,
       railWidth: 0,
       veilStrength: 0,
     });
-  }, [isLyricsMode, lyricsVeilLayout]);
+  }, [activeCompanion, isLyricsMode, isPortrait, lyricsVeilLayout, showChrome]);
 
   // When the HUD hides or shows, the lyrics column moves to a different box. FLIP it: read
   // where the column's focal point is, switch the layout, then play a transform from the old
@@ -620,17 +675,45 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     const box: React.CSSProperties = {
       position: 'absolute',
       left: 0,
-      right: controlsOpen && lyricsLayoutHud ? STUDIO_INSPECTOR_CLEARANCE : 0,
+      right: controlsOpen && lyricsLayoutHud && !isCompactStage ? STUDIO_INSPECTOR_CLEARANCE : 0,
       zIndex: 210,
       pointerEvents: 'auto',
       overflow: 'hidden',
       // Only the inspector clearance animates here; the HUD switch glides via the FLIP above.
       transition: reduceMotion ? 'none' : `right 200ms ${STAGE_EASE}`,
     };
-    // Narrow windows and vertical monitors stack vertically so identity / plaque and lyrics never collide.
-    if (isCompactOrPortrait) {
+    // Vertical monitors: dedicated lower-half reading zone beneath the hero poster when settled,
+    // or spacious centered stage above the bottom control console when controls are visible.
+    if (isPortrait) {
+      if (!lyricsLayoutHud) {
+        return { ...box, top: portraitMetrics.lyricsTopSettled, bottom: 28 };
+      }
+      const bottomClearance = isPlaque
+        ? 288
+        : theme === 'nous_os' || theme === 'tdr_y2k'
+          ? 206
+          : theme === 'te_deck'
+            ? 192
+            : 120;
+      return {
+        ...box,
+        top: isPlaque ? 64 : topBarHeight + 16,
+        bottom: bottomClearance,
+      };
+    }
+    // Narrow landscape windows stack vertically so the compact banner and lyrics never collide.
+    if (isNarrowLandscape) {
       if (!lyricsLayoutHud) return { ...box, top: 128, bottom: 16 };
-      return { ...box, top: topBarHeight, bottom: isPlaque ? 216 : theme === 'te_deck' ? 124 : 112 };
+      const narrowBottom = isPlaque
+        ? 216
+        : theme === 'nous_os' || theme === 'tdr_y2k'
+          ? 206
+          : theme === 'te_deck'
+            ? isCompactStage
+              ? 192
+              : 124
+            : 112;
+      return { ...box, top: topBarHeight, bottom: narrowBottom };
     }
     // Wide landscape: with the HUD hidden or in side-deck worlds, lyrics take a column clear of the left.
     if (isSideDeckWorld || !lyricsLayoutHud) {
@@ -646,21 +729,31 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   }, [
     controlsOpen,
     lyricsLayoutHud,
-    isCompactOrPortrait,
+    isPortrait,
+    isNarrowLandscape,
+    isCompactStage,
     isSideDeckWorld,
     isPlaque,
+    portraitMetrics,
     reduceMotion,
     sideSpread,
     theme,
     topBarHeight,
   ]);
 
-  const hideCursor = cursorIdle && !controlsOpen && !isScrubbing;
+  const hideCursor = !activeCompanion && cursorIdle && !controlsOpen && !isScrubbing;
   const chromeProps = { visible: showChrome, reduceMotion, controlsOpen, onHoverChange: setHudHovered };
+  const toggleCompanion = useCallback(() => {
+    const next = !useNavigationStore.getState().portraitCompanion;
+    setPortraitCompanion(next);
+    if (!next) restoreHud();
+  }, [restoreHud, setPortraitCompanion]);
 
   return (
     <div
       className={`synapse-fullscreen-stage${hideCursor ? ' synapse-stage--cursor-hidden' : ''}`}
+      data-portrait={isPortrait ? '1' : undefined}
+      data-compact-stage={isCompactStage ? '1' : undefined}
       onMouseMove={(e) => {
         handleStageMouseMove(e);
         setNearTop(e.clientY <= CAPTION_REVEAL_PX);
@@ -712,24 +805,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         }}
       />
 
-      {/* Peek dock: while settled, movement fades this in over the art (layout untouched) */}
-      {!closing && (
-        <StagePeekDock
-          shown={peekShown}
-          reduceMotion={reduceMotion}
-          world={world}
-          onShowControls={restoreHud}
-          onHoverChange={setHudHovered}
-          onActivity={wakeHud}
-        />
-      )}
-
       {/* Window buttons: hidden until the pointer nears the top, like a normal app's caption */}
       {!closing && (
         <StageWindowControls
-          shown={captionShown}
-          inBar={!isPlaque && showChrome}
-          height={!isPlaque && showChrome ? topBarHeight : CAPTION_FLOAT_H}
+          shown={activeCompanion || captionShown}
+          inBar={activeCompanion || (!isPlaque && showChrome)}
+          height={activeCompanion ? 40 : !isPlaque && showChrome ? topBarHeight : CAPTION_FLOAT_H}
           isOsFullscreen={isOsFullscreen}
           reduceMotion={reduceMotion}
           onToggleFullscreen={handleToggleOsFullscreen}
@@ -737,171 +818,221 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         />
       )}
 
-      {/* Top bar or floating plaque pill (kept mounted so HUD hide transitions smoothly) */}
-      {isPlaque ? (
-        <PlaqueTelemetryPill visible={showChrome} reduceMotion={reduceMotion} onHoverChange={setHudHovered} />
-      ) : (
-        <StageTopBar
+      {activeCompanion ? (
+        <PortraitCompanion
           theme={theme}
-          visible={showChrome}
-          reduceMotion={reduceMotion}
+          lyrics={matchedLyrics && renderedLyrics?.trackId === matchedLyrics.trackId ? renderedLyrics : matchedLyrics}
+          showLyrics={isLyricsMode}
+          keepLyricsHeight={showLyricsStage}
+          lyricsPending={lyricsPending}
+          isInstrumental={Boolean(matchedLyrics?.isInstrumental)}
+          showTranslations={showTranslations}
+          showRomanization={showRomanization}
+          resolvedLyricsFont={resolvedLyricsFont}
           controlsOpen={controlsOpen}
-          reserveRight={isMac ? 0 : CAPTION_BTN_W * 3}
-          onExit={handleExit}
-          onToggleControls={toggleControls}
-          onToggleHud={() => setHudVisible(false)}
-          onHoverChange={setHudHovered}
-        />
-      )}
-
-      {/* Lyrics veil. Gradients can't transition, so the centered and side veils are two stacked
-          layers that crossfade in step with the lyrics glide. The incoming layer leads and the
-          outgoing one trails, so the art never flashes brighter mid-switch. */}
-      {lyricsPresence.mounted && renderedLyrics && (
-        <div
-          aria-hidden="true"
-          className="synapse-lyrics-veil fs-layer"
-          style={{
-            zIndex: 205,
-            animation: reduceMotion
-              ? undefined
-              : lyricsPresence.closing
-                ? `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
-                : 'synapse-veil-in 600ms ease both',
+          queueCollapsed={companionQueueCollapsed}
+          onToggleQueueCollapsed={() => setCompanionQueueCollapsed((v) => !v)}
+          reserveTopRight={isMac ? 0 : CAPTION_BTN_W * 3}
+          onSeek={handleLyricSeek}
+          onToggleControls={() => {
+            toggleControls();
+            restoreHud();
           }}
-        >
-          {lyricsVeilLayout === 'stacked' ? (
-            <div className="fs-layer" style={{ background: getLyricsVeilBackground(theme, 'stacked') }} />
-          ) : (
-            (['centered', 'side'] as const).map((layout) => {
-              const on = lyricsVeilLayout === layout;
-              const t = lyricsVeilLayout === 'side' ? SETTLE_T : RESTORE_T;
-              return (
-                <div
-                  key={layout}
-                  className="fs-layer"
-                  style={{
-                    background: getLyricsVeilBackground(theme, layout),
-                    opacity: on ? 1 : 0,
-                    transition: reduceMotion
-                      ? `opacity ${REDUCED_FADE_MS}ms linear`
-                      : on
-                        ? `opacity ${t.glideMs}ms ${STAGE_EASE} ${t.glideDelayMs}ms`
-                        : `opacity ${t.glideMs - 80}ms ease ${t.glideDelayMs + 100}ms`,
-                  }}
-                />
-              );
-            })
-          )}
-        </div>
-      )}
-
-      {/* Kinetic lyrics, keyed by track so stale lyrics never flash over the next song */}
-      {lyricsPresence.mounted && renderedLyrics && (
-        <div ref={lyricsBoxRef} style={lyricsStageStyle}>
-          {/* Keyed by track: the last song's lines fade out in place while the next song's are
-              fetched, and the new ones make their own entrance into the same column. */}
-          <div
-            key={renderedLyrics.trackId}
-            className="fs-layer"
-            style={{
-              pointerEvents: lyricsPresence.closing || lyricsPending ? 'none' : 'auto',
-              // Lines already faded out for a song that turned out to have no lyrics stay out.
-              opacity: staleLyrics && (reduceMotion || lyricsPresence.closing) ? 0 : undefined,
-              animation: reduceMotion
-                ? undefined
-                : lyricsPresence.closing
-                  ? staleLyrics
-                    ? 'none'
-                    : `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
-                  : lyricsPending
-                    ? 'synapse-veil-out 160ms ease both'
-                    : 'synapse-lyrics-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both',
-            }}
-          >
-            <LyricsOverlay
-              key={renderedLyrics.trackId}
-              lyrics={renderedLyrics}
-              showTranslations={showTranslations}
-              showRomanization={showRomanization}
-              onSeek={handleLyricSeek}
-              paddingBottom={isCompactOrPortrait ? 24 : isSideDeckWorld ? 64 : 32}
-              centered={isCompactOrPortrait || (!isSideDeckWorld && lyricsLayoutHud)}
-              fontOverride={resolvedLyricsFont}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Song identity, shown whenever the controls are out of sight so the song is always named */}
-      {monetPresence.mounted && monetTrack && (
-        <div
-          className="fs-layer"
-          style={{
-            zIndex: 215,
-            animation:
-              monetPresence.closing && !reduceMotion
-                ? `${showLyricsStage && !isCompactOrPortrait ? 'synapse-monet-glide-out' : 'synapse-veil-out'} ` +
-                  `${RESTORE_T.identityOutMs}ms ${STAGE_EASE} both`
-                : undefined,
+          onSwitchToPoster={() => {
+            setPortraitCompanion(false);
+            restoreHud();
           }}
-        >
-          <MonetIdentityOverlay
-            currentTrack={monetTrack}
-            hasLyrics={showLyricsStage}
-            compact={isCompactOrPortrait}
-            reduceMotion={reduceMotion}
-            spread={sideSpread}
-          />
-        </div>
-      )}
-
-      {/* The world's transport deck, or the matte editorial plaque (kept mounted so HUD hide
-          transitions smoothly) */}
-      {isPlaque ? (
-        <EditorialMattePlaque
-          {...chromeProps}
-          hasDisplayableLyrics={hasDisplayableLyrics}
-          lyricsVisible={isLyricsMode}
-          onToggleControls={toggleControls}
-          onToggleHud={() => setHudVisible(false)}
-          onToggleLyrics={handleToggleLyrics}
           onExit={handleExit}
         />
       ) : (
-        <WorldDeck {...chromeProps} theme={theme} frameRef={latestFrameRef} engineRef={engineRef} />
-      )}
+        <>
+          {/* Peek dock: while settled, movement fades this in over the art (layout untouched) */}
+          {!closing && (
+            <StagePeekDock
+              shown={peekShown}
+              reduceMotion={reduceMotion}
+              world={world}
+              onShowControls={restoreHud}
+              onHoverChange={setHudHovered}
+              onActivity={wakeHud}
+            />
+          )}
 
-      {/* Full-width bottom-edge seek strip: always reachable, even with the HUD hidden */}
-      {seekStripPresence.mounted && (
-        <div
-          className={`fs-layer${seekStripPresence.closing ? ' synapse-fade-out' : ''}`}
-          style={{
-            zIndex: 232,
-            // Last in on settle: it arrives once the lyrics have mostly landed.
-            animation:
-              seekStripPresence.closing || reduceMotion
-                ? undefined
-                : `synapse-veil-in ${SETTLE_T.stripMs}ms ${STAGE_EASE} ${SETTLE_T.stripDelayMs}ms both`,
-          }}
-        >
-          <StageSeekStrip
-            accent={STAGE_SEEK_ACCENT[world]}
-            awake={hudAwake || hudHovered || isScrubbing}
-            onActivity={wakeHud}
-          />
-        </div>
+          {/* Top bar or floating plaque pill (kept mounted so HUD hide transitions smoothly) */}
+          {isPlaque ? (
+            <PlaqueTelemetryPill visible={showChrome} reduceMotion={reduceMotion} onHoverChange={setHudHovered} />
+          ) : (
+            <StageTopBar
+              theme={theme}
+              visible={showChrome}
+              reduceMotion={reduceMotion}
+              controlsOpen={controlsOpen}
+              isPortrait={isPortrait}
+              reserveRight={isMac ? 0 : CAPTION_BTN_W * 3}
+              onExit={handleExit}
+              onToggleControls={toggleControls}
+              onToggleHud={() => setHudVisible(false)}
+              onToggleCompanion={toggleCompanion}
+              onHoverChange={setHudHovered}
+            />
+          )}
+
+          {/* Lyrics veil. Gradients can't transition, so the centered and side veils are two stacked
+              layers that crossfade in step with the lyrics glide. The incoming layer leads and the
+              outgoing one trails, so the art never flashes brighter mid-switch. */}
+          {lyricsPresence.mounted && renderedLyrics && (
+            <div
+              aria-hidden="true"
+              className="synapse-lyrics-veil fs-layer"
+              style={{
+                zIndex: 205,
+                animation: reduceMotion
+                  ? undefined
+                  : lyricsPresence.closing
+                    ? `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
+                    : 'synapse-veil-in 600ms ease both',
+              }}
+            >
+              {lyricsVeilLayout === 'stacked' || lyricsVeilLayout === 'portrait' ? (
+                <div className="fs-layer" style={{ background: getLyricsVeilBackground(theme, lyricsVeilLayout) }} />
+              ) : (
+                (['centered', 'side'] as const).map((layout) => {
+                  const on = lyricsVeilLayout === layout;
+                  const t = lyricsVeilLayout === 'side' ? SETTLE_T : RESTORE_T;
+                  return (
+                    <div
+                      key={layout}
+                      className="fs-layer"
+                      style={{
+                        background: getLyricsVeilBackground(theme, layout),
+                        opacity: on ? 1 : 0,
+                        transition: reduceMotion
+                          ? `opacity ${REDUCED_FADE_MS}ms linear`
+                          : on
+                            ? `opacity ${t.glideMs}ms ${STAGE_EASE} ${t.glideDelayMs}ms`
+                            : `opacity ${t.glideMs - 80}ms ease ${t.glideDelayMs + 100}ms`,
+                      }}
+                    />
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* Kinetic lyrics, keyed by track so stale lyrics never flash over the next song */}
+          {lyricsPresence.mounted && renderedLyrics && (
+            <div ref={lyricsBoxRef} style={lyricsStageStyle}>
+              {/* Keyed by track: the last song's lines fade out in place while the next song's are
+                  fetched, and the new ones make their own entrance into the same column. */}
+              <div
+                key={renderedLyrics.trackId}
+                className="fs-layer"
+                style={{
+                  pointerEvents: lyricsPresence.closing || lyricsPending ? 'none' : 'auto',
+                  // Lines already faded out for a song that turned out to have no lyrics stay out.
+                  opacity: staleLyrics && (reduceMotion || lyricsPresence.closing) ? 0 : undefined,
+                  animation: reduceMotion
+                    ? undefined
+                    : lyricsPresence.closing
+                      ? staleLyrics
+                        ? 'none'
+                        : `synapse-veil-out ${LYRICS_EXIT_MS}ms ease both`
+                      : lyricsPending
+                        ? 'synapse-veil-out 160ms ease both'
+                        : 'synapse-lyrics-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both',
+                }}
+              >
+                <LyricsOverlay
+                  key={renderedLyrics.trackId}
+                  lyrics={renderedLyrics}
+                  showTranslations={showTranslations}
+                  showRomanization={showRomanization}
+                  onSeek={handleLyricSeek}
+                  paddingBottom={isCompactOrPortrait ? 24 : isSideDeckWorld ? 64 : 32}
+                  centered={isCompactOrPortrait || (!isSideDeckWorld && lyricsLayoutHud)}
+                  portrait={isPortrait}
+                  fontOverride={resolvedLyricsFont}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Song identity, shown whenever the controls are out of sight so the song is always named */}
+          {monetPresence.mounted && monetTrack && (
+            <div
+              className="fs-layer"
+              style={{
+                zIndex: 215,
+                animation:
+                  monetPresence.closing && !reduceMotion
+                    ? `${showLyricsStage && !isCompactOrPortrait ? 'synapse-monet-glide-out' : 'synapse-veil-out'} ` +
+                      `${RESTORE_T.identityOutMs}ms ${STAGE_EASE} both`
+                    : undefined,
+              }}
+            >
+              <MonetIdentityOverlay
+                currentTrack={monetTrack}
+                hasLyrics={showLyricsStage}
+                compact={isNarrowLandscape}
+                portrait={isPortrait}
+                portraitMetrics={portraitMetrics}
+                reduceMotion={reduceMotion}
+                spread={sideSpread}
+              />
+            </div>
+          )}
+
+          {/* The world's transport deck, or the matte editorial plaque (kept mounted so HUD hide
+              transitions smoothly) */}
+          {isPlaque ? (
+            <EditorialMattePlaque
+              {...chromeProps}
+              hasDisplayableLyrics={hasDisplayableLyrics}
+              lyricsVisible={isLyricsMode}
+              isPortrait={isPortrait}
+              onToggleControls={toggleControls}
+              onToggleHud={() => setHudVisible(false)}
+              onToggleLyrics={handleToggleLyrics}
+              onToggleCompanion={toggleCompanion}
+              onExit={handleExit}
+            />
+          ) : (
+            <WorldDeck {...chromeProps} theme={theme} frameRef={latestFrameRef} engineRef={engineRef} />
+          )}
+
+          {/* Full-width bottom-edge seek strip: always reachable, even with the HUD hidden */}
+          {seekStripPresence.mounted && (
+            <div
+              className={`fs-layer${seekStripPresence.closing ? ' synapse-fade-out' : ''}`}
+              style={{
+                zIndex: 232,
+                // Last in on settle: it arrives once the lyrics have mostly landed.
+                animation:
+                  seekStripPresence.closing || reduceMotion
+                    ? undefined
+                    : `synapse-veil-in ${SETTLE_T.stripMs}ms ${STAGE_EASE} ${SETTLE_T.stripDelayMs}ms both`,
+              }}
+            >
+              <StageSeekStrip
+                accent={STAGE_SEEK_ACCENT[world]}
+                awake={hudAwake || hudHovered || isScrubbing}
+                onActivity={wakeHud}
+              />
+            </div>
+          )}
+        </>
       )}
 
       {/* World-native floating settings window ([C]) */}
       <VisualizerControls
-        open={controlsOpen && hudVisible}
+        open={controlsOpen && (activeCompanion || hudVisible)}
         onClose={() => setControlsOpen(false)}
         hasDisplayableLyrics={hasDisplayableLyrics}
         lyricsVisible={isLyricsMode}
         onToggleLyrics={handleToggleLyrics}
         stageLayoutMode={stageLayoutMode}
         onSetStageLayoutMode={setStageLayoutMode}
+        isPortrait={isCompactStage || activeCompanion}
       />
     </div>
   );

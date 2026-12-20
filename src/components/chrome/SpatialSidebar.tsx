@@ -637,7 +637,7 @@ const SidebarQueueSection: React.FC = React.memo(() => {
 
   return (
     <section
-      className="print-plate"
+      className="print-plate nous-queue-window"
       aria-label="Up Next Queue"
       style={{
         flex: 1,
@@ -1052,11 +1052,27 @@ export const SpatialSidebar: React.FC = React.memo(() => {
 
   const playbackStatus = usePlaybackStatus();
 
+  // Matches index.css portrait/narrow docked-bottom breakpoint so popovers open upward instead of clipping off-screen
+  const [isDockedBottom, setIsDockedBottom] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-aspect-ratio: 10/11), (max-width: 960px)').matches
+      : false
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-aspect-ratio: 10/11), (max-width: 960px)');
+    const sync = () => setIsDockedBottom(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  const popoverPlacement = isDockedBottom ? 'up' : 'down';
+
   return (
     <aside className="nous-sidebar" aria-label="Now Playing and Up Next">
       {/* ==================== WINDOW 1: NOW PLAYING ==================== */}
       <section
-        className="print-plate"
+        className="print-plate nous-now-playing"
         aria-label="Now Playing"
         style={{
           display: 'flex',
@@ -1073,11 +1089,19 @@ export const SpatialSidebar: React.FC = React.memo(() => {
             <span>NOW PLAYING</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <button
+              type="button"
+              className="os-gadget-btn nous-narrow-queue-btn"
+              onClick={() => useNavigationStore.getState().toggleQueueDrawer()}
+              title="Open Up Next Queue (Q)"
+            >
+              <span>QUEUE</span>
+            </button>
             <QualityBadge
               className="font-mono"
               style={NOUS_QUALITY_STYLE}
               errorStyle={NOUS_QUALITY_ERROR_STYLE}
-              placement="down"
+              placement={popoverPlacement}
               align="right"
             />
           </div>
@@ -1185,7 +1209,7 @@ export const SpatialSidebar: React.FC = React.memo(() => {
                       track={currentTrack}
                       compact
                       align="right"
-                      placement="down"
+                      placement={popoverPlacement}
                       buttonClassName="os-gadget-btn"
                       buttonStyle={SIDEBAR_ADD_TO_PLAYLIST_STYLE}
                     />

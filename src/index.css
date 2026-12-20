@@ -634,6 +634,8 @@ body,
   overflow-x: hidden;
   position: relative;
   z-index: 2;
+  container-type: inline-size;
+  container-name: synapse-main;
 }
 
 .synapse-transport {
@@ -2162,4 +2164,393 @@ html[data-perf='low'] .stage-caption-btn--float {
 
 html[data-perf='low'] .led-live {
   animation: none;
+}
+
+/* ============================================================================
+   VERTICAL MONITOR & NARROW VIEWPORT ADAPTIVE SHELL
+   Landscape windows (>= 10/11 aspect and > 960px wide) stay completely untouched.
+   ============================================================================ */
+
+/* Nous OS portrait / narrow stack: full-width browsing window on top, docked console below */
+@media (max-aspect-ratio: 10/11), (max-width: 960px) {
+  .nous-desktop {
+    flex-direction: column-reverse;
+  }
+
+  .nous-main-window {
+    width: 100%;
+    min-height: 0;
+  }
+
+  .nous-sidebar {
+    width: 100%;
+    flex: 0 0 324px;
+    height: 324px;
+    flex-direction: row;
+  }
+
+  .nous-now-playing {
+    flex: 0 0 clamp(320px, 38%, 384px) !important;
+    height: 100%;
+  }
+
+  .nous-queue-window {
+    flex: 1 1 0% !important;
+    min-width: 0;
+    height: 100%;
+  }
+}
+
+.nous-narrow-queue-btn {
+  display: none;
+}
+
+@media (max-width: 759px) {
+  .nous-narrow-queue-btn {
+    display: inline-flex;
+  }
+
+  .nous-sidebar {
+    flex: 0 0 auto;
+    height: auto;
+    flex-direction: column;
+  }
+
+  .nous-now-playing {
+    flex: 0 0 auto !important;
+    width: 100%;
+    height: auto;
+  }
+
+  .nous-queue-window {
+    display: none !important;
+  }
+}
+
+/* Keep the single-row TitleBar crisp down to 640px wide */
+.cmp-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+}
+.cmp-entry__btn {
+  width: 28px;
+  height: 100%;
+  max-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  opacity: 0.85;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.cmp-entry__btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+.cmp-entry__btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+@media (max-width: 960px) {
+  .synapse-titlebar-brand-text {
+    display: none;
+  }
+  .synapse-titlebar-vis-key,
+  .synapse-titlebar-vis-label {
+    display: none;
+  }
+  .synapse-titlebar-main {
+    gap: 6px !important;
+  }
+  .synapse-titlebar-search {
+    min-width: 72px !important;
+    flex: 1 1 88px !important;
+  }
+  .synapse-titlebar [data-nav-id='visualizer'] {
+    padding: 0 7px !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .synapse-titlebar {
+    padding-left: max(6px, var(--mac-traffic-inset, 0px)) !important;
+    padding-right: 4px !important;
+  }
+  html[data-platform='macos'] .synapse-titlebar {
+    padding-right: 10px !important;
+  }
+  .synapse-titlebar-main {
+    gap: 5px !important;
+  }
+  .synapse-titlebar-right {
+    gap: 4px !important;
+  }
+  .synapse-titlebar-search {
+    min-width: 64px !important;
+    flex: 1 1 72px !important;
+  }
+  .synapse-titlebar [data-nav-id='library'],
+  .synapse-titlebar [data-nav-id='discover'],
+  .synapse-titlebar [data-nav-id='settings'] {
+    padding-left: 6px !important;
+    padding-right: 6px !important;
+  }
+  html:not([data-theme='nous_os']):not([data-theme='te_deck']) .synapse-titlebar [data-nav-id='library'],
+  html:not([data-theme='nous_os']):not([data-theme='te_deck']) .synapse-titlebar [data-nav-id='discover'],
+  html:not([data-theme='nous_os']):not([data-theme='te_deck']) .synapse-titlebar [data-nav-id='settings'] {
+    font-size: 10.5px !important;
+  }
+  html[data-theme='nous_os'] .synapse-titlebar [data-nav-id='library'],
+  html[data-theme='nous_os'] .synapse-titlebar [data-nav-id='discover'],
+  html[data-theme='nous_os'] .synapse-titlebar [data-nav-id='settings'] {
+    font-size: 8.5px !important;
+  }
+  html[data-theme='te_deck'] .synapse-titlebar [data-nav-id='library'],
+  html[data-theme='te_deck'] .synapse-titlebar [data-nav-id='discover'],
+  html[data-theme='te_deck'] .synapse-titlebar [data-nav-id='settings'] {
+    font-size: 9.5px !important;
+  }
+  .synapse-titlebar nav {
+    gap: 3px !important;
+  }
+  .synapse-titlebar .cmp-entry {
+    gap: 1px;
+    margin-right: 2px;
+  }
+  .synapse-titlebar .cmp-entry__btn {
+    width: 24px;
+  }
+}
+
+/* Narrow-window responsive TransportChassis across all 5 non-Nous themes (down to 640px) */
+@media (max-width: 920px) {
+  .synapse-transport-aux {
+    display: none !important;
+  }
+
+  .synapse-transport--grid {
+    grid-template-columns: minmax(140px, 0.75fr) minmax(220px, 1.25fr) auto !important;
+    gap: 10px !important;
+    padding: 0 10px !important;
+  }
+
+  .synapse-transport-prismatic-grid {
+    grid-template-columns: minmax(120px, 1fr) auto auto !important;
+    gap: 10px !important;
+    padding: 0 10px 0 0 !important;
+  }
+
+  .synapse-transport--artflood {
+    padding: 3px 10px 0 !important;
+    gap: 8px !important;
+  }
+
+  .synapse-transport-artflood-left {
+    width: auto !important;
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
+  }
+
+  .synapse-transport-artflood-right {
+    width: auto !important;
+    flex: 0 1 auto !important;
+    gap: 6px !important;
+  }
+
+  .synapse-transport--te {
+    padding: 0 8px 8px !important;
+  }
+
+  .synapse-transport-te-body {
+    padding: 0 10px !important;
+    gap: 8px !important;
+  }
+
+  .synapse-transport-te-keybed {
+    padding: 5px 6px !important;
+    gap: 4px !important;
+  }
+
+  .synapse-transport-te-stage {
+    width: 66px !important;
+    font-size: 9px !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .synapse-transport-label {
+    display: none !important;
+  }
+
+  .synapse-transport-right-cluster {
+    gap: 6px !important;
+    padding-left: 8px !important;
+  }
+
+  .synapse-transport-center {
+    gap: 5px !important;
+  }
+
+  .synapse-transport-vol {
+    width: 44px !important;
+  }
+
+  .synapse-transport-compact-btn {
+    padding-left: 7px !important;
+    padding-right: 7px !important;
+  }
+
+  .synapse-transport--grid {
+    grid-template-columns: minmax(140px, 1fr) minmax(190px, 1fr) auto !important;
+    gap: 8px !important;
+    padding: 0 8px !important;
+  }
+
+  .synapse-transport-prismatic-grid {
+    grid-template-columns: minmax(0, 1fr) auto auto !important;
+    gap: 8px !important;
+    padding: 0 8px 0 0 !important;
+  }
+
+  .synapse-transport-te-body {
+    gap: 6px !important;
+    padding: 0 8px !important;
+  }
+
+  .synapse-transport-te-cover {
+    width: 52px !important;
+    height: 52px !important;
+  }
+
+  .synapse-transport-te-cover > :not(svg) {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+  }
+
+  .synapse-transport-te-keybed {
+    padding: 5px 5px !important;
+    gap: 3px !important;
+  }
+
+  .synapse-transport-te-keybed > button {
+    width: 28px !important;
+  }
+
+  .synapse-transport-te-keybed > button:nth-child(3) {
+    width: 38px !important;
+  }
+
+  .synapse-transport-te-oled {
+    padding: 6px 8px 7px !important;
+  }
+
+  .synapse-transport-te-oled > div:first-child {
+    min-width: 0;
+    gap: 6px !important;
+  }
+
+  .synapse-transport-te-bank {
+    padding: 4px 5px !important;
+    gap: 4px !important;
+  }
+
+  .synapse-transport-te-stage {
+    width: 54px !important;
+    letter-spacing: 0.04em !important;
+  }
+}
+
+/* Container-responsive views inside .synapse-main (920px keeps default 1440x900 Nous OS at 1064px untouched) */
+@container synapse-main (max-width: 920px) {
+  .synapse-featured-split {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .synapse-featured-alternates {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .synapse-featured-alternates > div {
+    border-bottom: none !important;
+    border-right: 1px solid var(--border-hairline);
+  }
+
+  .synapse-featured-alternates > div:last-child {
+    border-right: none;
+  }
+}
+
+@container synapse-main (max-width: 760px) {
+  .synapse-detail-hero {
+    grid-template-columns: 168px minmax(0, 1fr) !important;
+    gap: 18px !important;
+  }
+
+  .synapse-detail-hero-art {
+    width: 168px !important;
+    height: 168px !important;
+  }
+
+  .synapse-detail-hero-art > * {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+  }
+
+  .synapse-artist-track-row {
+    grid-template-columns: 32px 38px minmax(0, 1fr) 52px 124px !important;
+  }
+
+  .synapse-artist-track-album {
+    display: none !important;
+  }
+
+  .synapse-featured-alternates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .synapse-featured-alternates > div {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline) !important;
+  }
+
+  .synapse-featured-alternates > div:last-child {
+    border-bottom: none !important;
+  }
+}
+
+@container synapse-main (max-width: 620px) {
+  .synapse-featured-card,
+  .synapse-detail-hero,
+  .synapse-artist-hero,
+  .synapse-playlist-hero {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 16px !important;
+  }
+
+  .synapse-featured-art,
+  .synapse-detail-hero-art,
+  .synapse-artist-hero-art,
+  .synapse-playlist-hero-art {
+    width: 160px !important;
+    height: 160px !important;
+  }
+
+  .synapse-featured-art > *,
+  .synapse-detail-hero-art > *,
+  .synapse-artist-hero-art > *,
+  .synapse-playlist-hero-art > * {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+  }
 }

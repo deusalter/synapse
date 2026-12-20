@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  AlignLeft, EyeOff, Heart, ListMusic, Pause, Play, SkipBack, SkipForward, SlidersHorizontal, X,
+  AlignLeft, EyeOff, Heart, ListMusic, Pause, Play, Rows3, SkipBack, SkipForward, SlidersHorizontal, X,
 } from 'lucide-react';
 import { VISUALIZER_PALETTES } from '../../../visualizer/palettes';
 import { useVisualizerStore } from '../../../stores/visualizerStore';
@@ -103,9 +103,11 @@ export const EditorialMattePlaque: React.FC<{
   controlsOpen: boolean;
   hasDisplayableLyrics: boolean;
   lyricsVisible: boolean;
+  isPortrait?: boolean;
   onToggleControls: () => void;
   onToggleHud: () => void;
   onToggleLyrics: () => void;
+  onToggleCompanion?: () => void;
   onExit: () => void;
   onHoverChange: (hovered: boolean) => void;
 }> = (p) => {
@@ -241,6 +243,14 @@ export const EditorialMattePlaque: React.FC<{
               onClick={p.onToggleLyrics}
               icon={<AlignLeft size={11} />}
               text="Lyrics"
+            />
+          )}
+          {p.isPortrait && p.onToggleCompanion && (
+            <PlaqueAction
+              title="Vertical Companion — Art + Lyrics + Queue (V)"
+              onClick={p.onToggleCompanion}
+              icon={<Rows3 size={11} />}
+              text="Companion"
             />
           )}
         </div>

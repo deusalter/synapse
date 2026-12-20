@@ -24,6 +24,7 @@ export interface VisualizerControlsProps {
   onToggleLyrics: () => void;
   stageLayoutMode?: StageLayoutMode;
   onSetStageLayoutMode?: (mode: StageLayoutMode) => void;
+  isPortrait?: boolean;
 }
 
 export interface FamilyMeta {
@@ -347,6 +348,7 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
   onToggleLyrics,
   stageLayoutMode = 'world',
   onSetStageLayoutMode,
+  isPortrait = false,
 }) => {
   const theme = useThemeStore((s) => s.theme);
   const sensoryLevel = useThemeStore((s) => s.sensoryLevel);
@@ -450,10 +452,13 @@ export const VisualizerControls: React.FC<VisualizerControlsProps> = ({
       className="synapse-studio-drawer"
       style={{
         position: 'fixed',
-        right: st.rightOffset,
-        bottom: st.bottomOffset,
-        width: 320,
-        maxHeight: st.maxHeight,
+        right: isPortrait ? 20 : st.rightOffset,
+        left: isPortrait ? 20 : undefined,
+        marginInline: isPortrait ? 'auto' : undefined,
+        bottom: isPortrait ? 20 : st.bottomOffset,
+        width: isPortrait ? 'auto' : 320,
+        maxWidth: isPortrait ? 640 : undefined,
+        maxHeight: isPortrait ? '52vh' : st.maxHeight,
         zIndex: 240,
         background: st.bg,
         color: st.text,

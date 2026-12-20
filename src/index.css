@@ -2277,7 +2277,11 @@ html[data-perf='low'] .led-live {
 
 @media (max-width: 760px) {
   .synapse-titlebar {
-    padding: 0 2px 0 max(6px, var(--mac-traffic-inset, 0px)) !important;
+    padding-left: max(6px, var(--mac-traffic-inset, 0px)) !important;
+    padding-right: 2px !important;
+  }
+  html[data-platform='macos'] .synapse-titlebar {
+    padding-right: 10px !important;
   }
   .synapse-titlebar-main {
     gap: 5px !important;
@@ -2294,7 +2298,21 @@ html[data-perf='low'] .led-live {
   .synapse-titlebar [data-nav-id='settings'] {
     padding-left: 6px !important;
     padding-right: 6px !important;
+  }
+  html:not([data-theme='nous_os']):not([data-theme='te_deck']) .synapse-titlebar [data-nav-id='library'],
+  html:not([data-theme='nous_os']):not([data-theme='te_deck']) .synapse-titlebar [data-nav-id='discover'],
+  html:not([data-theme='nous_os']):not([data-theme='te_deck']) .synapse-titlebar [data-nav-id='settings'] {
     font-size: 10.5px !important;
+  }
+  html[data-theme='nous_os'] .synapse-titlebar [data-nav-id='library'],
+  html[data-theme='nous_os'] .synapse-titlebar [data-nav-id='discover'],
+  html[data-theme='nous_os'] .synapse-titlebar [data-nav-id='settings'] {
+    font-size: 8.5px !important;
+  }
+  html[data-theme='te_deck'] .synapse-titlebar [data-nav-id='library'],
+  html[data-theme='te_deck'] .synapse-titlebar [data-nav-id='discover'],
+  html[data-theme='te_deck'] .synapse-titlebar [data-nav-id='settings'] {
+    font-size: 9.5px !important;
   }
   .synapse-titlebar nav {
     gap: 3px !important;
@@ -2365,15 +2383,28 @@ html[data-perf='low'] .led-live {
     padding-left: 8px !important;
   }
 
+  .synapse-transport-center {
+    gap: 5px !important;
+  }
+
+  .synapse-transport-vol {
+    width: 44px !important;
+  }
+
+  .synapse-transport-compact-btn {
+    padding-left: 7px !important;
+    padding-right: 7px !important;
+  }
+
   .synapse-transport--grid {
-    grid-template-columns: minmax(90px, 0.85fr) minmax(0, 1.15fr) auto !important;
-    gap: 6px !important;
+    grid-template-columns: minmax(0, 1fr) auto auto !important;
+    gap: 8px !important;
     padding: 0 8px !important;
   }
 
   .synapse-transport-prismatic-grid {
-    grid-template-columns: minmax(90px, 0.85fr) minmax(0, 1.15fr) auto !important;
-    gap: 6px !important;
+    grid-template-columns: minmax(0, 1fr) auto auto !important;
+    gap: 8px !important;
     padding: 0 8px 0 0 !important;
   }
 
@@ -2382,13 +2413,47 @@ html[data-perf='low'] .led-live {
     padding: 0 8px !important;
   }
 
+  .synapse-transport-te-cover {
+    width: 52px !important;
+    height: 52px !important;
+  }
+
+  .synapse-transport-te-cover > * {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+  }
+
+  .synapse-transport-te-keybed {
+    padding: 5px 5px !important;
+    gap: 3px !important;
+  }
+
+  .synapse-transport-te-keybed > button {
+    width: 28px !important;
+  }
+
+  .synapse-transport-te-keybed > button:nth-child(3) {
+    width: 38px !important;
+  }
+
+  .synapse-transport-te-oled {
+    padding: 6px 8px 7px !important;
+  }
+
+  .synapse-transport-te-oled > div:first-child {
+    min-width: 0;
+    gap: 6px !important;
+  }
+
   .synapse-transport-te-bank {
     padding: 4px 5px !important;
     gap: 4px !important;
   }
 
   .synapse-transport-te-stage {
-    width: 52px !important;
+    width: 54px !important;
     letter-spacing: 0.04em !important;
   }
 }

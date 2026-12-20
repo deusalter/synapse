@@ -485,7 +485,11 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         t: isLyricsMode ? andWake(() => vis.setShowTranslations(!vis.showTranslations)) : undefined,
         r: isLyricsMode ? andWake(() => vis.setShowRomanization(!vis.showRomanization)) : undefined,
         m: andWake(player.toggleMute),
-        h: () => (settledRef.current ? restoreHud() : setHudVisible(false)),
+        h: () => {
+          if (useNavigationStore.getState().portraitCompanion) return;
+          if (settledRef.current) restoreHud();
+          else setHudVisible(false);
+        },
         v: () => {
           const next = !useNavigationStore.getState().portraitCompanion;
           setPortraitCompanion(next);
@@ -593,12 +597,12 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   // DOM veil keeps lyrics legible, and in portrait lifts the shader halo up behind the hero sleeve.
   useEffect(() => {
     engineRef.current?.setSafeZone({
-      focalOffsetX: isLyricsMode && lyricsVeilLayout === 'side' ? -0.08 : 0,
-      focalOffsetY: isPortrait && isLyricsMode && !showChrome ? 0.22 : isPortrait ? 0.06 : 0,
+      focalOffsetX: !activeCompanion && isLyricsMode && lyricsVeilLayout === 'side' ? -0.08 : 0,
+      focalOffsetY: !activeCompanion && isPortrait && isLyricsMode && !showChrome ? 0.22 : isPortrait ? 0.06 : 0,
       railWidth: 0,
       veilStrength: 0,
     });
-  }, [isLyricsMode, isPortrait, lyricsVeilLayout, showChrome]);
+  }, [activeCompanion, isLyricsMode, isPortrait, lyricsVeilLayout, showChrome]);
 
   // When the HUD hides or shows, the lyrics column moves to a different box. FLIP it: read
   // where the column's focal point is, switch the layout, then play a transform from the old

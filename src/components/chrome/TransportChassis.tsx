@@ -511,7 +511,7 @@ const TeRotaryKnob: React.FC<{
         </div>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 52 }}>
+      <div className="synapse-transport-aux" style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 52 }}>
         <button
           type="button"
           onClick={onToggleMute}
@@ -1201,6 +1201,7 @@ export const TransportChassis: React.FC = React.memo(() => {
           {/* Recessed Cover Bay */}
           <button
             type="button"
+            className="synapse-transport-te-cover"
             onClick={() => setFullscreen(true)}
             title="Open Fullscreen Visualizer (F)"
             aria-label="Open Fullscreen Visualizer (F)"
@@ -1235,6 +1236,7 @@ export const TransportChassis: React.FC = React.memo(() => {
           <div
             role="group"
             aria-label="Transport Keys"
+            className="synapse-transport-te-keybed"
             style={{
               height: 64,
               padding: '6px 8px',
@@ -1379,6 +1381,7 @@ export const TransportChassis: React.FC = React.memo(() => {
 
           {/* Recessed Dark OLED Track + Mini Spectrum + Scrub Display */}
           <div
+            className="synapse-transport-te-oled"
             style={{
               flex: 1,
               minWidth: 0,
@@ -1559,7 +1562,9 @@ export const TransportChassis: React.FC = React.memo(() => {
                   boxShadow: '0 0 8px var(--accent-secondary)',
                 }}
               />
-              <span>STAGE [F]</span>
+              <span>
+                STAGE<span className="synapse-transport-label"> [F]</span>
+              </span>
             </button>
           </div>
         </div>
@@ -1730,7 +1735,7 @@ export const TransportChassis: React.FC = React.memo(() => {
             minWidth: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="synapse-transport-center" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button
               type="button"
               onClick={() => void toggleShuffle()}
@@ -1790,7 +1795,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               }}
             >
               {isPlaying ? <GlyphPause size={12} color="var(--ink-inverted)" /> : <GlyphPlay size={12} color="var(--ink-inverted)" />}
-              <span>{isPlaying ? 'PAUSE' : 'PLAY'}</span>
+              <span className="synapse-transport-label">{isPlaying ? 'PAUSE' : 'PLAY'}</span>
             </button>
 
             <button
@@ -1865,6 +1870,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               role="slider"
               tabIndex={0}
               aria-label="Volume"
+              className="synapse-transport-vol"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(effectiveVolume * 100)}
@@ -1899,7 +1905,7 @@ export const TransportChassis: React.FC = React.memo(() => {
             onClick={() => toggleQueueDrawer()}
             aria-label="Toggle Up Next Queue"
             aria-pressed={queueDrawerOpen}
-            className="font-pixel"
+            className="font-pixel synapse-transport-compact-btn"
             style={{
               height: 32,
               padding: '0 10px',
@@ -1911,14 +1917,14 @@ export const TransportChassis: React.FC = React.memo(() => {
                 'polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)',
             }}
           >
-            QUEUE [{queueLength}]
+            Q<span className="synapse-transport-label">UEUE</span> [{queueLength}]
           </button>
 
           <button
             type="button"
             onClick={() => setFullscreen(true)}
             aria-label="Open Fullscreen Visualizer"
-            className="font-pixel"
+            className="font-pixel synapse-transport-compact-btn"
             style={{
               height: 32,
               padding: '0 11px',
@@ -1930,7 +1936,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 'polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)',
             }}
           >
-            STAGE [F]
+            STAGE<span className="synapse-transport-label"> [F]</span>
           </button>
         </div>
       </footer>
@@ -2071,8 +2077,10 @@ export const TransportChassis: React.FC = React.memo(() => {
           </div>
 
           {/* Center Controls + Glowing Magenta/Cyan Play Key */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 11 }}>
-            <PrismaticElapsedTime />
+          <div className="synapse-transport-center" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 11 }}>
+            <span className="synapse-transport-aux" style={{ display: 'contents' }}>
+              <PrismaticElapsedTime />
+            </span>
 
             <button
               type="button"
@@ -2170,11 +2178,13 @@ export const TransportChassis: React.FC = React.memo(() => {
               <GlyphRepeat size={13} one={repeatMode === 'one'} />
             </button>
 
-            <PrismaticDurationTime />
+            <span className="synapse-transport-aux" style={{ display: 'contents' }}>
+              <PrismaticDurationTime />
+            </span>
           </div>
 
           {/* Right: Prismatic Volume + Queue + Glowing Stage [F] */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div className="synapse-transport-right-cluster" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button
                 type="button"
@@ -2189,6 +2199,7 @@ export const TransportChassis: React.FC = React.memo(() => {
                 role="slider"
                 tabIndex={0}
                 aria-label="Volume"
+                className="synapse-transport-vol"
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={Math.round(effectiveVolume * 100)}
@@ -2230,6 +2241,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               onClick={() => toggleQueueDrawer()}
               aria-label="Toggle Up Next Queue"
               aria-pressed={queueDrawerOpen}
+              className="synapse-transport-compact-btn"
               style={{
                 height: 34,
                 padding: '0 11px',
@@ -2243,7 +2255,9 @@ export const TransportChassis: React.FC = React.memo(() => {
                 fontWeight: 700,
               }}
             >
-              <span>Queue</span>
+              <span>
+                Q<span className="synapse-transport-label">ueue</span>
+              </span>
               <span
                 className="font-mono"
                 style={{
@@ -2262,7 +2276,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               type="button"
               onClick={() => setFullscreen(true)}
               aria-label="Open Fullscreen Visualizer"
-              className="font-syne"
+              className="font-syne synapse-transport-compact-btn"
               style={{
                 height: 36,
                 padding: '0 13px',
@@ -2281,7 +2295,7 @@ export const TransportChassis: React.FC = React.memo(() => {
             >
               <span>STAGE</span>
               <span
-                className="font-mono"
+                className="font-mono synapse-transport-label"
                 style={{
                   padding: '1px 5px',
                   background: 'rgba(11,8,22,0.85)',
@@ -2430,7 +2444,7 @@ export const TransportChassis: React.FC = React.memo(() => {
 
         {/* Center: Bold Acid-Yellow Play Key + Fluorescent-Pink / Acid-Yellow Progress Track */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+          <div className="synapse-transport-center" style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <button
               type="button"
               onClick={() => void toggleShuffle()}
@@ -2527,7 +2541,7 @@ export const TransportChassis: React.FC = React.memo(() => {
         </div>
 
         {/* Right: Yellow Volume + Queue + Pink Stage [F] */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div className="synapse-transport-right-cluster" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
               type="button"
@@ -2542,6 +2556,7 @@ export const TransportChassis: React.FC = React.memo(() => {
               role="slider"
               tabIndex={0}
               aria-label="Volume"
+              className="synapse-transport-vol"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(effectiveVolume * 100)}
@@ -2577,7 +2592,7 @@ export const TransportChassis: React.FC = React.memo(() => {
             onClick={() => toggleQueueDrawer()}
             aria-label="Toggle Up Next Queue"
             aria-pressed={queueDrawerOpen}
-            className="font-pixel"
+            className="font-pixel synapse-transport-compact-btn"
             style={{
               fontSize: 8.5,
               padding: '6px 8px',
@@ -2586,14 +2601,14 @@ export const TransportChassis: React.FC = React.memo(() => {
               color: queueDrawerOpen ? 'var(--accent-quaternary)' : 'var(--bg-elevated)',
             }}
           >
-            QUEUE {queueLength}
+            Q<span className="synapse-transport-label">UEUE</span> {queueLength}
           </button>
 
           <button
             type="button"
             onClick={() => setFullscreen(true)}
             aria-label="Open Fullscreen Visualizer"
-            className="font-pixel"
+            className="font-pixel synapse-transport-compact-btn"
             style={{
               fontSize: 9.5,
               padding: '7px 10px',
@@ -2607,7 +2622,9 @@ export const TransportChassis: React.FC = React.memo(() => {
             }}
           >
             <span style={{ width: 6, height: 6, background: 'var(--accent-tertiary)', display: 'inline-block' }} />
-            <span>STAGE [F]</span>
+            <span>
+              STAGE<span className="synapse-transport-label"> [F]</span>
+            </span>
           </button>
         </div>
       </footer>

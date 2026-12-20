@@ -34,6 +34,8 @@ interface PortraitCompanionProps {
   theme: ThemeId;
   lyrics: LyricsDocument | null;
   showLyrics: boolean;
+  keepLyricsHeight: boolean;
+  lyricsPending: boolean;
   isInstrumental: boolean;
   showTranslations: boolean;
   showRomanization: boolean;
@@ -129,6 +131,8 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
   theme,
   lyrics,
   showLyrics,
+  keepLyricsHeight,
+  lyricsPending,
   isInstrumental,
   showTranslations,
   showRomanization,
@@ -379,7 +383,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
 
       {/* TIER 2: LIVE SYNCED LYRICS STAGE */}
       <section
-        className={`fs-comp-lyrics${!showLyrics || !lyrics ? ' fs-comp-lyrics--empty' : ''}`}
+        className={`fs-comp-lyrics${!keepLyricsHeight && (!showLyrics || !lyrics) ? ' fs-comp-lyrics--empty' : ''}`}
         aria-label="Lyrics"
       >
         {showLyrics && lyrics ? (
@@ -394,6 +398,11 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
             portrait
             fontOverride={resolvedLyricsFont}
           />
+        ) : lyricsPending && keepLyricsHeight ? (
+          <div className="fs-comp-instrumental">
+            <Sparkles size={14} />
+            <span className="font-mono">SYNCING LYRICS…</span>
+          </div>
         ) : (
           <div className="fs-comp-instrumental">
             <Sparkles size={14} />
@@ -407,7 +416,7 @@ export const PortraitCompanion: React.FC<PortraitCompanionProps> = ({
       {/* TIER 3: INTERACTIVE UP NEXT QUEUE */}
       <section
         className={`fs-comp-queue${queueCollapsed ? ' fs-comp-queue--collapsed' : ''}${
-          !showLyrics || !lyrics ? ' fs-comp-queue--tall' : ''
+          !keepLyricsHeight && (!showLyrics || !lyrics) ? ' fs-comp-queue--tall' : ''
         }`}
         aria-label="Up Next Queue"
       >

@@ -2466,8 +2466,8 @@ html[data-perf='low'] .led-live {
   }
 }
 
-/* Container-responsive views inside .synapse-main */
-@container synapse-main (max-width: 1080px) {
+/* Container-responsive views inside .synapse-main (920px keeps default 1440x900 Nous OS at 1064px untouched) */
+@container synapse-main (max-width: 920px) {
   .synapse-featured-split {
     grid-template-columns: minmax(0, 1fr) !important;
   }

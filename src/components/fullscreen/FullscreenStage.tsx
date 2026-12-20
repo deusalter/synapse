@@ -325,10 +325,11 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     wakeHud();
   }, [setHudVisible, wakeHud]);
 
-  // Once settled or hidden, a hover state left over from the hidden deck must not pin the dock open.
+  // Once settled, hidden, or in Companion mode (whose mount unmounts the deck/top bar without
+  // firing onMouseLeave), clear any leftover hover state so the HUD can auto-settle on return.
   useEffect(() => {
-    if (hudIdle || !hudVisible) setHudHovered(false);
-  }, [hudIdle, hudVisible]);
+    if (hudIdle || !hudVisible || activeCompanion) setHudHovered(false);
+  }, [activeCompanion, hudIdle, hudVisible]);
 
   // Always start with HUD visible whenever entering FullscreenStage
   useEffect(() => {
@@ -558,6 +559,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
   const isPortrait = viewportSize.h > viewportSize.w * 1.12;
   const isNarrowLandscape = !isPortrait && viewportSize.w < 1040;
   const isCompactOrPortrait = isPortrait || isNarrowLandscape;
+  const isCompactStage = isPortrait || viewportSize.w < 900;
 
   const portraitMetrics = useMemo(() => {
     const { w, h } = viewportSize;
@@ -673,7 +675,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     const box: React.CSSProperties = {
       position: 'absolute',
       left: 0,
-      right: controlsOpen && lyricsLayoutHud && !isPortrait ? STUDIO_INSPECTOR_CLEARANCE : 0,
+      right: controlsOpen && lyricsLayoutHud && !isCompactStage ? STUDIO_INSPECTOR_CLEARANCE : 0,
       zIndex: 210,
       pointerEvents: 'auto',
       overflow: 'hidden',
@@ -687,7 +689,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         return { ...box, top: portraitMetrics.lyricsTopSettled, bottom: 28 };
       }
       const bottomClearance = isPlaque
-        ? 258
+        ? 288
         : theme === 'nous_os' || theme === 'tdr_y2k'
           ? 206
           : theme === 'te_deck'
@@ -702,7 +704,14 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     // Narrow landscape windows stack vertically so the compact banner and lyrics never collide.
     if (isNarrowLandscape) {
       if (!lyricsLayoutHud) return { ...box, top: 128, bottom: 16 };
-      return { ...box, top: topBarHeight, bottom: isPlaque ? 216 : theme === 'te_deck' ? 124 : 112 };
+      const narrowBottom = isPlaque
+        ? 216
+        : theme === 'te_deck'
+          ? isCompactStage
+            ? 192
+            : 124
+          : 112;
+      return { ...box, top: topBarHeight, bottom: narrowBottom };
     }
     // Wide landscape: with the HUD hidden or in side-deck worlds, lyrics take a column clear of the left.
     if (isSideDeckWorld || !lyricsLayoutHud) {
@@ -720,6 +729,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     lyricsLayoutHud,
     isPortrait,
     isNarrowLandscape,
+    isCompactStage,
     isSideDeckWorld,
     isPlaque,
     portraitMetrics,
@@ -741,6 +751,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
     <div
       className={`synapse-fullscreen-stage${hideCursor ? ' synapse-stage--cursor-hidden' : ''}`}
       data-portrait={isPortrait ? '1' : undefined}
+      data-compact-stage={isCompactStage ? '1' : undefined}
       onMouseMove={(e) => {
         handleStageMouseMove(e);
         setNearTop(e.clientY <= CAPTION_REVEAL_PX);
@@ -808,8 +819,10 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
       {activeCompanion ? (
         <PortraitCompanion
           theme={theme}
-          lyrics={renderedLyrics}
+          lyrics={matchedLyrics}
           showLyrics={isLyricsMode}
+          keepLyricsHeight={showLyricsStage}
+          lyricsPending={lyricsPending}
           isInstrumental={Boolean(matchedLyrics?.isInstrumental)}
           showTranslations={showTranslations}
           showRomanization={showRomanization}
@@ -1017,7 +1030,7 @@ const FullscreenStageActive: React.FC<{ closing: boolean }> = ({ closing }) => {
         onToggleLyrics={handleToggleLyrics}
         stageLayoutMode={stageLayoutMode}
         onSetStageLayoutMode={setStageLayoutMode}
-        isPortrait={isPortrait || activeCompanion}
+        isPortrait={isCompactStage || activeCompanion}
       />
     </div>
   );
